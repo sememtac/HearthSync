@@ -225,6 +225,10 @@ fn main() {
                 Some(dir) => PathBuf::from(dir),
                 None => app.path().app_data_dir()?,
             };
+            // An unsigned macOS app can't keep a Keychain item across updates without a password prompt.
+            if cfg!(target_os = "macos") {
+                auth::use_token_file(data_dir.join("google-sign-in"));
+            }
             let config_path = data_dir.join("config.json");
             let first_run = !config_path.exists();
             let mut config = Config::load(&config_path).unwrap_or_else(Config::new);

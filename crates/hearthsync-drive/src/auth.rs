@@ -1,6 +1,8 @@
 //! Google sign-in for an installed app: the browser opens Google's consent page, Google redirects back to a
 //! one-shot listener on 127.0.0.1, and the code is exchanged with PKCE. The refresh token lives in the OS
-//! keychain (Windows Credential Manager, macOS Keychain), never in a file.
+//! keychain (Windows Credential Manager), or in a file only this user can read when the app asks for that:
+//! macOS ties a Keychain item to the exact app build that made it, so without an Apple signature every
+//! update would ask for the login keychain password.
 
 use anyhow::{Context, Result, bail};
 use base64::Engine as _;
@@ -9,8 +11,8 @@ use serde::Deserialize;
 use sha2::{Digest, Sha256};
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
-use std::path::Path;
-use std::sync::Mutex;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 pub const SCOPE: &str = "https://www.googleapis.com/auth/drive.file";
@@ -51,15 +53,50 @@ fn random_token(bytes: usize) -> Result<String> {
     Ok(URL_SAFE_NO_PAD.encode(buf))
 }
 
+static TOKEN_FILE: OnceLock<PathBuf> = OnceLock::new();
+
+/// Keep the refresh token in this file instead of the OS keychain. Call before anything else here.
+pub fn use_token_file(path: PathBuf) {
+    let _ = TOKEN_FILE.set(path);
+}
+
 fn keyring_entry() -> Result<keyring::Entry> {
     Ok(keyring::Entry::new(KEYRING_SERVICE, KEYRING_USER)?)
 }
 
+fn load_token() -> Result<String> {
+    match TOKEN_FILE.get() {
+        Some(path) => Ok(std::fs::read_to_string(path)?.trim().to_string()),
+        None => Ok(keyring_entry()?.get_password()?),
+    }
+}
+
+fn store_token(token: &str) -> Result<()> {
+    let Some(path) = TOKEN_FILE.get() else {
+        return Ok(keyring_entry()?.set_password(token)?);
+    };
+    if let Some(dir) = path.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    options.open(path)?.write_all(token.as_bytes())?;
+    Ok(())
+}
+
 pub fn signed_in() -> bool {
-    keyring_entry().and_then(|e| Ok(e.get_password()?)).is_ok()
+    load_token().is_ok_and(|t| !t.is_empty())
 }
 
 pub fn sign_out() -> Result<()> {
+    if let Some(path) = TOKEN_FILE.get() {
+        return match std::fs::remove_file(path) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        };
+    }
     match keyring_entry()?.delete_credential() {
         Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
         Err(e) => Err(e.into()),
@@ -122,7 +159,7 @@ pub fn sign_in(client: &Client) -> Result<()> {
         .body_mut()
         .read_json()?;
     let refresh = token.refresh_token.context("Google returned no refresh token")?;
-    keyring_entry()?.set_password(&refresh)?;
+    store_token(&refresh)?;
     Ok(())
 }
 
@@ -144,7 +181,7 @@ impl Tokens {
                 return Ok(token.clone());
             }
         }
-        let refresh = keyring_entry()?.get_password().context("not signed in to Google")?;
+        let refresh = load_token().context("not signed in to Google")?;
         let token: TokenResponse = ureq::post(TOKEN_URI)
             .send_form([
                 ("client_id", self.client.client_id.as_str()),
