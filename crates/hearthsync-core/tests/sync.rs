@@ -1,7 +1,7 @@
-use hearthsync_core::bundle::{self, Manifest};
-use hearthsync_core::sync::{Engine, FolderRemote, Machine, Outcome};
+use hearthsync_core::pieces;
+use hearthsync_core::sync::{Engine, FolderRemote, Machine, Options, Outcome, Remote};
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
 fn write(dir: &Path, rel: &str, text: &str) {
@@ -15,47 +15,67 @@ fn read(dir: &Path, rel: &str) -> Option<String> {
 }
 
 struct World {
-    _tmp: TempDir,
-    remote: std::path::PathBuf,
+    tmp: TempDir,
 }
 
 impl World {
     fn new() -> Self {
-        let tmp = TempDir::new().unwrap();
-        let remote = tmp.path().join("remote");
-        World { remote, _tmp: tmp }
+        World { tmp: TempDir::new().unwrap() }
+    }
+
+    fn remote(&self) -> PathBuf {
+        self.tmp.path().join("remote")
     }
 
     fn machine(&self, name: &str) -> Engine<FolderRemote> {
-        let base = self.remote.parent().unwrap().join(name);
+        self.machine_with(name, Options::default())
+    }
+
+    fn machine_with(&self, name: &str, options: Options) -> Engine<FolderRemote> {
+        let base = self.tmp.path().join(name);
         let flavour_dir = base.join("_forever_");
         fs::create_dir_all(flavour_dir.join("WTF")).unwrap();
         Engine {
-            remote: FolderRemote(self.remote.clone()),
+            remote: FolderRemote(self.remote()),
             flavour: "_forever_".into(),
             flavour_dir,
             data_dir: base.join("data"),
             me: Machine { id: format!("id-{name}"), name: name.into() },
-            addons: vec!["MyAddon".into()],
+            options,
         }
+    }
+
+    fn piece_count(&self) -> usize {
+        FolderRemote(self.remote()).list_pieces("_forever_").unwrap().len()
     }
 }
 
 const SV: &str = "WTF/Account/ME/SavedVariables/MyAddon.lua";
+const TOC: &str = "Interface/AddOns/MyAddon/MyAddon.toc";
+
+/// PC with settings and one addon, synced to an empty Mac.
+fn synced_pair(w: &World) -> (Engine<FolderRemote>, Engine<FolderRemote>) {
+    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
+    write(&pc.flavour_dir, SV, "x = 1");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
+    pc.idle().unwrap();
+    mac.idle().unwrap();
+    (pc, mac)
+}
 
 #[test]
 fn first_upload_then_pull_on_the_other_machine() {
     let w = World::new();
     let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
     write(&pc.flavour_dir, SV, "x = 1");
-    write(&pc.flavour_dir, "Interface/AddOns/MyAddon/MyAddon.toc", "## Title: Mine");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
     write(&pc.flavour_dir, "WTF/Config.wtf", "SET GxApi \"d3d11\"");
     write(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/MyAddon.lua.bak", "old");
 
-    assert_eq!(pc.idle().unwrap(), Outcome::Uploaded);
-    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into() });
+    assert_eq!(pc.idle().unwrap(), Outcome::Uploaded { pieces: 2 });
+    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 2 });
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"));
-    assert!(read(&mac.flavour_dir, "Interface/AddOns/MyAddon/MyAddon.toc").is_some());
+    assert!(read(&mac.flavour_dir, TOC).is_some());
     assert_eq!(read(&mac.flavour_dir, "WTF/Config.wtf"), None, "Config.wtf never syncs");
     assert_eq!(read(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/MyAddon.lua.bak"), None);
     assert_eq!(pc.idle().unwrap(), Outcome::UpToDate);
@@ -63,73 +83,52 @@ fn first_upload_then_pull_on_the_other_machine() {
 }
 
 #[test]
-fn a_session_uploads_on_exit_and_the_other_machine_pulls_it() {
+fn a_session_uploads_only_the_pieces_that_changed() {
     let w = World::new();
-    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
-    write(&pc.flavour_dir, SV, "x = 1");
-    pc.idle().unwrap();
-    mac.idle().unwrap();
-
-    assert_eq!(mac.launch().unwrap(), Outcome::Claimed { warnings: vec![] });
+    let (pc, mac) = synced_pair(&w);
+    mac.launch().unwrap();
     assert_eq!(pc.idle().unwrap(), Outcome::UpToDate, "nothing new while the Mac plays");
     write(&mac.flavour_dir, SV, "x = 2");
-    assert_eq!(mac.exit().unwrap(), Outcome::Uploaded);
-    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into() });
+    assert_eq!(mac.exit().unwrap(), Outcome::Uploaded { pieces: 1 }, "the addon didn't change");
+    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 2"));
+    assert_eq!(w.piece_count(), 2, "the replaced settings piece was cleaned up");
 }
 
 #[test]
 fn the_newer_login_wins_and_the_kicked_session_is_kept_aside() {
     let w = World::new();
-    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
-    write(&pc.flavour_dir, SV, "x = 1");
-    pc.idle().unwrap();
-    mac.idle().unwrap();
-
+    let (pc, mac) = synced_pair(&w);
     pc.launch().unwrap();
     let Outcome::Claimed { warnings } = mac.launch().unwrap() else { panic!() };
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     write(&pc.flavour_dir, SV, "x = kicked");
     assert_eq!(pc.exit().unwrap(), Outcome::Superseded { by: "Mac".into() });
-    let names: Vec<_> = fs::read_dir(w.remote.join("_forever_/superseded")).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names.len(), 1, "{names:?}");
+    assert_eq!(FolderRemote(w.remote()).list_superseded("_forever_").unwrap().len(), 1);
 
     write(&mac.flavour_dir, SV, "x = winner");
-    assert_eq!(mac.exit().unwrap(), Outcome::Uploaded);
-    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into() });
+    assert_eq!(mac.exit().unwrap(), Outcome::Uploaded { pieces: 1 });
+    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = winner"));
 }
 
 #[test]
-fn a_character_on_only_one_machine_survives_a_pull() {
+fn a_character_on_only_one_machine_survives_and_spreads() {
     let w = World::new();
-    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
-    write(&pc.flavour_dir, SV, "x = 1");
-    pc.idle().unwrap();
-    mac.idle().unwrap();
-
+    let (pc, mac) = synced_pair(&w);
     write(&pc.flavour_dir, "WTF/Account/ME/Realm/PcOnly/AddOns.txt", "MyAddon: enabled");
     mac.launch().unwrap();
     write(&mac.flavour_dir, SV, "x = 2");
     mac.exit().unwrap();
-    // The PC played without the app running (no launch seen), then the Mac's session landed: the Mac wins,
-    // and the PC's files are kept in a superseded copy and a local backup.
+    // The PC played without the app running, then the Mac's session landed: the Mac wins, the PC keeps its
+    // own character, and its next upload carries that character to the Mac.
     pc.idle().unwrap();
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 2"));
     assert!(read(&pc.flavour_dir, "WTF/Account/ME/Realm/PcOnly/AddOns.txt").is_some());
     assert_eq!(fs::read_dir(pc.data_dir.join("backups")).unwrap().count(), 1);
-}
-
-#[test]
-fn an_unseen_local_session_uploads_when_nothing_changed_remotely() {
-    let w = World::new();
-    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
-    write(&pc.flavour_dir, SV, "x = 1");
-    pc.idle().unwrap();
+    assert!(matches!(pc.idle().unwrap(), Outcome::Uploaded { .. }));
     mac.idle().unwrap();
-    write(&mac.flavour_dir, SV, "x = played offline");
-    assert_eq!(mac.idle().unwrap(), Outcome::Uploaded);
-    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into() });
+    assert!(read(&mac.flavour_dir, "WTF/Account/ME/Realm/PcOnly/AddOns.txt").is_some());
 }
 
 #[test]
@@ -138,34 +137,77 @@ fn an_addon_folder_is_replaced_whole() {
     let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
     write(&pc.flavour_dir, "Interface/AddOns/MyAddon/New.lua", "new");
     write(&mac.flavour_dir, "Interface/AddOns/MyAddon/Dropped.lua", "stale");
-    write(&mac.flavour_dir, "Interface/AddOns/Other/Other.lua", "untouched");
     pc.idle().unwrap();
     mac.idle().unwrap();
     assert!(read(&mac.flavour_dir, "Interface/AddOns/MyAddon/New.lua").is_some());
     assert_eq!(read(&mac.flavour_dir, "Interface/AddOns/MyAddon/Dropped.lua"), None);
-    assert!(read(&mac.flavour_dir, "Interface/AddOns/Other/Other.lua").is_some());
 }
 
 #[test]
-fn a_bundle_cannot_write_outside_its_folders() {
+fn settings_only_leaves_addons_alone_but_keeps_them_on_drive() {
+    let w = World::new();
+    let pc = w.machine("PC");
+    let mac = w.machine_with("Mac", Options { addons: false, ..Options::default() });
+    write(&pc.flavour_dir, SV, "x = 1");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
+    pc.idle().unwrap();
+    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 1 });
+    assert_eq!(read(&mac.flavour_dir, TOC), None, "the Mac doesn't sync addons");
+
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    mac.exit().unwrap();
+    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
+    assert!(read(&pc.flavour_dir, TOC).is_some(), "the PC's addon is still in the head");
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate);
+}
+
+#[test]
+fn an_excluded_addon_is_neither_pulled_nor_dropped() {
+    let w = World::new();
+    let pc = w.machine("PC");
+    let mac = w.machine_with("Mac", Options { excluded_addons: vec!["Big".into()], ..Options::default() });
+    write(&pc.flavour_dir, "Interface/AddOns/Big/Big.toc", "huge");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
+    pc.idle().unwrap();
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, "Interface/AddOns/Big/Big.toc"), None);
+    assert!(read(&mac.flavour_dir, TOC).is_some());
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    assert!(head.sync.unwrap().pieces.contains_key(&pieces::addon_key("Big")));
+}
+
+#[test]
+fn an_addon_deleted_on_one_machine_stays_deleted_there() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    fs::remove_dir_all(pc.flavour_dir.join("Interface/AddOns/MyAddon")).unwrap();
+    pc.launch().unwrap();
+    pc.exit().unwrap();
+    mac.idle().unwrap();
+    assert!(read(&mac.flavour_dir, TOC).is_some(), "deletions don't spread");
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    mac.exit().unwrap();
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, TOC), None, "not brought back");
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 2"));
+}
+
+#[test]
+fn a_piece_cannot_write_outside_its_folder() {
     let tmp = TempDir::new().unwrap();
     let evil = tmp.path().join("evil.zip");
     {
         use std::io::Write;
         let mut zip = zip::ZipWriter::new(fs::File::create(&evil).unwrap());
-        let opts = zip::write::SimpleFileOptions::default();
-        let m = Manifest {
-            format: 1, machine_id: "x".into(), machine_name: "x".into(), flavour: "_forever_".into(),
-            session_start: 0, created_at: 0, content_hash: String::new(), addons: vec![],
-        };
-        zip.start_file("hearthsync.json", opts).unwrap();
-        zip.write_all(&serde_json::to_vec(&m).unwrap()).unwrap();
-        zip.start_file("files/WTF/Config.wtf", opts).unwrap();
+        zip.start_file("WTF/Config.wtf", zip::write::SimpleFileOptions::default()).unwrap();
         zip.write_all(b"SET evil 1").unwrap();
         zip.finish().unwrap();
     }
     let dir = tmp.path().join("_forever_");
     fs::create_dir_all(dir.join("WTF")).unwrap();
-    assert!(bundle::apply(&evil, &dir, &tmp.path().join("backup.zip")).is_err());
+    assert!(pieces::apply(&evil, &dir, pieces::SETTINGS, &tmp.path().join("backup.zip")).is_err());
+    assert!(pieces::apply(&evil, &dir, &pieces::addon_key(".."), &tmp.path().join("backup.zip")).is_err());
     assert_eq!(read(&dir, "WTF/Config.wtf"), None);
 }

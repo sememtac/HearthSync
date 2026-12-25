@@ -1,10 +1,14 @@
 //! The sync files on Google Drive, in a "HearthSync" folder the app creates in the user's Drive. With the
 //! drive.file scope the app sees only files it created, on any machine signed in to the same account.
+//!
+//! Per flavour: `<flavour>.head.json`, one `<flavour>.piece.<hash>.zip` per piece, and
+//! `<flavour>.superseded.<name>.json` for sessions cut off by a newer login.
 
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
-use hearthsync_core::sync::{Head, Remote};
+use hearthsync_core::sync::{Head, Remote, SyncState};
 use serde::Deserialize;
+use std::collections::BTreeSet;
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
@@ -15,13 +19,17 @@ const FOLDER_NAME: &str = "HearthSync";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FileList {
     files: Vec<FileRef>,
+    next_page_token: Option<String>,
 }
 
 #[derive(Deserialize)]
 struct FileRef {
     id: String,
+    #[serde(default)]
+    name: String,
 }
 
 pub struct DriveRemote {
@@ -42,16 +50,26 @@ impl DriveRemote {
         Ok(format!("Bearer {}", self.tokens.access_token()?))
     }
 
-    fn find(&self, query: &str) -> Result<Option<String>> {
-        let list: FileList = ureq::get(API)
-            .header("Authorization", &self.auth()?)
-            .query("q", query)
-            .query("fields", "files(id)")
-            .query("orderBy", "createdTime")
-            .call()?
-            .body_mut()
-            .read_json()?;
-        Ok(list.files.into_iter().next().map(|f| f.id))
+    fn query(&self, query: &str) -> Result<Vec<FileRef>> {
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            let mut request = ureq::get(API)
+                .header("Authorization", &self.auth()?)
+                .query("q", query)
+                .query("fields", "nextPageToken,files(id,name)")
+                .query("orderBy", "createdTime")
+                .query("pageSize", "1000");
+            if let Some(token) = &page {
+                request = request.query("pageToken", token);
+            }
+            let list: FileList = request.call()?.body_mut().read_json()?;
+            out.extend(list.files);
+            match list.next_page_token {
+                Some(token) => page = Some(token),
+                None => return Ok(out),
+            }
+        }
     }
 
     fn folder(&self) -> Result<String> {
@@ -60,8 +78,8 @@ impl DriveRemote {
             return Ok(id.clone());
         }
         let query = format!("name = {} and mimeType = '{FOLDER_MIME}' and trashed = false", quoted(FOLDER_NAME));
-        let id = match self.find(&query)? {
-            Some(id) => id,
+        let id = match self.query(&query)?.into_iter().next() {
+            Some(f) => f.id,
             None => {
                 let created: FileRef = ureq::post(API)
                     .header("Authorization", &self.auth()?)
@@ -76,9 +94,15 @@ impl DriveRemote {
         Ok(id)
     }
 
+    /// Every file in the HearthSync folder whose name starts with `prefix`.
+    fn files(&self, prefix: &str) -> Result<Vec<FileRef>> {
+        let query = format!("{} in parents and trashed = false", quoted(&self.folder()?));
+        Ok(self.query(&query)?.into_iter().filter(|f| f.name.starts_with(prefix)).collect())
+    }
+
     fn file_id(&self, name: &str) -> Result<Option<String>> {
         let query = format!("name = {} and {} in parents and trashed = false", quoted(name), quoted(&self.folder()?));
-        self.find(&query)
+        Ok(self.query(&query)?.into_iter().next().map(|f| f.id))
     }
 
     fn download(&self, name: &str) -> Result<Option<ureq::Body>> {
@@ -88,7 +112,7 @@ impl DriveRemote {
         Ok(Some(response.into_body()))
     }
 
-    /// Creates or replaces a file with a resumable upload (bundles run to tens of MB).
+    /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB).
     fn upload(&self, name: &str, mime: &str, data: &[u8]) -> Result<()> {
         let auth = self.auth()?;
         let start = match self.file_id(name)? {
@@ -112,6 +136,13 @@ impl DriveRemote {
         ureq::put(&session).header("Content-Type", mime).send(data)?;
         Ok(())
     }
+
+    fn delete(&self, name: &str) -> Result<()> {
+        if let Some(id) = self.file_id(name)? {
+            ureq::delete(format!("{API}/{id}")).header("Authorization", &self.auth()?).call()?;
+        }
+        Ok(())
+    }
 }
 
 impl Remote for DriveRemote {
@@ -126,17 +157,46 @@ impl Remote for DriveRemote {
         self.upload(&format!("{flavour}.head.json"), "application/json", &serde_json::to_vec_pretty(head)?)
     }
 
-    fn get_bundle(&self, flavour: &str, dest: &Path) -> Result<()> {
-        let body = self.download(&format!("{flavour}.bundle.zip"))?.context("no bundle on Drive")?;
+    fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
+        let prefix = format!("{flavour}.piece.");
+        Ok(self
+            .files(&prefix)?
+            .into_iter()
+            .filter_map(|f| f.name.strip_prefix(&prefix)?.strip_suffix(".zip").map(str::to_string))
+            .collect())
+    }
+
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
+        let body = self.download(&format!("{flavour}.piece.{hash}.zip"))?.context("piece missing on Drive")?;
         std::io::copy(&mut body.into_reader(), &mut fs::File::create(dest)?)?;
         Ok(())
     }
 
-    fn put_bundle(&self, flavour: &str, src: &Path) -> Result<()> {
-        self.upload(&format!("{flavour}.bundle.zip"), "application/zip", &fs::read(src)?)
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
+        self.upload(&format!("{flavour}.piece.{hash}.zip"), "application/zip", &fs::read(src)?)
     }
 
-    fn put_superseded(&self, flavour: &str, name: &str, src: &Path) -> Result<()> {
-        self.upload(&format!("{flavour}.superseded.{name}"), "application/zip", &fs::read(src)?)
+    fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
+        self.delete(&format!("{flavour}.piece.{hash}.zip"))
+    }
+
+    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
+        self.upload(&format!("{flavour}.superseded.{name}.json"), "application/json", &serde_json::to_vec(sync)?)
+    }
+
+    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        let prefix = format!("{flavour}.superseded.");
+        let mut out = Vec::new();
+        for file in self.files(&prefix)? {
+            let Some(name) = file.name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".json")) else { continue };
+            if let Some(body) = self.download(&file.name)? {
+                out.push((name.to_string(), serde_json::from_reader(body.into_reader())?));
+            }
+        }
+        Ok(out)
+    }
+
+    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
+        self.delete(&format!("{flavour}.superseded.{name}.json"))
     }
 }

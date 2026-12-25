@@ -6,8 +6,8 @@
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
-use hearthsync_core::sync::{Engine, FolderRemote, Machine, Remote};
-use hearthsync_core::{curseforge, game};
+use hearthsync_core::game;
+use hearthsync_core::sync::{Engine, FolderRemote, Machine, Options, Remote};
 use hearthsync_drive::auth::{self, Client, Tokens};
 use hearthsync_drive::drive::DriveRemote;
 use std::path::PathBuf;
@@ -26,9 +26,15 @@ struct Args {
     data: Option<PathBuf>,
     #[arg(long)]
     machine: Option<String>,
-    /// Addon folders to carry, comma-separated; default: the ones CurseForge doesn't manage.
+    /// Don't sync WTF/Account (addon settings, enabled-addon lists).
+    #[arg(long)]
+    no_settings: bool,
+    /// Don't sync addon folders.
+    #[arg(long)]
+    no_addons: bool,
+    /// Addon folders to leave out, comma-separated.
     #[arg(long, value_delimiter = ',')]
-    addons: Option<Vec<String>>,
+    exclude: Vec<String>,
     #[command(subcommand)]
     command: Command,
 }
@@ -53,31 +59,33 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
     let flavour_dir = args.flavour_dir.context("--flavour-dir is required")?;
     let machine = args.machine.context("--machine is required")?;
     let flavour = flavour_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let addons = match args.addons {
-        Some(list) => list,
-        None => {
-            let all = game::addon_folders(&flavour_dir)?;
-            let managed = curseforge::instances_file().and_then(|f| curseforge::managed_folders(&f, &flavour_dir));
-            curseforge::unmanaged(&all, managed.as_ref())
-        }
-    };
+    let options = Options { settings: !args.no_settings, addons: !args.no_addons, excluded_addons: args.exclude };
     let engine = Engine {
         remote,
         flavour,
         flavour_dir,
         data_dir: args.data.context("--data is required")?,
         me: Machine { id: format!("cli-{machine}"), name: machine },
-        addons,
+        options,
     };
     match args.command {
         Command::Status => {
-            let files = game::collect(&engine.flavour_dir, &engine.addons)?;
-            let bytes: u64 = files.iter().filter_map(|(_, p)| p.metadata().ok()).map(|m| m.len()).sum();
             println!("flavour {}  WoW running: {}", engine.flavour, game::wow_running(&engine.flavour_dir));
-            println!("addon folders carried ({}): {}", engine.addons.len(), engine.addons.join(", "));
-            println!("{} files, {:.1} MB, hash {}", files.len(), bytes as f64 / 1e6, &game::content_hash(&files)?[..12]);
-            println!("marker {:?}", engine.marker()?);
-            println!("head {:?}", engine.remote.head(&engine.flavour)?);
+            println!("options {:?}", engine.options);
+            let local = engine.local()?;
+            let marker = engine.marker()?;
+            let head = engine.remote.head(&engine.flavour)?;
+            let remote = head.sync.as_ref().map(|s| s.pieces.clone()).unwrap_or_default();
+            println!("{} local pieces, {} in the head", local.len(), remote.len());
+            for (key, hash) in &local {
+                let state = match (remote.get(key), marker.synced.get(key)) {
+                    (Some(r), _) if r == hash => "same",
+                    (_, Some(s)) if s == hash => "remote changed",
+                    _ => "changed here",
+                };
+                println!("  {key:40} {}  {state}", &hash[..10]);
+            }
+            println!("claim {:?}", head.claim);
         }
         Command::Launch => println!("{:?}", engine.launch()?),
         Command::Exit => println!("{:?}", engine.exit()?),

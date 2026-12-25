@@ -2,11 +2,15 @@
 //! where WoW last started is the authority: it claims the flavour when the game starts and uploads its
 //! settings when the game exits; the other machines pull them while their game is closed. A session that
 //! was cut off by a newer login elsewhere is uploaded as a superseded copy and never becomes the head.
+//!
+//! Each machine chooses what it syncs (settings, addons, addons left out). What a machine doesn't sync it
+//! neither downloads nor drops from the head, so the other machines keep getting it.
 
-use crate::bundle::{self, Manifest, now};
+use crate::pieces::{self, HashCache, SETTINGS, now};
 use crate::game;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -23,23 +27,46 @@ pub struct Claim {
     pub released: bool,
 }
 
-/// The shared state of one flavour: who claimed it last, and the manifest of the current bundle.
+/// One sync: which piece (by hash) each part of the install is at.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct SyncState {
+    pub machine: Machine,
+    /// When the WoW session these settings came from started (unix seconds).
+    pub session_start: i64,
+    pub created_at: i64,
+    pub pieces: BTreeMap<String, String>,
+    pub hash: String,
+}
+
+/// The shared state of one flavour: who claimed it last, and the current sync.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct Head {
     pub claim: Option<Claim>,
-    pub bundle: Option<Manifest>,
+    pub sync: Option<SyncState>,
 }
 
-/// Where heads and bundles live: Google Drive in the app, a folder in tests.
+/// Where heads and pieces live: Google Drive in the app, a folder in tests.
 pub trait Remote {
     fn head(&self, flavour: &str) -> Result<Head>;
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()>;
-    fn get_bundle(&self, flavour: &str, dest: &Path) -> Result<()>;
-    fn put_bundle(&self, flavour: &str, src: &Path) -> Result<()>;
-    fn put_superseded(&self, flavour: &str, name: &str, src: &Path) -> Result<()>;
+    fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>>;
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()>;
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()>;
+    fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()>;
+    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
+    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
+    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()>;
 }
 
 pub struct FolderRemote(pub PathBuf);
+
+impl FolderRemote {
+    fn dir(&self, flavour: &str, sub: &str) -> Result<PathBuf> {
+        let dir = self.0.join(flavour).join(sub);
+        fs::create_dir_all(&dir)?;
+        Ok(dir)
+    }
+}
 
 impl Remote for FolderRemote {
     fn head(&self, flavour: &str) -> Result<Head> {
@@ -50,44 +77,101 @@ impl Remote for FolderRemote {
         }
     }
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        fs::create_dir_all(self.0.join(flavour))?;
-        Ok(fs::write(self.0.join(flavour).join("head.json"), serde_json::to_vec_pretty(head)?)?)
+        Ok(fs::write(self.dir(flavour, "")?.join("head.json"), serde_json::to_vec_pretty(head)?)?)
     }
-    fn get_bundle(&self, flavour: &str, dest: &Path) -> Result<()> {
-        fs::copy(self.0.join(flavour).join("bundle.zip"), dest)?;
+    fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
+        Ok(fs::read_dir(self.dir(flavour, "pieces")?)?
+            .filter_map(|e| e.ok())
+            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".zip").map(str::to_string))
+            .collect())
+    }
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
+        fs::copy(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")), dest)?;
         Ok(())
     }
-    fn put_bundle(&self, flavour: &str, src: &Path) -> Result<()> {
-        fs::create_dir_all(self.0.join(flavour))?;
-        fs::copy(src, self.0.join(flavour).join("bundle.zip"))?;
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
+        fs::copy(src, self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?;
         Ok(())
     }
-    fn put_superseded(&self, flavour: &str, name: &str, src: &Path) -> Result<()> {
-        let dir = self.0.join(flavour).join("superseded");
-        fs::create_dir_all(&dir)?;
-        fs::copy(src, dir.join(name))?;
-        Ok(())
+    fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
+        Ok(fs::remove_file(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?)
+    }
+    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
+        Ok(fs::write(self.dir(flavour, "superseded")?.join(format!("{name}.json")), serde_json::to_vec(sync)?)?)
+    }
+    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        let mut out = Vec::new();
+        for entry in fs::read_dir(self.dir(flavour, "superseded")?)? {
+            let path = entry?.path();
+            if let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) {
+                out.push((name, serde_json::from_str(&fs::read_to_string(&path)?)?));
+            }
+        }
+        Ok(out)
+    }
+    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
+        Ok(fs::remove_file(self.dir(flavour, "superseded")?.join(format!("{name}.json")))?)
+    }
+}
+
+/// What this machine syncs. Everything is on by default.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+pub struct Options {
+    /// WTF/Account: every addon's settings and each character's enabled-addons list.
+    pub settings: bool,
+    pub addons: bool,
+    /// Addon folders this machine leaves out.
+    pub excluded_addons: Vec<String>,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Options { settings: true, addons: true, excluded_addons: Vec::new() }
+    }
+}
+
+impl Options {
+    pub fn syncs(&self, key: &str) -> bool {
+        match pieces::addon_name(key) {
+            Some(name) => self.addons && !self.excluded_addons.iter().any(|a| a == name),
+            None => key == SETTINGS && self.settings,
+        }
     }
 }
 
 /// This machine's memory of one flavour, kept in the app's data folder.
 #[derive(Serialize, Deserialize, Clone, Debug, Default)]
 pub struct Marker {
-    /// Hash of the local files right after the last push or pull.
-    pub local_hash: Option<String>,
-    /// Content hash of the remote bundle at that moment.
-    pub bundle_hash: Option<String>,
+    /// Each synced piece as it was on this machine right after the last push or pull.
+    pub synced: BTreeMap<String, String>,
+    /// Hash of the head's sync at that moment.
+    pub remote_hash: Option<String>,
     /// Start of a WoW session on this machine that hasn't been uploaded yet.
     pub session_start: Option<i64>,
+    /// Pieces removed on this machine after they were synced (an uninstalled addon). They aren't pulled back
+    /// or uploaded from here, until they appear here again.
+    #[serde(default)]
+    pub deleted: BTreeSet<String>,
+}
+
+impl Marker {
+    fn note_deletions(&mut self, local: &BTreeMap<String, String>, options: &Options) {
+        for key in self.synced.keys() {
+            if options.syncs(key) && !local.contains_key(key) {
+                self.deleted.insert(key.clone());
+            }
+        }
+        self.deleted.retain(|k| !local.contains_key(k));
+    }
 }
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     UpToDate,
     Claimed { warnings: Vec<String> },
-    Uploaded,
+    Uploaded { pieces: usize },
     Superseded { by: String },
-    Pulled { from: String },
+    Pulled { from: String, pieces: usize },
     Waiting { reason: String },
 }
 
@@ -97,18 +181,19 @@ pub struct Engine<R: Remote> {
     pub flavour_dir: PathBuf,
     pub data_dir: PathBuf,
     pub me: Machine,
-    pub addons: Vec<String>,
+    pub options: Options,
 }
 
 const BACKUPS_KEPT: usize = 10;
+const SUPERSEDED_KEPT: usize = 5;
 
 impl<R: Remote> Engine<R> {
-    fn marker_path(&self) -> PathBuf {
-        self.data_dir.join(format!("{}.marker.json", self.flavour))
+    fn data_file(&self, suffix: &str) -> PathBuf {
+        self.data_dir.join(format!("{}.{suffix}", self.flavour))
     }
 
     pub fn marker(&self) -> Result<Marker> {
-        match fs::read_to_string(self.marker_path()) {
+        match fs::read_to_string(self.data_file("marker.json")) {
             Ok(text) => Ok(serde_json::from_str(&text)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Marker::default()),
             Err(e) => Err(e.into()),
@@ -117,24 +202,7 @@ impl<R: Remote> Engine<R> {
 
     fn save_marker(&self, marker: &Marker) -> Result<()> {
         fs::create_dir_all(&self.data_dir)?;
-        Ok(fs::write(self.marker_path(), serde_json::to_vec_pretty(marker)?)?)
-    }
-
-    fn local_hash(&self) -> Result<String> {
-        game::content_hash(&game::collect(&self.flavour_dir, &self.addons)?)
-    }
-
-    fn manifest(&self, session_start: i64) -> Manifest {
-        Manifest {
-            format: 1,
-            machine_id: self.me.id.clone(),
-            machine_name: self.me.name.clone(),
-            flavour: self.flavour.clone(),
-            session_start,
-            created_at: now(),
-            content_hash: String::new(),
-            addons: Vec::new(),
-        }
+        Ok(fs::write(self.data_file("marker.json"), serde_json::to_vec_pretty(marker)?)?)
     }
 
     fn scratch(&self, name: &str) -> Result<PathBuf> {
@@ -143,14 +211,70 @@ impl<R: Remote> Engine<R> {
         Ok(dir.join(name))
     }
 
+    /// The pieces this machine syncs, as they are on disk now.
+    pub fn local(&self) -> Result<BTreeMap<String, String>> {
+        let cache_path = self.data_file("hashes.json");
+        let mut cache = HashCache::load(&cache_path);
+        let mut keys = vec![SETTINGS.to_string()];
+        keys.extend(game::addon_folders(&self.flavour_dir)?.iter().map(|n| pieces::addon_key(n)));
+        let mut out = BTreeMap::new();
+        for key in keys.into_iter().filter(|k| self.options.syncs(k)) {
+            if let Some(hash) = cache.piece_hash(&self.flavour_dir, &key)? {
+                out.insert(key, hash);
+            }
+        }
+        cache.save(&cache_path)?;
+        Ok(out)
+    }
+
+    /// The sync this machine would upload: its own pieces, minus ones deleted here since the last sync, plus
+    /// the head's pieces for everything it doesn't sync or never had.
+    fn merged(&self, local: &BTreeMap<String, String>, marker: &Marker, head: &Head) -> BTreeMap<String, String> {
+        let mut out = local.clone();
+        if let Some(sync) = &head.sync {
+            for (key, hash) in &sync.pieces {
+                if !out.contains_key(key) && !(self.options.syncs(key) && marker.deleted.contains(key)) {
+                    out.insert(key.clone(), hash.clone());
+                }
+            }
+        }
+        out
+    }
+
+    /// Uploads the pieces Drive doesn't have yet; returns how many.
+    fn upload_pieces(&self, wanted: &BTreeMap<String, String>, local: &BTreeMap<String, String>) -> Result<usize> {
+        let have = self.remote.list_pieces(&self.flavour)?;
+        let mut sent = 0;
+        for (key, hash) in wanted {
+            if have.contains(hash) || local.get(key) != Some(hash) {
+                continue;
+            }
+            let file = self.scratch("piece.zip")?;
+            pieces::build(&self.flavour_dir, key, &file)?;
+            self.remote.put_piece(&self.flavour, hash, &file)?;
+            sent += 1;
+        }
+        Ok(sent)
+    }
+
+    fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>) -> SyncState {
+        SyncState {
+            machine: self.me.clone(),
+            session_start,
+            created_at: now(),
+            hash: pieces::sync_hash(&pieces),
+            pieces,
+        }
+    }
+
     /// WoW started here: this machine becomes the authority.
     pub fn launch(&self) -> Result<Outcome> {
         let mut head = self.remote.head(&self.flavour)?;
         let mut marker = self.marker()?;
         let mut warnings = Vec::new();
-        if let Some(b) = &head.bundle {
-            if marker.bundle_hash.as_deref() != Some(b.content_hash.as_str()) && b.machine_id != self.me.id {
-                warnings.push(format!("{}'s newer settings weren't downloaded before this session", b.machine_name));
+        if let Some(sync) = &head.sync {
+            if marker.remote_hash.as_deref() != Some(sync.hash.as_str()) && sync.machine.id != self.me.id {
+                warnings.push(format!("{}'s newer settings weren't downloaded before this session", sync.machine.name));
             }
         }
         if let Some(c) = &head.claim {
@@ -174,27 +298,30 @@ impl<R: Remote> Engine<R> {
         let mut marker = self.marker()?;
         let Some(start) = marker.session_start else { bail!("no session to upload") };
         let mut head = self.remote.head(&self.flavour)?;
-        let file = self.scratch("outgoing.zip")?;
-        let manifest = bundle::build(&self.flavour_dir, &self.addons, self.manifest(start), &file)?;
+        let local = self.local()?;
+        marker.note_deletions(&local, &self.options);
+        let wanted = self.merged(&local, &marker, &head);
+        let sent = self.upload_pieces(&wanted, &local)?;
+        let sync = self.sync_state(start, wanted);
         let holder = head.claim.as_ref().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
-            self.remote.put_superseded(&self.flavour, &format!("{}-{}.zip", self.me.name, start), &file)?;
+            self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, start), &sync)?;
             // Count the local files as synced so the winner's upload is pulled over them.
-            marker.local_hash = Some(manifest.content_hash.clone());
+            marker.synced = local;
             Outcome::Superseded { by }
         } else {
-            self.remote.put_bundle(&self.flavour, &file)?;
             head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: true });
-            head.bundle = Some(manifest.clone());
+            marker.remote_hash = Some(sync.hash.clone());
+            head.sync = Some(sync);
             self.remote.put_head(&self.flavour, &head)?;
-            marker.local_hash = Some(manifest.content_hash.clone());
-            marker.bundle_hash = Some(manifest.content_hash.clone());
-            Outcome::Uploaded
+            marker.synced = local;
+            Outcome::Uploaded { pieces: sent }
         };
         marker.session_start = None;
         self.save_marker(&marker)?;
+        self.collect_garbage()?;
         Ok(outcome)
     }
 
@@ -209,42 +336,41 @@ impl<R: Remote> Engine<R> {
             return self.exit();
         }
         let head = self.remote.head(&self.flavour)?;
-        let local = self.local_hash()?;
-        let local_changed = marker.local_hash.as_deref() != Some(local.as_str());
+        let local = self.local()?;
+        marker.note_deletions(&local, &self.options);
+        let local_changed = local != marker.synced;
         let open_elsewhere = head.claim.as_ref().filter(|c| !c.released && c.machine.id != self.me.id);
+        let waiting = |c: &Claim| Ok(Outcome::Waiting { reason: format!("{} is playing", c.machine.name) });
 
-        let Some(remote) = &head.bundle else {
+        let Some(remote) = &head.sync else {
             if let Some(c) = open_elsewhere {
-                return Ok(Outcome::Waiting { reason: format!("{} is playing", c.machine.name) });
+                return waiting(c);
+            }
+            if local.is_empty() {
+                return Ok(Outcome::UpToDate);
             }
             return self.upload_unseen_session();
         };
-        let remote_changed = marker.bundle_hash.as_deref() != Some(remote.content_hash.as_str());
-
-        if local == remote.content_hash {
-            marker.local_hash = Some(local);
-            marker.bundle_hash = Some(remote.content_hash.clone());
-            self.save_marker(&marker)?;
-            return Ok(Outcome::UpToDate);
-        }
+        let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
         match (local_changed, remote_changed) {
             (false, false) => Ok(Outcome::UpToDate),
             (true, false) => match open_elsewhere {
-                Some(c) => Ok(Outcome::Waiting { reason: format!("{} is playing", c.machine.name) }),
+                Some(c) => waiting(c),
                 None => self.upload_unseen_session(),
             },
             // A local session the app missed collides with a claimed one elsewhere: the claimed session
-            // wins; the local files go up as a superseded copy and into the backup before the pull.
-            // A machine that has nothing yet (a fresh install) just pulls.
+            // wins; the local pieces go up as a superseded copy and into the backup before the pull. A
+            // machine that has nothing yet (a fresh install) just pulls.
             (true, true) => {
-                if !game::collect(&self.flavour_dir, &self.addons)?.is_empty() {
-                    let file = self.scratch("unseen.zip")?;
-                    bundle::build(&self.flavour_dir, &self.addons, self.manifest(now()), &file)?;
-                    self.remote.put_superseded(&self.flavour, &format!("{}-{}.zip", self.me.name, now()), &file)?;
+                if !local.is_empty() {
+                    let wanted = self.merged(&local, &marker, &head);
+                    self.upload_pieces(&wanted, &local)?;
+                    let sync = self.sync_state(now(), wanted);
+                    self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, now()), &sync)?;
                 }
-                self.pull(&head)
+                self.pull(&head, &local, &marker)
             }
-            (false, true) => self.pull(&head),
+            (false, true) => self.pull(&head, &local, &marker),
         }
     }
 
@@ -259,35 +385,74 @@ impl<R: Remote> Engine<R> {
         self.exit()
     }
 
-    fn pull(&self, head: &Head) -> Result<Outcome> {
-        let remote = head.bundle.as_ref().context("nothing to pull")?;
-        let file = self.scratch("incoming.zip")?;
-        self.remote.get_bundle(&self.flavour, &file)?;
-        let manifest = bundle::read_manifest(&file)?;
-        if manifest.content_hash != remote.content_hash {
-            bail!("downloaded bundle doesn't match the head; try again");
+    fn pull(&self, head: &Head, local: &BTreeMap<String, String>, marker: &Marker) -> Result<Outcome> {
+        let remote = head.sync.as_ref().context("nothing to pull")?;
+        let backups = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
+        let mut applied = 0;
+        for (key, hash) in &remote.pieces {
+            if !self.options.syncs(key) || local.get(key) == Some(hash) {
+                continue;
+            }
+            if !local.contains_key(key) && marker.deleted.contains(key) {
+                continue;
+            }
+            let file = self.scratch("incoming.zip")?;
+            self.remote.get_piece(&self.flavour, hash, &file)?;
+            fs::create_dir_all(&backups)?;
+            let backup = backups.join(format!("{}.zip", key.replace(':', "_")));
+            pieces::apply(&file, &self.flavour_dir, key, &backup)?;
+            applied += 1;
         }
-        let backups = self.data_dir.join("backups");
-        fs::create_dir_all(&backups)?;
-        bundle::apply(&file, &self.flavour_dir, &backups.join(format!("{}-{}.zip", self.flavour, now())))?;
-        self.prune_backups(&backups)?;
-        let mut marker = self.marker()?;
-        marker.local_hash = Some(self.local_hash()?);
-        marker.bundle_hash = Some(remote.content_hash.clone());
-        self.save_marker(&marker)?;
-        Ok(Outcome::Pulled { from: remote.machine_name.clone() })
+        self.prune_backups()?;
+
+        // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",
+        // so the next idle uploads them and the head gains them.
+        let now_local = self.local()?;
+        let synced = now_local.into_iter().filter(|(k, h)| remote.pieces.get(k) == Some(h)).collect();
+        self.save_marker(&Marker {
+            synced,
+            remote_hash: Some(remote.hash.clone()),
+            session_start: None,
+            deleted: marker.deleted.clone(),
+        })?;
+        Ok(Outcome::Pulled { from: remote.machine.name.clone(), pieces: applied })
     }
 
-    fn prune_backups(&self, dir: &Path) -> Result<()> {
+    fn prune_backups(&self) -> Result<()> {
+        let dir = self.data_dir.join("backups");
+        if !dir.is_dir() {
+            return Ok(());
+        }
         let prefix = format!("{}-", self.flavour);
-        let mut mine: Vec<PathBuf> = fs::read_dir(dir)?
+        let mut mine: Vec<PathBuf> = fs::read_dir(&dir)?
             .filter_map(|e| e.ok().map(|e| e.path()))
             .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
             .collect();
         mine.sort();
         let excess = mine.len().saturating_sub(BACKUPS_KEPT);
         for old in &mine[..excess] {
-            fs::remove_file(old)?;
+            fs::remove_dir_all(old)?;
+        }
+        Ok(())
+    }
+
+    /// Deletes pieces no longer used by the head or the newest superseded copies.
+    fn collect_garbage(&self) -> Result<()> {
+        let head = self.remote.head(&self.flavour)?;
+        let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
+        let mut superseded = self.remote.list_superseded(&self.flavour)?;
+        superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
+        for (i, (name, sync)) in superseded.into_iter().enumerate() {
+            if i < SUPERSEDED_KEPT {
+                keep.extend(sync.pieces.into_values());
+            } else {
+                self.remote.delete_superseded(&self.flavour, &name)?;
+            }
+        }
+        for hash in self.remote.list_pieces(&self.flavour)? {
+            if !keep.contains(&hash) {
+                self.remote.delete_piece(&self.flavour, &hash)?;
+            }
         }
         Ok(())
     }
