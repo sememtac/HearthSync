@@ -50,6 +50,10 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let config = shared.config.lock().unwrap().clone();
+        if !config.reviewed {
+            set_status("Choose what to sync in Settings, then click Save".into());
+            continue;
+        }
         if config.paused {
             set_status("Paused".into());
             continue;

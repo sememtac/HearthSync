@@ -137,6 +137,15 @@ impl DriveRemote {
         Ok(())
     }
 
+    /// Deletes every file of one flavour: its head, pieces and superseded copies. Returns how many.
+    pub fn forget(&self, flavour: &str) -> Result<usize> {
+        let files = self.files(&format!("{flavour}."))?;
+        for file in &files {
+            ureq::delete(format!("{API}/{}", file.id)).header("Authorization", &self.auth()?).call()?;
+        }
+        Ok(files.len())
+    }
+
     fn delete(&self, name: &str) -> Result<()> {
         if let Some(id) = self.file_id(name)? {
             ureq::delete(format!("{API}/{id}")).header("Authorization", &self.auth()?).call()?;

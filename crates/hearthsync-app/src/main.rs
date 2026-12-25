@@ -128,6 +128,7 @@ struct SettingsChoice {
 #[tauri::command]
 fn save_settings(app: AppHandle, shared: State<Arc<Shared>>, settings: SettingsChoice) -> Result<(), String> {
     let mut config = shared.config.lock().unwrap().clone();
+    config.reviewed = true;
     if !settings.machine_name.trim().is_empty() {
         config.machine.name = settings.machine_name.trim().to_string();
     }
@@ -213,6 +214,7 @@ fn main() {
                 config.autostart_initialized = true;
             }
             config.save(&config_path)?;
+            let config_reviewed = config.reviewed;
 
             let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
             let paused = CheckMenuItem::with_id(app, "pause", "Pause syncing", true, config.paused, None::<&str>)?;
@@ -268,7 +270,7 @@ fn main() {
             let ui = TrayUi { app: app.handle().clone() };
             std::thread::spawn(move || worker::run(shared, rx, ui));
 
-            if first_run || !auth::signed_in() {
+            if first_run || !config_reviewed || !auth::signed_in() {
                 open_settings(app.handle());
             }
             Ok(())

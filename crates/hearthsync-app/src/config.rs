@@ -24,6 +24,14 @@ pub struct Config {
     /// Start at login was turned on once, on first run; after that the user decides.
     #[serde(default)]
     pub autostart_initialized: bool,
+    /// The user has reviewed what to sync and saved it. Nothing syncs before that, so a new install never
+    /// uploads a flavour the user meant to leave out. Configs from before this field count as reviewed.
+    #[serde(default = "reviewed")]
+    pub reviewed: bool,
+}
+
+fn reviewed() -> bool {
+    true
 }
 
 fn random_id() -> String {
@@ -60,6 +68,7 @@ impl Config {
             flavours: BTreeMap::new(),
             paused: false,
             autostart_initialized: false,
+            reviewed: false,
         };
         config.refresh_flavours();
         config
