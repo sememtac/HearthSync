@@ -196,6 +196,13 @@ impl Marker {
     }
 }
 
+/// Something the engine wants to do that the user can be asked about first.
+#[derive(Debug, PartialEq, Clone)]
+pub enum Action {
+    Upload,
+    Download { from: String },
+}
+
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
     UpToDate,
@@ -204,6 +211,8 @@ pub enum Outcome {
     Superseded { by: String },
     Pulled { from: String, pieces: usize },
     Waiting { reason: String },
+    /// The action wasn't allowed yet; nothing changed.
+    Pending { action: Action },
 }
 
 pub struct Engine<R: Remote> {
@@ -359,12 +368,19 @@ impl<R: Remote> Engine<R> {
     /// Run while WoW is closed: finish an interrupted upload, pull another machine's newer settings, or
     /// upload a session the app didn't see start.
     pub fn idle(&self) -> Result<Outcome> {
+        self.idle_with(|_| true)
+    }
+
+    /// Like `idle`, but every upload or download first asks `allow`; when it says no, nothing changes and
+    /// the outcome is `Pending`.
+    pub fn idle_with(&self, allow: impl Fn(&Action) -> bool) -> Result<Outcome> {
         if game::wow_running(&self.flavour_dir) {
             return Ok(Outcome::Waiting { reason: "WoW is running".into() });
         }
+        let pending = |action: Action| Ok(Outcome::Pending { action });
         let mut marker = self.marker()?;
         if marker.session_start.is_some() {
-            return self.exit();
+            return if allow(&Action::Upload) { self.exit() } else { pending(Action::Upload) };
         }
         let head = self.remote.head(&self.flavour)?;
         let local = self.local()?;
@@ -380,15 +396,18 @@ impl<R: Remote> Engine<R> {
             if local.is_empty() {
                 return Ok(Outcome::UpToDate);
             }
-            return self.upload_unseen_session();
+            return if allow(&Action::Upload) { self.upload_unseen_session() } else { pending(Action::Upload) };
         };
         let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
+        let download = Action::Download { from: remote.machine.name.clone() };
         match (local_changed, remote_changed) {
             (false, false) => Ok(Outcome::UpToDate),
             (true, false) => match open_elsewhere {
                 Some(c) => waiting(c),
-                None => self.upload_unseen_session(),
+                None if allow(&Action::Upload) => self.upload_unseen_session(),
+                None => pending(Action::Upload),
             },
+            (_, true) if !allow(&download) => pending(download),
             // A local session the app missed collides with a claimed one elsewhere: the claimed session
             // wins; the local pieces go up as a superseded copy and into the backup before the pull. A
             // machine that has nothing yet (a fresh install) just pulls.

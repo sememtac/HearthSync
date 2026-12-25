@@ -53,6 +53,10 @@ impl worker::Ui for TrayUi {
     fn notify(&self, title: &str, body: &str) {
         let _ = self.app.notification().builder().title(title).body(body).show();
     }
+
+    fn changed(&self) {
+        let _ = tauri::Emitter::emit(&self.app, "state", ());
+    }
 }
 
 fn open_settings(app: &AppHandle) {
@@ -87,7 +91,9 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         .iter()
         .map(|(name, f)| {
             let addons = config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default();
+            let status = shared.flavours.lock().unwrap().get(name).cloned();
             json!({
+                "status": status,
                 "name": name,
                 "label": flavour_label(name),
                 "found": config.flavour_dir(name).is_some(),
@@ -104,6 +110,8 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         "gameRoot": config.game_root,
         "flavours": flavours,
         "paused": config.paused,
+        "askBeforeDownload": config.ask_before_download,
+        "askBeforeUpload": config.ask_before_upload,
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "status": shared.status.lock().unwrap().clone(),
     })
@@ -123,12 +131,16 @@ struct SettingsChoice {
     machine_name: String,
     flavours: Vec<FlavourChoice>,
     autostart: bool,
+    ask_before_download: bool,
+    ask_before_upload: bool,
 }
 
 #[tauri::command]
 fn save_settings(app: AppHandle, shared: State<Arc<Shared>>, settings: SettingsChoice) -> Result<(), String> {
     let mut config = shared.config.lock().unwrap().clone();
     config.reviewed = true;
+    config.ask_before_download = settings.ask_before_download;
+    config.ask_before_upload = settings.ask_before_upload;
     if !settings.machine_name.trim().is_empty() {
         config.machine.name = settings.machine_name.trim().to_string();
     }
@@ -178,6 +190,12 @@ fn sync_now(app: AppHandle) {
     send(&app);
 }
 
+/// The user OK'd a flavour's pending upload or download.
+#[tauri::command]
+fn approve(app: AppHandle, flavour: String) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Approve(flavour));
+}
+
 fn set_paused(app: &AppHandle, paused: bool) {
     let shared = app.state::<Arc<Shared>>();
     let mut config = shared.config.lock().unwrap().clone();
@@ -192,7 +210,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -263,6 +281,7 @@ fn main() {
                 data_dir,
                 client: client(),
                 status: Mutex::new("Starting…".into()),
+                flavours: Mutex::new(Default::default()),
             });
             let (tx, rx) = channel();
             app.manage(shared.clone());

@@ -94,3 +94,22 @@ footer {
   border-top: 1px solid var(--line);
 }
 .saved { color: var(--muted); }
+
+.card + .card { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.card p { margin: 4px 0 0; }
+.card .detail { color: var(--muted); }
+.badge {
+  margin-left: 6px;
+  padding: 1px 8px;
+  border-radius: 999px;
+  font-size: 12px;
+  background: var(--line);
+  color: var(--text);
+}
+.badge.source { background: var(--accent); color: var(--accent-text); }
+.badge:empty { display: none; }
+.approve {
+  display: flex; gap: 10px; align-items: center; justify-content: space-between;
+  margin-top: 10px; padding: 8px 10px;
+  border: 1px solid var(--accent); border-radius: 8px;
+}

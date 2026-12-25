@@ -1,12 +1,15 @@
 //! The background loop: watches each synced flavour's WoW client and runs the sync engine when the game
 //! starts (claim), exits (upload), and every minute while it's closed (pull another machine's settings).
+//! It keeps a per-flavour picture for the window and tray: which computer has the latest settings, who is
+//! playing, and what is waiting for the user's OK.
 
 use crate::config::{Config, flavour_label};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Engine, Outcome};
+use hearthsync_core::sync::{Action, Engine, Head, Outcome, Remote};
 use hearthsync_drive::auth::{self, Client, Tokens};
 use hearthsync_drive::drive::DriveRemote;
-use std::collections::HashMap;
+use serde::Serialize;
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::sync::{Arc, Mutex};
@@ -14,6 +17,27 @@ use std::time::{Duration, Instant};
 
 pub enum Msg {
     SyncNow,
+    /// The user OK'd the pending upload or download of a flavour.
+    Approve(String),
+}
+
+/// What the window and tray show for one flavour.
+#[derive(Serialize, Clone, Default, Debug)]
+#[serde(rename_all = "camelCase")]
+pub struct FlavourStatus {
+    pub label: String,
+    /// The last thing that happened, in a few words.
+    pub text: String,
+    /// The computer whose settings are the latest on Drive, and when it uploaded them (unix seconds).
+    pub source: Option<String>,
+    pub source_is_me: bool,
+    pub source_time: Option<i64>,
+    /// The computer playing right now, if any.
+    pub playing_on: Option<String>,
+    pub playing_here: bool,
+    /// "upload", or the name of the computer whose settings are waiting to be downloaded.
+    pub pending_upload: bool,
+    pub pending_download: Option<String>,
 }
 
 pub struct Shared {
@@ -22,20 +46,41 @@ pub struct Shared {
     pub data_dir: PathBuf,
     pub client: Option<Client>,
     pub status: Mutex<String>,
+    pub flavours: Mutex<BTreeMap<String, FlavourStatus>>,
 }
 
-/// What the worker reports: a status line, and sometimes a notification.
+/// What the worker reports: a status line, notifications, and "the picture changed".
 pub trait Ui: Send + 'static {
     fn status(&self, text: &str);
     fn notify(&self, title: &str, body: &str);
+    fn changed(&self);
 }
 
 const TICK: Duration = Duration::from_secs(5);
 const IDLE_EVERY: Duration = Duration::from_secs(60);
 
+fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_here: bool) {
+    let me = &config.machine;
+    if let Some(sync) = &head.sync {
+        status.source = Some(sync.machine.name.clone());
+        status.source_is_me = sync.machine.id == me.id;
+        status.source_time = Some(sync.created_at);
+    }
+    let open = head.claim.as_ref().filter(|c| !c.released);
+    status.playing_here = running_here;
+    status.playing_on = if running_here {
+        Some(me.name.clone())
+    } else {
+        open.filter(|c| c.machine.id != me.id).map(|c| c.machine.name.clone())
+    };
+}
+
 pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
     let mut running: HashMap<String, bool> = HashMap::new();
     let mut last_idle: HashMap<String, Instant> = HashMap::new();
+    let mut approved: HashSet<String> = HashSet::new();
+    let mut announced_pending: HashMap<String, String> = HashMap::new();
+    let mut seen_claims: HashMap<String, i64> = HashMap::new();
     let mut last_error = String::new();
     let mut remote: Option<DriveRemote> = None;
     let set_status = |text: String| {
@@ -46,6 +91,10 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
     loop {
         let force = match rx.recv_timeout(TICK) {
             Ok(Msg::SyncNow) => true,
+            Ok(Msg::Approve(flavour)) => {
+                approved.insert(flavour);
+                true
+            }
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
         };
@@ -76,8 +125,11 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
 
         for (name, dir, options) in flavours {
             let label = flavour_label(&name);
+            let title = format!("HearthSync: {label}");
+            let me = config.machine.name.clone();
             let now_running = game::wow_running(&dir);
             let was_running = running.insert(name.clone(), now_running).unwrap_or(false);
+            let due = force || last_idle.get(&name).is_none_or(|t| t.elapsed() >= IDLE_EVERY);
             let engine = Engine {
                 remote: &*remote,
                 flavour: name.clone(),
@@ -86,59 +138,128 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
                 me: config.machine.clone(),
                 options,
             };
+            let ok = approved.contains(&name);
+            let allow = |action: &Action| match action {
+                Action::Upload => ok || !config.ask_before_upload,
+                Action::Download { .. } => ok || !config.ask_before_download,
+            };
+
             let result = if now_running && !was_running {
                 engine.launch()
-            } else if !now_running && was_running {
-                engine.exit()
-            } else if !now_running && (force || last_idle.get(&name).is_none_or(|t| t.elapsed() >= IDLE_EVERY)) {
+            } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
-                engine.idle()
+                engine.idle_with(allow)
             } else {
                 continue;
             };
 
+            let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+            status.label = label.clone();
             match result {
                 Ok(outcome) => {
                     last_error.clear();
-                    match outcome {
-                        Outcome::UpToDate => set_status(format!("{label}: up to date")),
-                        Outcome::Waiting { reason } => set_status(format!("{label}: waiting, {reason}")),
+                    if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
+                        approved.remove(&name);
+                    }
+                    if !matches!(outcome, Outcome::Pending { .. }) {
+                        announced_pending.remove(&name);
+                        status.pending_upload = false;
+                        status.pending_download = None;
+                    }
+                    status.text = match outcome {
+                        Outcome::UpToDate => "Up to date".into(),
+                        Outcome::Waiting { reason } => format!("Waiting: {reason}"),
                         Outcome::Claimed { warnings } => {
-                            set_status(format!("{label}: playing on this computer"));
+                            ui.notify(
+                                &title,
+                                "This computer is now the sync source. Your settings will upload when you quit WoW.",
+                            );
                             for warning in warnings {
-                                ui.notify(&format!("HearthSync: {label}"), &warning);
+                                ui.notify(&title, &warning);
                             }
+                            "Playing on this computer".into()
                         }
                         Outcome::Uploaded { pieces } => {
-                            set_status(format!("{label}: uploaded ({pieces} changed)"));
+                            ui.notify(
+                                &title,
+                                &format!("Settings uploaded from {me}. It's safe to play on your other computers."),
+                            );
+                            format!("Uploaded ({pieces} changed)")
                         }
                         Outcome::Superseded { by } => {
-                            set_status(format!("{label}: {by} took over"));
                             ui.notify(
-                                &format!("HearthSync: {label}"),
+                                &title,
                                 &format!("You logged in on {by}, so this session was kept as a spare copy."),
                             );
+                            format!("{by} took over")
                         }
                         Outcome::Pulled { from, pieces } => {
-                            set_status(format!("{label}: downloaded from {from}"));
                             if pieces > 0 {
                                 ui.notify(
-                                    &format!("HearthSync: {label}"),
-                                    &format!("Downloaded your settings from {from} ({pieces} changed)."),
+                                    &title,
+                                    &format!("Downloaded your settings from {from}. This computer is up to date."),
                                 );
                             }
+                            format!("Downloaded from {from}")
                         }
-                    }
+                        Outcome::Pending { action } => {
+                            let (key, body, text) = match &action {
+                                Action::Upload => (
+                                    "upload".to_string(),
+                                    "Your settings are ready to upload. Open HearthSync to upload them.".to_string(),
+                                    "Waiting for your OK to upload".to_string(),
+                                ),
+                                Action::Download { from } => (
+                                    format!("download:{from}"),
+                                    format!("{from} has newer settings. Open HearthSync to download them."),
+                                    format!("Newer settings from {from} are waiting for your OK"),
+                                ),
+                            };
+                            status.pending_upload = action == Action::Upload;
+                            status.pending_download = match action {
+                                Action::Download { from } => Some(from),
+                                Action::Upload => None,
+                            };
+                            if announced_pending.get(&name) != Some(&key) {
+                                ui.notify(&title, &body);
+                                announced_pending.insert(name.clone(), key);
+                            }
+                            text
+                        }
+                    };
                 }
                 Err(e) => {
-                    let text = format!("{label}: {e:#}");
-                    set_status(text.clone());
-                    if text != last_error {
-                        ui.notify("HearthSync couldn't sync", &text);
-                        last_error = text;
+                    status.text = format!("Couldn't sync: {e:#}");
+                    if status.text != last_error {
+                        ui.notify(&title, &status.text);
+                        last_error = status.text.clone();
                     }
                 }
             }
+
+            if let Ok(head) = engine.remote.head(&name) {
+                if let Some(claim) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != config.machine.id) {
+                    if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)
+                        && !now_running
+                    {
+                        ui.notify(
+                            &title,
+                            &format!("Now playing on {}. Its settings will arrive here when it quits.", claim.machine.name),
+                        );
+                    }
+                }
+                read_head(&mut status, &head, &config, now_running);
+            }
+            let source = if status.playing_here || status.source_is_me {
+                " · this computer is the sync source".to_string()
+            } else if let Some(other) = &status.playing_on {
+                format!(" · playing on {other}")
+            } else {
+                status.source.as_ref().map(|s| format!(" · latest from {s}")).unwrap_or_default()
+            };
+            set_status(format!("{label}: {}{source}", status.text));
+            shared.flavours.lock().unwrap().insert(name.clone(), status);
+            ui.changed();
         }
     }
 }

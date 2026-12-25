@@ -54,8 +54,57 @@ function renderFlavour(flavour) {
   return node;
 }
 
+function ago(seconds) {
+  const s = Math.max(0, Math.floor(Date.now() / 1000) - seconds);
+  if (s < 60) return "just now";
+  if (s < 3600) return `${Math.floor(s / 60)} min ago`;
+  if (s < 86400) return `${Math.floor(s / 3600)} h ago`;
+  return new Date(seconds * 1000).toLocaleDateString();
+}
+
+function renderCard(flavour) {
+  const s = flavour.status;
+  const node = $("card-template").content.firstElementChild.cloneNode(true);
+  node.querySelector(".label").textContent = flavour.label;
+  const badge = node.querySelector(".badge");
+  if (s.playingHere) {
+    badge.textContent = "Playing here · sync source";
+    badge.classList.add("source");
+  } else if (s.playingOn) {
+    badge.textContent = `Playing on ${s.playingOn}`;
+  } else if (s.sourceIsMe) {
+    badge.textContent = "Sync source";
+    badge.classList.add("source");
+  }
+  node.querySelector(".source").textContent = !s.source
+    ? "Nothing uploaded yet."
+    : s.sourceIsMe
+      ? `This computer has the latest settings (uploaded ${ago(s.sourceTime)}).`
+      : `Latest settings: ${s.source} · uploaded ${ago(s.sourceTime)}`;
+  node.querySelector(".detail").textContent = s.text;
+  const approve = node.querySelector(".approve");
+  if (s.pendingUpload || s.pendingDownload) {
+    approve.hidden = false;
+    node.querySelector(".approve-text").textContent = s.pendingUpload
+      ? "Your settings are ready to upload."
+      : `${s.pendingDownload} has newer settings.`;
+    const button = node.querySelector(".approve-button");
+    button.textContent = s.pendingUpload ? "Upload now" : "Download now";
+    button.addEventListener("click", () => {
+      button.disabled = true;
+      invoke("approve", { flavour: flavour.name });
+    });
+  }
+  return node;
+}
+
 function render() {
   $("status").textContent = state.status;
+  const cards = state.flavours.filter((f) => f.enabled && f.status);
+  show($("sync-state"), cards.length > 0);
+  $("sync-cards").replaceChildren(...cards.map(renderCard));
+  $("ask-download").checked = state.askBeforeDownload;
+  $("ask-upload").checked = state.askBeforeUpload;
   $("account-text").textContent = !state.hasClient
     ? "This build can't sign in: it has no Google client."
     : state.signedIn
@@ -82,6 +131,8 @@ function collect() {
   return {
     machineName: $("machine-name").value,
     autostart: $("autostart").checked,
+    askBeforeDownload: $("ask-download").checked,
+    askBeforeUpload: $("ask-upload").checked,
     flavours: [...document.querySelectorAll(".flavour")].map((node) => ({
       name: node.dataset.name,
       enabled: node.querySelector(".enabled").checked,
@@ -139,5 +190,26 @@ $("sync-now").addEventListener("click", () => invoke("sync_now"));
 listen("status", (event) => {
   $("status").textContent = event.payload;
 });
+
+// The worker's picture changed: refresh only the status cards, so unsaved edits below stay put.
+listen("state", async () => {
+  const fresh = await invoke("get_state");
+  state.flavours.forEach((f) => {
+    const match = fresh.flavours.find((g) => g.name === f.name);
+    if (match) f.status = match.status;
+  });
+  state.status = fresh.status;
+  $("status").textContent = state.status;
+  const cards = state.flavours.filter((f) => f.enabled && f.status);
+  show($("sync-state"), cards.length > 0);
+  $("sync-cards").replaceChildren(...cards.map(renderCard));
+});
+
+// Keep "3 min ago" current.
+setInterval(() => {
+  if (!state) return;
+  const cards = state.flavours.filter((f) => f.enabled && f.status);
+  $("sync-cards").replaceChildren(...cards.map(renderCard));
+}, 30000);
 
 load();

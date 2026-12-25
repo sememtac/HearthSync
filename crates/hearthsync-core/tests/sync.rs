@@ -211,3 +211,19 @@ fn a_piece_cannot_write_outside_its_folder() {
     assert!(pieces::apply(&evil, &dir, &pieces::addon_key(".."), &tmp.path().join("backup.zip")).is_err());
     assert_eq!(read(&dir, "WTF/Config.wtf"), None);
 }
+
+#[test]
+fn nothing_happens_until_the_action_is_allowed() {
+    use hearthsync_core::sync::Action;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    assert_eq!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload });
+    assert_eq!(mac.idle_with(|_| true).unwrap(), Outcome::Uploaded { pieces: 1 });
+
+    let pending = Outcome::Pending { action: Action::Download { from: "Mac".into() } };
+    assert_eq!(pc.idle_with(|a| *a == Action::Upload).unwrap(), pending);
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "untouched while pending");
+    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
+}

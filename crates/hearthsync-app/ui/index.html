@@ -12,6 +12,11 @@
     <p id="status" class="status">Loading…</p>
   </header>
 
+  <section id="sync-state" hidden>
+    <h2>Sync status</h2>
+    <div id="sync-cards"></div>
+  </section>
+
   <section>
     <h2>Google account</h2>
     <p id="account-text"></p>
@@ -42,6 +47,10 @@
       <input id="machine-name" type="text" maxlength="40">
     </label>
     <label class="check"><input id="autostart" type="checkbox"> Start HearthSync when I log in</label>
+    <label class="check"><input id="ask-download" type="checkbox"> Ask me before downloading settings from
+      another computer</label>
+    <label class="check"><input id="ask-upload" type="checkbox"> Ask me before uploading this computer's
+      settings</label>
   </section>
 
   <footer>
@@ -49,6 +58,18 @@
     <button id="save" class="primary">Save</button>
     <span id="saved" class="saved" hidden>Saved</span>
   </footer>
+
+  <template id="card-template">
+    <div class="card">
+      <div class="card-head"><strong class="label"></strong> <span class="badge"></span></div>
+      <p class="source"></p>
+      <p class="detail"></p>
+      <div class="approve" hidden>
+        <span class="approve-text"></span>
+        <button class="approve-button primary"></button>
+      </div>
+    </div>
+  </template>
 
   <template id="flavour-template">
     <div class="flavour">

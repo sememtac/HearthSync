@@ -28,6 +28,12 @@ pub struct Config {
     /// uploads a flavour the user meant to leave out. Configs from before this field count as reviewed.
     #[serde(default = "reviewed")]
     pub reviewed: bool,
+    /// Ask before putting another computer's settings on this one.
+    #[serde(default)]
+    pub ask_before_download: bool,
+    /// Ask before uploading this computer's settings.
+    #[serde(default)]
+    pub ask_before_upload: bool,
 }
 
 fn reviewed() -> bool {
@@ -69,6 +75,8 @@ impl Config {
             paused: false,
             autostart_initialized: false,
             reviewed: false,
+            ask_before_download: false,
+            ask_before_upload: false,
         };
         config.refresh_flavours();
         config
@@ -85,13 +93,13 @@ impl Config {
         Ok(fs::write(path, serde_json::to_vec_pretty(self)?)?)
     }
 
-    /// Flavour folders found under the game folder; new ones start enabled with everything synced.
+    /// Flavour folders found under the game folder. Before the first Save they start on, with everything
+    /// synced; one that turns up later (a newly installed game) starts off until the user turns it on.
     pub fn refresh_flavours(&mut self) {
         let Some(root) = &self.game_root else { return };
+        let enabled = !self.reviewed;
         for (name, _) in game::flavours(root).unwrap_or_default() {
-            self.flavours
-                .entry(name)
-                .or_insert(FlavourConfig { enabled: true, options: Options::default() });
+            self.flavours.entry(name).or_insert(FlavourConfig { enabled, options: Options::default() });
         }
     }
 
