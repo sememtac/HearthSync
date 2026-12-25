@@ -82,6 +82,18 @@ function renderCard(flavour) {
       ? `This computer has the latest settings (uploaded ${ago(s.sourceTime)}).`
       : `Latest settings: ${s.source} · uploaded ${ago(s.sourceTime)}`;
   node.querySelector(".detail").textContent = s.text;
+  const p = s.progress;
+  if (p) {
+    node.querySelector(".progress").hidden = false;
+    const within = p.total > 0 ? p.bytes / p.total : 0;
+    node.querySelector("progress").value = Math.round(((p.piece - 1 + within) / Math.max(p.pieces, 1)) * 100);
+    const mb = (n) => (n / 1e6).toFixed(n >= 1e7 ? 0 : 1);
+    const size = p.total > 0 ? ` · ${mb(p.bytes)} of ${mb(p.total)} MB` : "";
+    const verb = { Checking: "Checking files", Uploading: "Uploading", Downloading: "Downloading" }[p.step];
+    node.querySelector(".progress-text").textContent =
+      p.step === "Checking" ? `${verb} ${p.piece} of ${p.pieces}` : `${verb} ${p.piece} of ${p.pieces} · ${p.name}${size}`;
+    node.querySelector(".detail").hidden = true;
+  }
   const approve = node.querySelector(".approve");
   if (s.pendingUpload || s.pendingDownload) {
     approve.hidden = false;

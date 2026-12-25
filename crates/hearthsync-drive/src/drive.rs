@@ -10,6 +10,7 @@ use hearthsync_core::sync::{Head, Remote, SyncState};
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::fs;
+use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
 
@@ -30,6 +31,23 @@ struct FileRef {
     id: String,
     #[serde(default)]
     name: String,
+}
+
+/// Passes reads through and reports how many bytes have gone by.
+struct Counting<'a> {
+    inner: &'a mut dyn Read,
+    done: u64,
+    total: u64,
+    bytes: &'a dyn Fn(u64, u64),
+}
+
+impl Read for Counting<'_> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.done += n as u64;
+        (self.bytes)(self.done, self.total);
+        Ok(n)
+    }
 }
 
 pub struct DriveRemote {
@@ -112,8 +130,20 @@ impl DriveRemote {
         Ok(Some(response.into_body()))
     }
 
-    /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB).
     fn upload(&self, name: &str, mime: &str, data: &[u8]) -> Result<()> {
+        self.upload_reader(name, mime, data.len() as u64, &mut std::io::Cursor::new(data), &|_, _| {})
+    }
+
+    /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB), reporting
+    /// `bytes(done, total)` as it goes.
+    fn upload_reader(
+        &self,
+        name: &str,
+        mime: &str,
+        len: u64,
+        reader: &mut dyn Read,
+        bytes: &dyn Fn(u64, u64),
+    ) -> Result<()> {
         let auth = self.auth()?;
         let start = match self.file_id(name)? {
             Some(id) => ureq::patch(format!("{UPLOAD}/{id}"))
@@ -133,7 +163,11 @@ impl DriveRemote {
             .and_then(|v| v.to_str().ok())
             .context("Drive returned no upload session")?
             .to_string();
-        ureq::put(&session).header("Content-Type", mime).send(data)?;
+        let mut counting = Counting { inner: reader, done: 0, total: len, bytes };
+        ureq::put(&session)
+            .header("Content-Type", mime)
+            .header("Content-Length", len.to_string())
+            .send(ureq::SendBody::from_reader(&mut counting))?;
         Ok(())
     }
 
@@ -216,14 +250,19 @@ impl Remote for DriveRemote {
             .collect())
     }
 
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let body = self.download(&format!("{flavour}.piece.{hash}.zip"))?.context("piece missing on Drive")?;
-        std::io::copy(&mut body.into_reader(), &mut fs::File::create(dest)?)?;
+        let total = body.content_length().unwrap_or(0);
+        let mut reader = body.into_reader();
+        let mut counting = Counting { inner: &mut reader, done: 0, total, bytes };
+        std::io::copy(&mut counting, &mut fs::File::create(dest)?)?;
         Ok(())
     }
 
-    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
-        self.upload(&format!("{flavour}.piece.{hash}.zip"), "application/zip", &fs::read(src)?)
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let len = fs::metadata(src)?.len();
+        let mut file = fs::File::open(src)?;
+        self.upload_reader(&format!("{flavour}.piece.{hash}.zip"), "application/zip", len, &mut file, bytes)
     }
 
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {

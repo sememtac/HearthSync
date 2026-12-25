@@ -74,6 +74,7 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
         data_dir: args.data.context("--data is required")?,
         me: Machine { id: format!("cli-{machine}"), name: machine },
         options,
+        progress: None,
     };
     match args.command {
         Command::Status => {

@@ -42,6 +42,7 @@ impl World {
             data_dir: base.join("data"),
             me: Machine { id: format!("id-{name}"), name: name.into() },
             options,
+            progress: None,
         }
     }
 

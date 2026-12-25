@@ -50,8 +50,9 @@ pub trait Remote {
     fn head(&self, flavour: &str) -> Result<Head>;
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()>;
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>>;
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()>;
-    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()>;
+    /// `bytes(done, total)` is called as the transfer goes.
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()>;
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
@@ -69,11 +70,11 @@ impl<T: Remote + ?Sized> Remote for &T {
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         (**self).list_pieces(flavour)
     }
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
-        (**self).get_piece(flavour, hash, dest)
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        (**self).get_piece(flavour, hash, dest, bytes)
     }
-    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
-        (**self).put_piece(flavour, hash, src)
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        (**self).put_piece(flavour, hash, src, bytes)
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         (**self).delete_piece(flavour, hash)
@@ -116,12 +117,14 @@ impl Remote for FolderRemote {
             .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".zip").map(str::to_string))
             .collect())
     }
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
-        fs::copy(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")), dest)?;
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let n = fs::copy(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")), dest)?;
+        bytes(n, n);
         Ok(())
     }
-    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
-        fs::copy(src, self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?;
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let n = fs::copy(src, self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?;
+        bytes(n, n);
         Ok(())
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
@@ -215,6 +218,26 @@ pub enum Outcome {
     Pending { action: Action },
 }
 
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+pub enum Step {
+    Checking,
+    Uploading,
+    Downloading,
+}
+
+/// How far a long step has got: piece `piece` of `pieces`, and bytes within that piece.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Progress {
+    pub step: Step,
+    pub piece: usize,
+    pub pieces: usize,
+    pub name: String,
+    pub bytes: u64,
+    pub total: u64,
+}
+
+pub type ProgressFn = std::sync::Arc<dyn Fn(&Progress) + Send + Sync>;
+
 pub struct Engine<R: Remote> {
     pub remote: R,
     pub flavour: String,
@@ -222,6 +245,13 @@ pub struct Engine<R: Remote> {
     pub data_dir: PathBuf,
     pub me: Machine,
     pub options: Options,
+    /// Called during checking, uploads and downloads; None to stay quiet.
+    pub progress: Option<ProgressFn>,
+}
+
+/// A piece key as people read it: "settings" or the addon folder's name.
+fn piece_name(key: &str) -> String {
+    pieces::addon_name(key).unwrap_or(key).to_string()
 }
 
 const BACKUPS_KEPT: usize = 10;
@@ -245,6 +275,12 @@ impl<R: Remote> Engine<R> {
         Ok(fs::write(self.data_file("marker.json"), serde_json::to_vec_pretty(marker)?)?)
     }
 
+    fn report(&self, step: Step, piece: usize, pieces: usize, key: &str, bytes: u64, total: u64) {
+        if let Some(progress) = &self.progress {
+            progress(&Progress { step, piece, pieces, name: piece_name(key), bytes, total });
+        }
+    }
+
     fn scratch(&self, name: &str) -> Result<PathBuf> {
         let dir = self.data_dir.join("tmp");
         fs::create_dir_all(&dir)?;
@@ -257,10 +293,12 @@ impl<R: Remote> Engine<R> {
         let mut cache = HashCache::load(&cache_path);
         let mut keys = vec![SETTINGS.to_string()];
         keys.extend(game::addon_folders(&self.flavour_dir)?.iter().map(|n| pieces::addon_key(n)));
+        let keys: Vec<String> = keys.into_iter().filter(|k| self.options.syncs(k)).collect();
         let mut out = BTreeMap::new();
-        for key in keys.into_iter().filter(|k| self.options.syncs(k)) {
-            if let Some(hash) = cache.piece_hash(&self.flavour_dir, &key)? {
-                out.insert(key, hash);
+        for (i, key) in keys.iter().enumerate() {
+            self.report(Step::Checking, i + 1, keys.len(), key, 0, 0);
+            if let Some(hash) = cache.piece_hash(&self.flavour_dir, key)? {
+                out.insert(key.clone(), hash);
             }
         }
         cache.save(&cache_path)?;
@@ -284,17 +322,16 @@ impl<R: Remote> Engine<R> {
     /// Uploads the pieces Drive doesn't have yet; returns how many.
     fn upload_pieces(&self, wanted: &BTreeMap<String, String>, local: &BTreeMap<String, String>) -> Result<usize> {
         let have = self.remote.list_pieces(&self.flavour)?;
-        let mut sent = 0;
-        for (key, hash) in wanted {
-            if have.contains(hash) || local.get(key) != Some(hash) {
-                continue;
-            }
+        let todo: Vec<(&String, &String)> =
+            wanted.iter().filter(|(key, hash)| !have.contains(*hash) && local.get(*key) == Some(*hash)).collect();
+        for (i, (key, hash)) in todo.iter().enumerate() {
+            self.report(Step::Uploading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("piece.zip")?;
             pieces::build(&self.flavour_dir, key, &file)?;
-            self.remote.put_piece(&self.flavour, hash, &file)?;
-            sent += 1;
+            let bytes = |done, total| self.report(Step::Uploading, i + 1, todo.len(), key, done, total);
+            self.remote.put_piece(&self.flavour, hash, &file, &bytes)?;
         }
-        Ok(sent)
+        Ok(todo.len())
     }
 
     fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>) -> SyncState {
@@ -438,21 +475,22 @@ impl<R: Remote> Engine<R> {
     fn pull(&self, head: &Head, local: &BTreeMap<String, String>, marker: &Marker) -> Result<Outcome> {
         let remote = head.sync.as_ref().context("nothing to pull")?;
         let backups = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
-        let mut applied = 0;
-        for (key, hash) in &remote.pieces {
-            if !self.options.syncs(key) || local.get(key) == Some(hash) {
-                continue;
-            }
-            if !local.contains_key(key) && marker.deleted.contains(key) {
-                continue;
-            }
+        let todo: Vec<(&String, &String)> = remote
+            .pieces
+            .iter()
+            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
+            .filter(|(key, _)| local.contains_key(*key) || !marker.deleted.contains(*key))
+            .collect();
+        for (i, (key, hash)) in todo.iter().enumerate() {
+            self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
-            self.remote.get_piece(&self.flavour, hash, &file)?;
+            let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
+            self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
             fs::create_dir_all(&backups)?;
             let backup = backups.join(format!("{}.zip", key.replace(':', "_")));
             pieces::apply(&file, &self.flavour_dir, key, &backup)?;
-            applied += 1;
         }
+        let applied = todo.len();
         self.prune_backups()?;
 
         // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",

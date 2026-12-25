@@ -5,7 +5,7 @@
 
 use crate::config::{Config, flavour_label};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Action, Engine, Head, Outcome, Remote};
+use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Remote, Step};
 use hearthsync_drive::auth::{self, Client, Tokens};
 use hearthsync_drive::drive::DriveRemote;
 use serde::Serialize;
@@ -38,6 +38,8 @@ pub struct FlavourStatus {
     /// "upload", or the name of the computer whose settings are waiting to be downloaded.
     pub pending_upload: bool,
     pub pending_download: Option<String>,
+    /// A check, upload or download in progress.
+    pub progress: Option<Progress>,
 }
 
 pub struct Shared {
@@ -50,13 +52,45 @@ pub struct Shared {
 }
 
 /// What the worker reports: a status line, notifications, and "the picture changed".
-pub trait Ui: Send + 'static {
+pub trait Ui: Send + Sync + 'static {
     fn status(&self, text: &str);
     fn notify(&self, title: &str, body: &str);
     fn changed(&self);
 }
 
 const TICK: Duration = Duration::from_secs(5);
+const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// 0..=100 across all pieces, counting bytes within the current one.
+pub fn percent(p: &Progress) -> u32 {
+    let within = if p.total > 0 { p.bytes as f64 / p.total as f64 } else { 0.0 };
+    let done = (p.piece.saturating_sub(1) as f64 + within) / p.pieces.max(1) as f64;
+    (done * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
+fn progress_line(label: &str, p: &Progress) -> String {
+    match p.step {
+        Step::Checking => format!("{label}: checking files {} of {}", p.piece, p.pieces),
+        Step::Uploading => format!("{label}: uploading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
+        Step::Downloading => format!("{label}: downloading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
+    }
+}
+
+/// Reports a flavour's progress to the window and tray, at most a few times a second.
+fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label: String) -> ProgressFn {
+    let last: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
+    Arc::new(move |p: &Progress| {
+        let mut last = last.lock().unwrap();
+        let new_piece = last.is_none_or(|(_, piece)| piece != p.piece);
+        if !new_piece && last.is_some_and(|(t, _)| t.elapsed() < PROGRESS_EVERY) {
+            return;
+        }
+        *last = Some((Instant::now(), p.piece));
+        shared.flavours.lock().unwrap().entry(name.clone()).or_default().progress = Some(p.clone());
+        ui.status(&progress_line(&label, p));
+        ui.changed();
+    })
+}
 const IDLE_EVERY: Duration = Duration::from_secs(60);
 
 fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_here: bool) {
@@ -75,7 +109,8 @@ fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_h
     };
 }
 
-pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
+pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
+    let ui = Arc::new(ui);
     let mut running: HashMap<String, bool> = HashMap::new();
     let mut last_idle: HashMap<String, Instant> = HashMap::new();
     let mut approved: HashSet<String> = HashSet::new();
@@ -137,6 +172,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
                 data_dir: shared.data_dir.clone(),
                 me: config.machine.clone(),
                 options,
+                progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
             };
             let ok = approved.contains(&name);
             let allow = |action: &Action| match action {
@@ -155,6 +191,7 @@ pub fn run(shared: Arc<Shared>, rx: Receiver<Msg>, ui: impl Ui) {
 
             let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
             status.label = label.clone();
+            status.progress = None;
             match result {
                 Ok(outcome) => {
                     last_error.clear();
