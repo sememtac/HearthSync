@@ -1,0 +1,96 @@
+:root {
+  color-scheme: light dark;
+  --bg: #f7f6f3;
+  --card: #ffffff;
+  --text: #1f1d1a;
+  --muted: #6b665e;
+  --line: #e3dfd8;
+  --accent: #c2571a;
+  --accent-text: #ffffff;
+  --error: #b3261e;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #1c1b19;
+    --card: #262522;
+    --text: #eceae6;
+    --muted: #a39e95;
+    --line: #3a3834;
+    --accent: #e07a3c;
+    --accent-text: #1c1b19;
+    --error: #f2b8b5;
+  }
+}
+
+* { box-sizing: border-box; }
+
+body {
+  margin: 0;
+  padding: 20px 24px 80px;
+  background: var(--bg);
+  color: var(--text);
+  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+}
+
+header h1 { margin: 0; font-size: 22px; }
+.status { margin: 4px 0 0; color: var(--muted); }
+
+section {
+  margin-top: 16px;
+  padding: 14px 16px;
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+}
+
+h2 { margin: 0 0 8px; font-size: 15px; }
+.hint { margin: 0 0 10px; color: var(--muted); }
+.error { color: var(--error); margin: 8px 0 0; }
+
+.row { display: flex; gap: 10px; align-items: center; }
+.row code { flex: 1; overflow-wrap: anywhere; }
+
+button {
+  padding: 6px 14px;
+  border: 1px solid var(--line);
+  border-radius: 7px;
+  background: var(--card);
+  color: var(--text);
+  font: inherit;
+  cursor: pointer;
+}
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
+button:disabled { opacity: 0.6; cursor: default; }
+
+label.check { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
+label.check input { margin-top: 3px; }
+label.field { display: grid; gap: 4px; }
+
+input[type="text"], input[type="search"] {
+  padding: 6px 8px;
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  background: var(--bg);
+  color: var(--text);
+  font: inherit;
+}
+
+.flavour + .flavour { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
+.flavour-body { margin-left: 24px; }
+.flavour.off .flavour-body { opacity: 0.5; pointer-events: none; }
+
+.addon-list summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
+.addon-list .filter { width: 100%; margin: 6px 0; }
+.addon-items { max-height: 240px; overflow: auto; columns: 2; }
+.addon-items label.check { margin: 2px 0; break-inside: avoid; }
+
+footer {
+  position: fixed;
+  left: 0; right: 0; bottom: 0;
+  display: flex; gap: 10px; align-items: center; justify-content: flex-end;
+  padding: 12px 24px;
+  background: var(--bg);
+  border-top: 1px solid var(--line);
+}
+.saved { color: var(--muted); }

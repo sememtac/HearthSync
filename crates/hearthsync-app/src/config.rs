@@ -1,0 +1,101 @@
+//! The app's settings: this machine's identity, where WoW is installed, and what each flavour syncs.
+
+use anyhow::Result;
+use hearthsync_core::game;
+use hearthsync_core::sync::{Machine, Options};
+use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct FlavourConfig {
+    pub enabled: bool,
+    pub options: Options,
+}
+
+#[derive(Serialize, Deserialize, Clone, Debug)]
+pub struct Config {
+    pub machine: Machine,
+    pub game_root: Option<PathBuf>,
+    pub flavours: BTreeMap<String, FlavourConfig>,
+    #[serde(default)]
+    pub paused: bool,
+    /// Start at login was turned on once, on first run; after that the user decides.
+    #[serde(default)]
+    pub autostart_initialized: bool,
+}
+
+fn random_id() -> String {
+    let mut buf = [0u8; 12];
+    let _ = getrandom::fill(&mut buf);
+    buf.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// "_classic_era_" -> "Classic Era".
+pub fn flavour_label(name: &str) -> String {
+    match name {
+        "_retail_" => "Retail".into(),
+        "_forever_" => "Forever".into(),
+        _ => name
+            .trim_matches('_')
+            .split('_')
+            .map(|w| {
+                let mut c = w.chars();
+                c.next().map(|f| f.to_uppercase().collect::<String>() + c.as_str()).unwrap_or_default()
+            })
+            .collect::<Vec<_>>()
+            .join(" "),
+    }
+}
+
+impl Config {
+    pub fn new() -> Config {
+        let mut config = Config {
+            machine: Machine {
+                id: random_id(),
+                name: sysinfo::System::host_name().unwrap_or_else(|_| "This computer".into()),
+            },
+            game_root: game::default_roots().into_iter().find(|r| r.is_dir()),
+            flavours: BTreeMap::new(),
+            paused: false,
+            autostart_initialized: false,
+        };
+        config.refresh_flavours();
+        config
+    }
+
+    pub fn load(path: &Path) -> Option<Config> {
+        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+    }
+
+    pub fn save(&self, path: &Path) -> Result<()> {
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        Ok(fs::write(path, serde_json::to_vec_pretty(self)?)?)
+    }
+
+    /// Flavour folders found under the game folder; new ones start enabled with everything synced.
+    pub fn refresh_flavours(&mut self) {
+        let Some(root) = &self.game_root else { return };
+        for (name, _) in game::flavours(root).unwrap_or_default() {
+            self.flavours
+                .entry(name)
+                .or_insert(FlavourConfig { enabled: true, options: Options::default() });
+        }
+    }
+
+    pub fn flavour_dir(&self, name: &str) -> Option<PathBuf> {
+        let dir = self.game_root.as_ref()?.join(name);
+        dir.join("WTF").is_dir().then_some(dir)
+    }
+
+    pub fn enabled(&self) -> Vec<(String, PathBuf, Options)> {
+        self.flavours
+            .iter()
+            .filter(|(_, f)| f.enabled)
+            .filter_map(|(name, f)| Some((name.clone(), self.flavour_dir(name)?, f.options.clone())))
+            .collect()
+    }
+}

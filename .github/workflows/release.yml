@@ -1,0 +1,46 @@
+# A tag like v0.1.0 builds the Windows installer and the macOS app (universal, unsigned) and attaches them
+# to a draft GitHub release. The Google OAuth client comes from the repository secrets HEARTHSYNC_CLIENT_ID
+# and HEARTHSYNC_CLIENT_SECRET and is baked into the build.
+name: Release
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+jobs:
+  build:
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            args: ""
+            targets: ""
+          - os: macos-latest
+            args: "--target universal-apple-darwin"
+            targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.targets }}
+      - uses: swatinem/rust-cache@v2
+      - run: cargo test -p hearthsync-core
+      - run: npm install -g @tauri-apps/cli@^2
+      - uses: tauri-apps/tauri-action@v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          HEARTHSYNC_CLIENT_ID: ${{ secrets.HEARTHSYNC_CLIENT_ID }}
+          HEARTHSYNC_CLIENT_SECRET: ${{ secrets.HEARTHSYNC_CLIENT_SECRET }}
+        with:
+          projectPath: crates/hearthsync-app
+          tauriScript: tauri
+          tagName: ${{ github.ref_name }}
+          releaseName: HearthSync ${{ github.ref_name }}
+          releaseBody: See the README for installing on macOS (the app is not notarized).
+          releaseDraft: true
+          args: ${{ matrix.args }}

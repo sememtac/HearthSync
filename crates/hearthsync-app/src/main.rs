@@ -1,0 +1,284 @@
+//! HearthSync's tray app: the menu, the settings window, and the commands the window calls.
+
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+mod config;
+mod worker;
+
+use config::{Config, flavour_label};
+use hearthsync_core::game;
+use hearthsync_core::sync::Options;
+use hearthsync_drive::auth::{self, Client};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex};
+use tauri::menu::{CheckMenuItem, Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
+use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
+use tauri_plugin_notification::NotificationExt;
+use worker::{Msg, Shared};
+
+/// The OAuth client: baked in by release builds (HEARTHSYNC_CLIENT_ID/SECRET at compile time), or read
+/// from the JSON file in HEARTHSYNC_CLIENT_FILE while developing.
+fn client() -> Option<Client> {
+    if let (Some(id), Some(secret)) = (option_env!("HEARTHSYNC_CLIENT_ID"), option_env!("HEARTHSYNC_CLIENT_SECRET")) {
+        return Some(Client { client_id: id.into(), client_secret: secret.into() });
+    }
+    Client::from_json_file(&PathBuf::from(std::env::var_os("HEARTHSYNC_CLIENT_FILE")?)).ok()
+}
+
+struct Tray {
+    status: MenuItem<tauri::Wry>,
+    paused: CheckMenuItem<tauri::Wry>,
+}
+
+struct TrayUi {
+    app: AppHandle,
+}
+
+impl worker::Ui for TrayUi {
+    fn status(&self, text: &str) {
+        if let Some(tray) = self.app.try_state::<Tray>() {
+            let _ = tray.status.set_text(text);
+        }
+        if let Some(icon) = self.app.tray_by_id("main") {
+            let _ = icon.set_tooltip(Some(format!("HearthSync: {text}")));
+        }
+        let _ = tauri::Emitter::emit(&self.app, "status", text);
+    }
+
+    fn notify(&self, title: &str, body: &str) {
+        let _ = self.app.notification().builder().title(title).body(body).show();
+    }
+}
+
+fn open_settings(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("settings") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return;
+    }
+    let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+        .title("HearthSync")
+        .inner_size(600.0, 720.0)
+        .min_inner_size(480.0, 480.0)
+        .build();
+}
+
+fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
+    config.save(&shared.config_path).map_err(|e| e.to_string())?;
+    *shared.config.lock().unwrap() = config.clone();
+    Ok(())
+}
+
+fn send(app: &AppHandle) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::SyncNow);
+}
+
+#[tauri::command]
+fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
+    let config = shared.config.lock().unwrap().clone();
+    let flavours: Vec<Value> = config
+        .flavours
+        .iter()
+        .map(|(name, f)| {
+            let addons = config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default();
+            json!({
+                "name": name,
+                "label": flavour_label(name),
+                "found": config.flavour_dir(name).is_some(),
+                "enabled": f.enabled,
+                "options": f.options,
+                "addons": addons,
+            })
+        })
+        .collect();
+    json!({
+        "signedIn": auth::signed_in(),
+        "hasClient": shared.client.is_some(),
+        "machineName": config.machine.name,
+        "gameRoot": config.game_root,
+        "flavours": flavours,
+        "paused": config.paused,
+        "autostart": app.autolaunch().is_enabled().unwrap_or(false),
+        "status": shared.status.lock().unwrap().clone(),
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FlavourChoice {
+    name: String,
+    enabled: bool,
+    options: Options,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SettingsChoice {
+    machine_name: String,
+    flavours: Vec<FlavourChoice>,
+    autostart: bool,
+}
+
+#[tauri::command]
+fn save_settings(app: AppHandle, shared: State<Arc<Shared>>, settings: SettingsChoice) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    if !settings.machine_name.trim().is_empty() {
+        config.machine.name = settings.machine_name.trim().to_string();
+    }
+    for choice in settings.flavours {
+        if let Some(f) = config.flavours.get_mut(&choice.name) {
+            f.enabled = choice.enabled;
+            f.options = choice.options;
+        }
+    }
+    save_config(&shared, &config)?;
+    let autolaunch = app.autolaunch();
+    let _ = if settings.autostart { autolaunch.enable() } else { autolaunch.disable() };
+    send(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    let root = PathBuf::from(path);
+    if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
+        return Err("That folder has no World of Warcraft game folders (_retail_, _classic_, ...) in it.".into());
+    }
+    config.game_root = Some(root);
+    config.refresh_flavours();
+    save_config(&shared, &config)
+}
+
+#[tauri::command]
+async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+    tauri::async_runtime::spawn_blocking(move || auth::sign_in(&client))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| format!("{e:#}"))?;
+    send(&app);
+    Ok(())
+}
+
+#[tauri::command]
+fn sign_out() -> Result<(), String> {
+    auth::sign_out().map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+fn sync_now(app: AppHandle) {
+    send(&app);
+}
+
+fn set_paused(app: &AppHandle, paused: bool) {
+    let shared = app.state::<Arc<Shared>>();
+    let mut config = shared.config.lock().unwrap().clone();
+    config.paused = paused;
+    let _ = save_config(&shared, &config);
+    send(app);
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
+        .plugin(tauri_plugin_notification::init())
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now])
+        .setup(|app| {
+            #[cfg(target_os = "macos")]
+            app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            let data_dir = match std::env::var_os("HEARTHSYNC_DATA") {
+                Some(dir) => PathBuf::from(dir),
+                None => app.path().app_data_dir()?,
+            };
+            let config_path = data_dir.join("config.json");
+            let first_run = !config_path.exists();
+            let mut config = Config::load(&config_path).unwrap_or_else(Config::new);
+            if config.game_root.is_none() {
+                config.game_root = game::default_roots().into_iter().find(|r| r.is_dir());
+            }
+            config.refresh_flavours();
+            // Turned on once by an installed build; never by a development build.
+            if !config.autostart_initialized && !cfg!(debug_assertions) {
+                let _ = app.autolaunch().enable();
+                config.autostart_initialized = true;
+            }
+            config.save(&config_path)?;
+
+            let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
+            let paused = CheckMenuItem::with_id(app, "pause", "Pause syncing", true, config.paused, None::<&str>)?;
+            let menu = Menu::with_items(
+                app,
+                &[
+                    &status,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(app, "sync", "Sync now", true, None::<&str>)?,
+                    &paused,
+                    &MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?,
+                    &PredefinedMenuItem::separator(app)?,
+                    &MenuItem::with_id(app, "quit", "Quit HearthSync", true, None::<&str>)?,
+                ],
+            )?;
+            TrayIconBuilder::with_id("main")
+                .icon(app.default_window_icon().cloned().expect("bundle icon"))
+                .tooltip("HearthSync")
+                .menu(&menu)
+                .show_menu_on_left_click(cfg!(target_os = "macos"))
+                .on_menu_event(|app, event| match event.id().as_ref() {
+                    "sync" => send(app),
+                    "pause" => {
+                        let paused = app.state::<Tray>().paused.is_checked().unwrap_or(false);
+                        set_paused(app, paused);
+                    }
+                    "settings" => open_settings(app),
+                    "quit" => app.exit(0),
+                    _ => {}
+                })
+                .on_tray_icon_event(|tray, event| {
+                    if let TrayIconEvent::Click { button: MouseButton::Left, button_state: MouseButtonState::Up, .. } =
+                        event
+                    {
+                        if !cfg!(target_os = "macos") {
+                            open_settings(tray.app_handle());
+                        }
+                    }
+                })
+                .build(app)?;
+            app.manage(Tray { status, paused });
+
+            let shared = Arc::new(Shared {
+                config: Mutex::new(config),
+                config_path,
+                data_dir,
+                client: client(),
+                status: Mutex::new("Starting…".into()),
+            });
+            let (tx, rx) = channel();
+            app.manage(shared.clone());
+            app.manage(Mutex::new(tx));
+            let ui = TrayUi { app: app.handle().clone() };
+            std::thread::spawn(move || worker::run(shared, rx, ui));
+
+            if first_run || !auth::signed_in() {
+                open_settings(app.handle());
+            }
+            Ok(())
+        })
+        .build(tauri::generate_context!())
+        .expect("starting HearthSync")
+        .run(|_, event| {
+            // Closing the settings window keeps the app running in the tray.
+            if let RunEvent::ExitRequested { api, code: None, .. } = event {
+                api.prevent_exit();
+            }
+        });
+}

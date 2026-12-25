@@ -1,0 +1,69 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>HearthSync</title>
+  <link rel="stylesheet" href="style.css">
+  <script src="app.js" defer></script>
+</head>
+<body>
+  <header>
+    <h1>HearthSync</h1>
+    <p id="status" class="status">Loading…</p>
+  </header>
+
+  <section>
+    <h2>Google account</h2>
+    <p id="account-text"></p>
+    <button id="sign-in" class="primary">Sign in with Google</button>
+    <button id="sign-out" hidden>Sign out</button>
+    <p id="account-error" class="error" hidden></p>
+  </section>
+
+  <section>
+    <h2>World of Warcraft folder</h2>
+    <div class="row">
+      <code id="game-root">Not found</code>
+      <button id="browse">Change…</button>
+    </div>
+    <p id="root-error" class="error" hidden></p>
+  </section>
+
+  <section>
+    <h2>What to sync</h2>
+    <p class="hint">Everything is on by default. What you turn off here is neither downloaded to this computer
+      nor removed from your other computers.</p>
+    <div id="flavours"></div>
+  </section>
+
+  <section>
+    <h2>This computer</h2>
+    <label class="field">Name shown on your other computers
+      <input id="machine-name" type="text" maxlength="40">
+    </label>
+    <label class="check"><input id="autostart" type="checkbox"> Start HearthSync when I log in</label>
+  </section>
+
+  <footer>
+    <button id="sync-now">Sync now</button>
+    <button id="save" class="primary">Save</button>
+    <span id="saved" class="saved" hidden>Saved</span>
+  </footer>
+
+  <template id="flavour-template">
+    <div class="flavour">
+      <label class="check flavour-title"><input class="enabled" type="checkbox"> <strong class="label"></strong></label>
+      <div class="flavour-body">
+        <label class="check"><input class="settings" type="checkbox"> Settings: every addon's settings and which
+          addons each character has turned on</label>
+        <label class="check"><input class="addons" type="checkbox"> Addons</label>
+        <details class="addon-list">
+          <summary>Choose addons (<span class="addon-count"></span>)</summary>
+          <input class="filter" type="search" placeholder="Filter">
+          <div class="addon-items"></div>
+        </details>
+      </div>
+    </div>
+  </template>
+</body>
+</html>

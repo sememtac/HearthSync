@@ -17,8 +17,33 @@ starts claims the settings and uploads them when the game exits. The other machi
 their game is closed. A session cut off by a newer login elsewhere is kept on Drive as a superseded copy.
 Every download backs up the local files first, and nothing is ever deleted on the other machine.
 
-Status: the sync core, Google sign-in, Drive storage and a test CLI work; the tray app is next.
+## Using it
+
+HearthSync lives in the tray (Windows) or the menu bar (macOS). The first time it opens its settings
+window: sign in with Google, check the World of Warcraft folder and what to sync, and that's it. It starts
+at login, claims the settings when WoW starts, uploads them when WoW exits, and downloads another
+computer's newer settings while the game is closed.
+
+### Installing on macOS
+
+The Mac app isn't notarized by Apple, so macOS blocks it the first time:
+
+1. Open the `.dmg` and drag HearthSync to Applications.
+2. Open HearthSync. macOS says it can't verify the developer; click **Done**.
+3. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to HearthSync.
+4. Open HearthSync again and confirm.
+
+## Development
 
     cargo test -p hearthsync-core
+
+The app reads the Google OAuth client from `HEARTHSYNC_CLIENT_FILE` (the JSON from Google Cloud) in
+development; release builds bake in `HEARTHSYNC_CLIENT_ID` / `HEARTHSYNC_CLIENT_SECRET`. `HEARTHSYNC_DATA`
+moves the app's data folder.
+
+    cargo run -p hearthsync-app
+
+The test CLI drives the same engine by hand:
+
     cargo run -p hearthsync-cli -- --client <client_secret.json> sign-in
     cargo run -p hearthsync-cli -- --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status

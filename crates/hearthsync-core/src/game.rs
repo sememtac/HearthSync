@@ -4,13 +4,36 @@ use anyhow::{Context, Result};
 use std::fs;
 use std::path::{Path, PathBuf};
 
-/// Default install roots; the user can point the app anywhere else.
+/// Where World of Warcraft may be installed: folders holding `_retail_`, `_classic_` and so on. On Windows
+/// the Battle.net installer records it in the uninstall list; otherwise the default location. The user can
+/// point the app anywhere else.
 pub fn default_roots() -> Vec<PathBuf> {
-    if cfg!(target_os = "macos") {
-        vec![PathBuf::from("/Applications/World of Warcraft")]
-    } else {
-        vec![PathBuf::from(r"C:\Program Files (x86)\World of Warcraft")]
+    let mut out = Vec::new();
+    #[cfg(windows)]
+    {
+        use winreg::RegKey;
+        use winreg::enums::HKEY_LOCAL_MACHINE;
+        let hklm = RegKey::predef(HKEY_LOCAL_MACHINE);
+        for path in [
+            r"SOFTWARE\WOW6432Node\Microsoft\Windows\CurrentVersion\Uninstall",
+            r"SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall",
+        ] {
+            let Ok(list) = hklm.open_subkey(path) else { continue };
+            for name in list.enum_keys().filter_map(|k| k.ok()) {
+                let Ok(app) = list.open_subkey(&name) else { continue };
+                let display: String = app.get_value("DisplayName").unwrap_or_default();
+                let location = PathBuf::from(app.get_value::<String, _>("InstallLocation").unwrap_or_default());
+                if display.starts_with("World of Warcraft") && !location.as_os_str().is_empty() && !out.contains(&location)
+                {
+                    out.push(location);
+                }
+            }
+        }
+        out.push(PathBuf::from(r"C:\Program Files (x86)\World of Warcraft"));
     }
+    #[cfg(not(windows))]
+    out.push(PathBuf::from("/Applications/World of Warcraft"));
+    out
 }
 
 /// Flavour folders (`_retail_`, `_classic_era_`, `_forever_`...) under an install root that have a WTF folder.

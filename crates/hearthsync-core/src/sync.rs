@@ -58,6 +58,37 @@ pub trait Remote {
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()>;
 }
 
+/// Lets an engine borrow a remote shared with other engines (one Drive client for every flavour).
+impl<T: Remote + ?Sized> Remote for &T {
+    fn head(&self, flavour: &str) -> Result<Head> {
+        (**self).head(flavour)
+    }
+    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
+        (**self).put_head(flavour, head)
+    }
+    fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
+        (**self).list_pieces(flavour)
+    }
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path) -> Result<()> {
+        (**self).get_piece(flavour, hash, dest)
+    }
+    fn put_piece(&self, flavour: &str, hash: &str, src: &Path) -> Result<()> {
+        (**self).put_piece(flavour, hash, src)
+    }
+    fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
+        (**self).delete_piece(flavour, hash)
+    }
+    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
+        (**self).put_superseded(flavour, name, sync)
+    }
+    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        (**self).list_superseded(flavour)
+    }
+    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
+        (**self).delete_superseded(flavour, name)
+    }
+}
+
 pub struct FolderRemote(pub PathBuf);
 
 impl FolderRemote {
