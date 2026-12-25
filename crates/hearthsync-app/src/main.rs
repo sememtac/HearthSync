@@ -209,6 +209,29 @@ fn set_paused(app: &AppHandle, paused: bool) {
     send(app);
 }
 
+/// Where the app keeps its data: HEARTHSYNC_DATA when set, remembered in a pointer file in the default
+/// folder so later starts find it however they're launched (an installer, an update restart, login).
+fn data_dir(default: PathBuf) -> PathBuf {
+    let pointer = default.join("data-location.txt");
+    match std::env::var_os("HEARTHSYNC_DATA") {
+        Some(dir) => {
+            let dir = PathBuf::from(dir);
+            if dir != default {
+                let _ = std::fs::create_dir_all(&default);
+                let _ = std::fs::write(&pointer, dir.to_string_lossy().as_bytes());
+            } else {
+                let _ = std::fs::remove_file(&pointer);
+            }
+            dir
+        }
+        None => std::fs::read_to_string(&pointer)
+            .ok()
+            .map(|s| PathBuf::from(s.trim()))
+            .filter(|p| !p.as_os_str().is_empty())
+            .unwrap_or(default),
+    }
+}
+
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
@@ -221,10 +244,7 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let data_dir = match std::env::var_os("HEARTHSYNC_DATA") {
-                Some(dir) => PathBuf::from(dir),
-                None => app.path().app_data_dir()?,
-            };
+            let data_dir = data_dir(app.path().app_data_dir()?);
             // An unsigned macOS app can't keep a Keychain item across updates without a password prompt.
             if cfg!(target_os = "macos") {
                 auth::use_token_file(data_dir.join("google-sign-in"));

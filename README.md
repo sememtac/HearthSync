@@ -43,7 +43,8 @@ The Mac app isn't notarized by Apple, so macOS blocks it the first time:
 
 The app reads the Google OAuth client from `HEARTHSYNC_CLIENT_FILE` (the JSON from Google Cloud) in
 development; release builds bake in `HEARTHSYNC_CLIENT_ID` / `HEARTHSYNC_CLIENT_SECRET`. `HEARTHSYNC_DATA`
-moves the app's data folder.
+moves the app's data folder; the app remembers it (`data-location.txt` in the default folder), so later
+starts find it however they're launched.
 
     cargo run -p hearthsync-app
 
