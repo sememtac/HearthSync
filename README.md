@@ -47,3 +47,7 @@ The test CLI drives the same engine by hand:
 
     cargo run -p hearthsync-cli -- --client <client_secret.json> sign-in
     cargo run -p hearthsync-cli -- --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status
+
+## License
+
+MIT, see [LICENSE](LICENSE).
