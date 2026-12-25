@@ -293,10 +293,13 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
                 read_head(&mut status, &head, &config, now_running);
             }
-            let source = if status.playing_here || status.source_is_me {
+            // Whoever is playing now is the source; otherwise whoever uploaded last.
+            let source = if status.playing_here {
                 " · this computer is the sync source".to_string()
             } else if let Some(other) = &status.playing_on {
-                format!(" · playing on {other}")
+                format!(" · {other} is playing and is the sync source")
+            } else if status.source_is_me {
+                " · this computer is the sync source".to_string()
             } else {
                 status.source.as_ref().map(|s| format!(" · latest from {s}")).unwrap_or_default()
             };

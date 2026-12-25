@@ -71,16 +71,26 @@ function renderCard(flavour) {
     badge.textContent = "Playing here · sync source";
     badge.classList.add("source");
   } else if (s.playingOn) {
-    badge.textContent = `Playing on ${s.playingOn}`;
+    badge.textContent = `Playing on ${s.playingOn} · sync source`;
   } else if (s.sourceIsMe) {
     badge.textContent = "Sync source";
     badge.classList.add("source");
   }
-  node.querySelector(".source").textContent = !s.source
+  const lastUpload = !s.source
     ? "Nothing uploaded yet."
     : s.sourceIsMe
-      ? `This computer has the latest settings (uploaded ${ago(s.sourceTime)}).`
-      : `Latest settings: ${s.source} · uploaded ${ago(s.sourceTime)}`;
+      ? `Last upload: this computer, ${ago(s.sourceTime)}.`
+      : `Last upload: ${s.source}, ${ago(s.sourceTime)}.`;
+  // Whoever is playing now is the source; otherwise whoever uploaded last.
+  node.querySelector(".source").textContent = s.playingHere
+    ? "You're playing on this computer. Its settings upload when you quit WoW."
+    : s.playingOn
+      ? `${s.playingOn} is playing now. Its settings will arrive here when it quits. ${lastUpload}`
+      : !s.source
+        ? lastUpload
+        : s.sourceIsMe
+          ? `This computer has the latest settings (uploaded ${ago(s.sourceTime)}).`
+          : `Latest settings: ${s.source} · uploaded ${ago(s.sourceTime)}`;
   node.querySelector(".detail").textContent = s.text;
   const p = s.progress;
   if (p) {
