@@ -12,6 +12,7 @@ use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -49,6 +50,8 @@ pub struct Shared {
     pub client: Option<Client>,
     pub status: Mutex<String>,
     pub flavours: Mutex<BTreeMap<String, FlavourStatus>>,
+    /// A sync is running; the updater waits for it.
+    pub busy: AtomicBool,
 }
 
 /// What the worker reports: a status line, notifications, and "the picture changed".
@@ -180,14 +183,17 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
 
+            shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
                 engine.launch()
             } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
                 engine.idle_with(allow)
             } else {
+                shared.busy.store(false, Ordering::SeqCst);
                 continue;
             };
+            shared.busy.store(false, Ordering::SeqCst);
 
             let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
             status.label = label.clone();

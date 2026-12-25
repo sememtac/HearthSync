@@ -34,6 +34,13 @@ pub struct Config {
     /// Ask before uploading this computer's settings.
     #[serde(default)]
     pub ask_before_upload: bool,
+    /// Install new HearthSync versions without asking.
+    #[serde(default = "yes")]
+    pub auto_update: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 fn reviewed() -> bool {
@@ -77,6 +84,7 @@ impl Config {
             reviewed: false,
             ask_before_download: false,
             ask_before_upload: false,
+            auto_update: true,
         };
         config.refresh_flavours();
         config

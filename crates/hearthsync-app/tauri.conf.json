@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "HearthSync",
-  "version": "0.2.1",
+  "version": "0.3.0",
   "identifier": "com.catmemes.hearthsync",
   "build": {
     "frontendDist": "ui"
@@ -27,6 +27,18 @@
     ],
     "macOS": {
       "minimumSystemVersion": "11.0"
+    },
+    "createUpdaterArtifacts": true
+  },
+  "plugins": {
+    "updater": {
+      "pubkey": "dW50cnVzdGVkIGNvbW1lbnQ6IG1pbmlzaWduIHB1YmxpYyBrZXk6IDJBNjFGMTc2MEZENDIyODEKUldTQkl0UVBkdkZoS2xydmhHMmRqbE0zNUVnNmxuWVdCVTFwY3F1T2V1QWFTZmJVTWJ4b09neTgK",
+      "endpoints": [
+        "https://github.com/sememtac/HearthSync/releases/latest/download/latest.json"
+      ],
+      "windows": {
+        "installMode": "passive"
+      }
     }
   }
 }

@@ -117,6 +117,8 @@ function render() {
   $("sync-cards").replaceChildren(...cards.map(renderCard));
   $("ask-download").checked = state.askBeforeDownload;
   $("ask-upload").checked = state.askBeforeUpload;
+  $("auto-update").checked = state.autoUpdate;
+  $("version").textContent = `HearthSync ${state.version}`;
   $("account-text").textContent = !state.hasClient
     ? "This build can't sign in: it has no Google client."
     : state.signedIn
@@ -145,6 +147,7 @@ function collect() {
     autostart: $("autostart").checked,
     askBeforeDownload: $("ask-download").checked,
     askBeforeUpload: $("ask-upload").checked,
+    autoUpdate: $("auto-update").checked,
     flavours: [...document.querySelectorAll(".flavour")].map((node) => ({
       name: node.dataset.name,
       enabled: node.querySelector(".enabled").checked,

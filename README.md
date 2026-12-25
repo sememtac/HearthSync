@@ -24,6 +24,10 @@ window: sign in with Google, check the World of Warcraft folder and what to sync
 at login, claims the settings when WoW starts, uploads them when WoW exits, and downloads another
 computer's newer settings while the game is closed.
 
+HearthSync updates itself from the latest published release: it checks a minute after starting and every
+six hours, and installs only while WoW is closed and no sync is running (or use **Check for updates** in the
+menu). Automatic installs can be turned off in Settings.
+
 ### Installing on macOS
 
 The Mac app isn't notarized by Apple, so macOS blocks it the first time:

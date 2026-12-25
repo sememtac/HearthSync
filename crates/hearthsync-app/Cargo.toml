@@ -1,6 +1,6 @@
 [package]
 name = "hearthsync-app"
-version = "0.2.1"
+version = "0.3.0"
 edition = "2024"
 license = "MIT"
 description = "Keeps World of Warcraft settings in step between your computers"
@@ -22,6 +22,7 @@ tauri-plugin-autostart = "2.7.0"
 tauri-plugin-dialog = "2.9.0"
 tauri-plugin-notification = "2.8.1"
 tauri-plugin-single-instance = "2.5.5"
+tauri-plugin-updater = "2.14.1"
 
 [build-dependencies]
 tauri-build = "2.8.1"

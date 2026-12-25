@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod updater;
 mod worker;
 
 use config::{Config, flavour_label};
@@ -112,6 +113,8 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         "paused": config.paused,
         "askBeforeDownload": config.ask_before_download,
         "askBeforeUpload": config.ask_before_upload,
+        "autoUpdate": config.auto_update,
+        "version": app.package_info().version.to_string(),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "status": shared.status.lock().unwrap().clone(),
     })
@@ -133,6 +136,7 @@ struct SettingsChoice {
     autostart: bool,
     ask_before_download: bool,
     ask_before_upload: bool,
+    auto_update: bool,
 }
 
 #[tauri::command]
@@ -141,6 +145,7 @@ fn save_settings(app: AppHandle, shared: State<Arc<Shared>>, settings: SettingsC
     config.reviewed = true;
     config.ask_before_download = settings.ask_before_download;
     config.ask_before_upload = settings.ask_before_upload;
+    config.auto_update = settings.auto_update;
     if !settings.machine_name.trim().is_empty() {
         config.machine.name = settings.machine_name.trim().to_string();
     }
@@ -210,6 +215,7 @@ fn main() {
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve])
         .setup(|app| {
             #[cfg(target_os = "macos")]
@@ -244,6 +250,7 @@ fn main() {
                     &MenuItem::with_id(app, "sync", "Sync now", true, None::<&str>)?,
                     &paused,
                     &MenuItem::with_id(app, "settings", "Settings…", true, None::<&str>)?,
+                    &MenuItem::with_id(app, "update", "Check for updates", true, None::<&str>)?,
                     &PredefinedMenuItem::separator(app)?,
                     &MenuItem::with_id(app, "quit", "Quit HearthSync", true, None::<&str>)?,
                 ],
@@ -260,6 +267,13 @@ fn main() {
                         set_paused(app, paused);
                     }
                     "settings" => open_settings(app),
+                    "update" => {
+                        let app = app.clone();
+                        std::thread::spawn(move || {
+                            let shared = app.state::<Arc<Shared>>().inner().clone();
+                            updater::check(&app, &shared, true);
+                        });
+                    }
                     "quit" => app.exit(0),
                     _ => {}
                 })
@@ -282,11 +296,13 @@ fn main() {
                 client: client(),
                 status: Mutex::new("Starting…".into()),
                 flavours: Mutex::new(Default::default()),
+                busy: Default::default(),
             });
             let (tx, rx) = channel();
             app.manage(shared.clone());
             app.manage(Mutex::new(tx));
             let ui = TrayUi { app: app.handle().clone() };
+            updater::spawn(app.handle().clone(), shared.clone());
             std::thread::spawn(move || worker::run(shared, rx, ui));
 
             if first_run || !config_reviewed || !auth::signed_in() {

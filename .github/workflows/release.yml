@@ -1,6 +1,8 @@
 # A tag like v0.1.0 builds the Windows installer and the macOS app (universal, unsigned) and attaches them
-# to a draft GitHub release. The Google OAuth client comes from the repository secrets HEARTHSYNC_CLIENT_ID
-# and HEARTHSYNC_CLIENT_SECRET and is baked into the build.
+# to a draft GitHub release, with latest.json and signatures for the app's updater. Installed copies update
+# once the draft is published (the updater reads releases/latest).
+# Secrets: HEARTHSYNC_CLIENT_ID / HEARTHSYNC_CLIENT_SECRET (the Google OAuth client, baked into the build) and
+# TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD (signs updates).
 name: Release
 
 on:
@@ -36,6 +38,8 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEARTHSYNC_CLIENT_ID: ${{ secrets.HEARTHSYNC_CLIENT_ID }}
           HEARTHSYNC_CLIENT_SECRET: ${{ secrets.HEARTHSYNC_CLIENT_SECRET }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
           projectPath: crates/hearthsync-app
           tauriScript: tauri
@@ -43,4 +47,6 @@ jobs:
           releaseName: HearthSync ${{ github.ref_name }}
           releaseBody: See the README for installing on macOS (the app is not notarized).
           releaseDraft: true
+          includeUpdaterJson: true
+          updaterJsonPreferNsis: true
           args: ${{ matrix.args }}
