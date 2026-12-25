@@ -137,6 +137,47 @@ impl DriveRemote {
         Ok(())
     }
 
+    /// Every file of one flavour (its head, pieces and superseded copies), as (name, size in bytes).
+    pub fn flavour_files(&self, flavour: &str) -> Result<Vec<(String, u64)>> {
+        let query = format!("{} in parents and trashed = false", quoted(&self.folder()?));
+        let prefix = format!("{flavour}.");
+        let mut out = Vec::new();
+        let mut page: Option<String> = None;
+        loop {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Sized {
+                name: String,
+                size: Option<String>,
+            }
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Page {
+                files: Vec<Sized>,
+                next_page_token: Option<String>,
+            }
+            let mut request = ureq::get(API)
+                .header("Authorization", &self.auth()?)
+                .query("q", &query)
+                .query("fields", "nextPageToken,files(name,size)")
+                .query("pageSize", "1000");
+            if let Some(token) = &page {
+                request = request.query("pageToken", token);
+            }
+            let list: Page = request.call()?.body_mut().read_json()?;
+            out.extend(
+                list.files
+                    .into_iter()
+                    .filter(|f| f.name.starts_with(&prefix))
+                    .map(|f| (f.name, f.size.and_then(|s| s.parse().ok()).unwrap_or(0))),
+            );
+            match list.next_page_token {
+                Some(token) => page = Some(token),
+                None => return Ok(out),
+            }
+        }
+    }
+
     /// Deletes every file of one flavour: its head, pieces and superseded copies. Returns how many.
     pub fn forget(&self, flavour: &str) -> Result<usize> {
         let files = self.files(&format!("{flavour}."))?;

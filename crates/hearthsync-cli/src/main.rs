@@ -54,7 +54,12 @@ enum Command {
     /// WoW is closed: pull, or upload a session the app missed.
     Idle,
     /// Delete every file of a flavour (e.g. _classic_) from Google Drive. Local files are untouched.
-    Forget { flavour: String },
+    Forget {
+        flavour: String,
+        /// Only list the files that would be deleted.
+        #[arg(long)]
+        dry_run: bool,
+    },
 }
 
 fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
@@ -109,8 +114,18 @@ fn main() -> Result<()> {
             println!("signed in");
             return Ok(());
         }
-        if let Command::Forget { flavour } = &args.command {
-            let deleted = DriveRemote::new(Tokens::new(client)).forget(flavour)?;
+        if let Command::Forget { flavour, dry_run } = &args.command {
+            let remote = DriveRemote::new(Tokens::new(client));
+            if *dry_run {
+                let files = remote.flavour_files(flavour)?;
+                for (name, size) in &files {
+                    println!("{size:>10}  {name}");
+                }
+                let total: u64 = files.iter().map(|(_, s)| s).sum();
+                println!("{} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
+                return Ok(());
+            }
+            let deleted = remote.forget(flavour)?;
             println!("deleted {deleted} files of {flavour} from Google Drive");
             return Ok(());
         }
