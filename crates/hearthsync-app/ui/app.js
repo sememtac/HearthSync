@@ -679,7 +679,8 @@ function askRemove(flavour, what) {
   $("remove-modal-yes").textContent = all ? "Remove" : "Remove backup";
   $("remove-modal-text").textContent = all
     ? `This deletes everything HearthSync uploaded for ${flavour.label} from ${storageName()}, including the backup. ` +
-      "Files on your computers stay. HearthSync can't undo this."
+      "Files on your computers stay, and your other computers running HearthSync upload theirs again. " +
+      "HearthSync can't undo this."
     : `This deletes the ${flavour.label} backup from ${storageName()}. Synced files stay. HearthSync can't undo this.`;
   show($("remove-modal"), true);
   $("remove-modal-cancel").focus();

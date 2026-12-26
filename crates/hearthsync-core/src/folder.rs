@@ -123,10 +123,15 @@ impl Remote for FolderRemote {
         Ok(())
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
-        match fs::remove_file(self.dir(flavour, "pieces")?.join(format!("{hash}.zip"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
+        let path = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
+        // The piece, or the stub iCloud left when it moved the piece off the Mac.
+        for file in [icloud_stub(&path), path] {
+            match fs::remove_file(&file) {
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
+                _ => {}
+            }
         }
+        Ok(())
     }
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
         write_atomic(&self.dir(flavour, "superseded")?.join(format!("{name}.json")), &serde_json::to_vec(sync)?)
@@ -135,13 +140,22 @@ impl Remote for FolderRemote {
         let mut out = Vec::new();
         for entry in fs::read_dir(self.dir(flavour, "superseded")?)? {
             let path = entry?.path();
+            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            // A spare copy iCloud moved off the Mac still holds on to its pieces: stop the cleanup for now.
+            if file.starts_with('.') && file.ends_with(".json.icloud") {
+                bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
+            }
             if path.extension().is_none_or(|x| x != "json") {
                 continue;
             }
             let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) else { continue };
-            // A damaged or half-synced spare copy is skipped rather than blocking the cleanup.
-            if let Ok(Some(sync)) = read_json::<SyncState>(&path) {
-                out.push((name, sync));
+            // A damaged spare copy is skipped rather than blocking the cleanup; any other failure stops it, so
+            // a copy that merely couldn't be read doesn't lose its pieces.
+            match read_json::<SyncState>(&path) {
+                Ok(Some(sync)) => out.push((name, sync)),
+                Ok(None) => {}
+                Err(e) if crate::errors::kind_of(&e) == ErrorKind::Damaged => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(out)

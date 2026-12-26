@@ -43,6 +43,7 @@ impl World {
             me: Machine { id: format!("id-{name}"), name: name.into() },
             options,
             progress: None,
+            gc_grace: 0,
         }
     }
 
@@ -405,4 +406,55 @@ fn removing_the_backup_keeps_the_synced_files() {
     mac.idle().unwrap();
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
     pc.remove_backup().unwrap(); // nothing left to remove is fine
+}
+
+#[test]
+fn an_unused_piece_waits_out_the_grace_period() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    pc.gc_grace = 3600;
+    let before = w.piece_count();
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    assert_eq!(w.piece_count(), before + 1, "the old settings piece is only noted as unused");
+    pc.gc_grace = 0;
+    write(&pc.flavour_dir, SV, "x = 3");
+    pc.idle().unwrap();
+    assert_eq!(w.piece_count(), before, "unused pieces past the grace period go");
+}
+
+#[test]
+fn a_spare_copy_that_cant_be_read_keeps_its_pieces() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // The Mac's session is cut off by a newer login on the PC and kept aside.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    pc.launch().unwrap();
+    mac.exit().unwrap();
+    let superseded = w.remote().join("_forever_/superseded");
+    let copy = fs::read_dir(&superseded).unwrap().next().unwrap().unwrap().path();
+    let count = w.piece_count();
+    // iCloud moves the spare copy off the Mac: the cleanup must not take its pieces.
+    let stub = superseded.join(format!(".{}.icloud", copy.file_name().unwrap().to_string_lossy()));
+    fs::rename(&copy, &stub).unwrap();
+    write(&pc.flavour_dir, SV, "x = pc");
+    assert!(pc.exit().is_err(), "the cleanup stops instead of guessing");
+    fs::rename(&stub, &copy).unwrap();
+    assert!(w.piece_count() >= count, "the spare copy's pieces are still there");
+}
+
+#[test]
+fn a_machine_name_with_odd_characters_still_keeps_spare_copies() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let odd = w.machine("Odd");
+    let odd = Engine { me: Machine { id: "id-odd".into(), name: "Andy's PC: 1/2?".into() }, ..odd };
+    odd.idle().unwrap();
+    odd.launch().unwrap();
+    write(&odd.flavour_dir, SV, "x = odd");
+    pc.launch().unwrap();
+    assert!(matches!(odd.exit().unwrap(), Outcome::Superseded { .. }));
+    let names: Vec<String> = FolderRemote(w.remote()).list_superseded("_forever_").unwrap().into_iter().map(|(n, _)| n).collect();
+    assert!(names.iter().any(|n| n.starts_with("Andy_s_PC__1_2_-")), "{names:?}");
 }

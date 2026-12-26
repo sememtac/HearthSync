@@ -88,6 +88,7 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
         me: Machine { id: format!("cli-{machine}"), name: machine },
         options,
         progress: None,
+        gc_grace: hearthsync_core::sync::GC_GRACE,
     };
     match args.command {
         Command::Status => {

@@ -99,21 +99,19 @@ impl OneDriveFiles {
 
 impl FileStore for OneDriveFiles {
     fn read(&self, path: &str, dest: &mut dyn Write, bytes: &dyn Fn(u64, u64)) -> Result<bool> {
-        http::retry(&[ErrorKind::Offline], || {
-            let Some(response) = self.api.send_opt(&format!("downloading {path}"), |agent, auth| {
-                agent.get(format!("{}/content", item(path))).header("Authorization", auth).call()
-            })?
-            else {
-                return Ok(false);
-            };
-            let body = response.into_body();
-            let total = body.content_length().unwrap_or(0);
-            let mut reader = body.into_reader();
-            let mut counting = Counting::new(&mut reader, total, bytes);
-            std::io::copy(&mut counting, dest)
-                .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading {path}: {e}")))?;
-            Ok(true)
-        })
+        let Some(response) = self.api.send_opt(&format!("downloading {path}"), |agent, auth| {
+            agent.get(format!("{}/content", item(path))).header("Authorization", auth).call()
+        })?
+        else {
+            return Ok(false);
+        };
+        let body = response.into_body();
+        let total = body.content_length().unwrap_or(0);
+        let mut reader = body.into_reader();
+        let mut counting = Counting::new(&mut reader, total, bytes);
+        std::io::copy(&mut counting, dest)
+            .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading {path}: {e}")))?;
+        Ok(true)
     }
 
     fn write(&self, path: &str, len: u64, open: &Open<'_>, bytes: &dyn Fn(u64, u64)) -> Result<()> {

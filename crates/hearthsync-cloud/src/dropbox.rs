@@ -56,7 +56,14 @@ fn arg(value: serde_json::Value) -> String {
     value
         .to_string()
         .chars()
-        .map(|c| if c.is_ascii() { c.to_string() } else { format!("\\u{:04x}", c as u32) })
+        .map(|c| {
+            if c.is_ascii() {
+                return c.to_string();
+            }
+            // JSON escapes are UTF-16: a character beyond U+FFFF (an emoji) takes a surrogate pair.
+            let mut units = [0u16; 2];
+            c.encode_utf16(&mut units).iter().map(|u| format!("\\u{u:04x}")).collect()
+        })
         .collect()
 }
 
@@ -120,22 +127,20 @@ impl DropboxFiles {
 
 impl FileStore for DropboxFiles {
     fn read(&self, path: &str, dest: &mut dyn Write, bytes: &dyn Fn(u64, u64)) -> Result<bool> {
-        http::retry(&[ErrorKind::Offline], || {
-            let header = arg(serde_json::json!({ "path": full(path) }));
-            let Some(response) = self.api.send_opt(&format!("downloading {path}"), |agent, auth| {
-                agent.post(format!("{CONTENT}/files/download")).header("Authorization", auth).header("Dropbox-API-Arg", &header).send_empty()
-            })?
-            else {
-                return Ok(false);
-            };
-            let body = response.into_body();
-            let total = body.content_length().unwrap_or(0);
-            let mut reader = body.into_reader();
-            let mut counting = Counting::new(&mut reader, total, bytes);
-            std::io::copy(&mut counting, dest)
-                .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading {path}: {e}")))?;
-            Ok(true)
-        })
+        let header = arg(serde_json::json!({ "path": full(path) }));
+        let Some(response) = self.api.send_opt(&format!("downloading {path}"), |agent, auth| {
+            agent.post(format!("{CONTENT}/files/download")).header("Authorization", auth).header("Dropbox-API-Arg", &header).send_empty()
+        })?
+        else {
+            return Ok(false);
+        };
+        let body = response.into_body();
+        let total = body.content_length().unwrap_or(0);
+        let mut reader = body.into_reader();
+        let mut counting = Counting::new(&mut reader, total, bytes);
+        std::io::copy(&mut counting, dest)
+            .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading {path}: {e}")))?;
+        Ok(true)
     }
 
     fn write(&self, path: &str, len: u64, open: &Open<'_>, bytes: &dyn Fn(u64, u64)) -> Result<()> {

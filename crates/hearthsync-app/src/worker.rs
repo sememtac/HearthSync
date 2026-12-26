@@ -6,7 +6,7 @@
 use crate::config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Step};
+use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Step};
 use hearthsync_core::storage::Provider;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -135,6 +135,9 @@ const IDLE_EVERY: Duration = Duration::from_secs(60);
 /// How often an idle check also scans this computer's files when nothing is new in the storage. The files
 /// change while WoW runs (scanned when it quits) or when addons are updated outside the game.
 const SCAN_EVERY: Duration = Duration::from_secs(600);
+/// How long a client may stay busy (waiting for files to arrive in a shared directory, say) before HearthSync
+/// says so; a piece that never arrives would otherwise wait in silence.
+const BUSY_NOTICE_AFTER: Duration = Duration::from_secs(1800);
 /// A file check shorter than this isn't shown, so routine checks don't flash in the window.
 const SHOW_CHECKING_AFTER: Duration = Duration::from_secs(1);
 /// While offline or while the storage is busy, checks back off up to this.
@@ -210,6 +213,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut wait: HashMap<String, Duration> = HashMap::new();
     // When each client last had its files scanned.
     let mut last_scan: HashMap<String, Instant> = HashMap::new();
+    // Since when each client's syncs have failed as busy (waiting for files to arrive, say).
+    let mut busy_since: HashMap<String, Instant> = HashMap::new();
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -244,31 +249,37 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
         let config = shared.config.lock().unwrap().clone();
         if !config.reviewed {
             set_status("Choose what to sync in Settings, then Save".into());
+            cancel_job(&mut job, &*ui);
             continue;
         }
         if config.paused {
             set_status("Paused".into());
+            cancel_job(&mut job, &*ui);
             continue;
         }
         let provider = shared.provider();
         if let Some(reason) = provider.unavailable() {
             set_status(reason);
+            cancel_job(&mut job, &*ui);
             continue;
         }
         if provider.needs_sign_in() && !provider.signed_in() {
             set_status(format!("Sign in to {} to sync", provider.name()));
+            cancel_job(&mut job, &*ui);
             continue;
         }
         let remote = match provider.storage() {
             Ok(storage) => storage,
             Err(e) => {
                 set_status(format!("Can't use {}: {e:#}", provider.name()));
+                cancel_job(&mut job, &*ui);
                 continue;
             }
         };
         let flavours = config.enabled();
         if flavours.is_empty() {
             set_status("Nothing to sync: choose a game directory in Settings".into());
+            cancel_job(&mut job, &*ui);
             continue;
         }
 
@@ -294,6 +305,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 me: config.machine.clone(),
                 options,
                 progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
+                gc_grace: GC_GRACE,
             };
             let ok = approved.contains(&name);
             let allow = |action: &Action| match action {
@@ -425,8 +437,11 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Some(engine.launch())
             } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
-                let scan_due =
-                    force || was_running || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+                let scan_due = force
+                    || was_running
+                    || announced_error.contains_key(&name)
+                    || wait.contains_key(&name)
+                    || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
                 if !scan_due && engine.remote_news().is_ok_and(|news| !news) {
                     // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
                     None
@@ -448,6 +463,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 None => {}
                 Some(Ok(outcome)) => {
                     announced_error.remove(&name);
+                    busy_since.remove(&name);
                     wait.remove(&name);
                     if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
                         approved.remove(&name);
@@ -520,7 +536,15 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     };
                 }
                 Some(Err(e)) => {
-                    let failure = describe(&e, "Couldn't sync", provider.as_ref());
+                    let mut failure = describe(&e, "Couldn't sync", provider.as_ref());
+                    if errors::kind_of(&e) == ErrorKind::Busy {
+                        let since = *busy_since.entry(name.clone()).or_insert_with(Instant::now);
+                        if since.elapsed() >= BUSY_NOTICE_AFTER {
+                            failure.notify = Some(format!("Still waiting: {e:#}"));
+                        }
+                    } else {
+                        busy_since.remove(&name);
+                    }
                     if failure.back_off {
                         let next = wait.get(&name).copied().unwrap_or(IDLE_EVERY) * 2;
                         wait.insert(name.clone(), next.min(IDLE_MAX));
@@ -569,5 +593,18 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             shared.flavours.lock().unwrap().insert(name.clone(), status);
             ui.changed();
         }
+        // A job for a client that isn't synced here (turned off, game directory gone) can't run.
+        cancel_job(&mut job, &*ui);
+    }
+}
+
+/// Drops a job the user asked for that can't run now (paused, signed out, client turned off) and says so,
+/// rather than running it later, perhaps against other storage.
+fn cancel_job<U: Ui>(job: &mut Option<(Job, String)>, ui: &U) {
+    if let Some((_, flavour)) = job.take() {
+        ui.notify(
+            &format!("HearthSync: {}", flavour_label(&flavour)),
+            "Couldn't do that now: syncing is paused, signed out or off for this client.",
+        );
     }
 }

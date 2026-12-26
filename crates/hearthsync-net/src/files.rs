@@ -7,7 +7,8 @@
 //! ```
 
 use anyhow::Result;
-use hearthsync_core::errors::damaged;
+use crate::http;
+use hearthsync_core::errors::{ErrorKind, damaged, kind_of};
 use hearthsync_core::storage::Storage;
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use std::collections::BTreeSet;
@@ -20,7 +21,8 @@ pub type Open<'a> = dyn Fn() -> Result<Box<dyn Read + 'a>> + 'a;
 
 /// What a path-addressed provider offers. Paths are relative to the app's folder, with "/" between parts.
 pub trait FileStore: Send + Sync {
-    /// Copies the file into `dest`, reporting `bytes(done, total)`; false when there's no such file.
+    /// Copies the file into `dest`, reporting `bytes(done, total)`; false when there's no such file. One
+    /// attempt: `Layout` retries with a fresh `dest`, so a broken download never leaves bytes behind.
     fn read(&self, path: &str, dest: &mut dyn Write, bytes: &dyn Fn(u64, u64)) -> Result<bool>;
     /// Creates or replaces the file (making folders as needed) from `open`, `len` bytes long.
     fn write(&self, path: &str, len: u64, open: &Open<'_>, bytes: &dyn Fn(u64, u64)) -> Result<()>;
@@ -40,10 +42,11 @@ fn quiet(_: u64, _: u64) {}
 
 impl<F: FileStore> Layout<F> {
     fn read_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
-        let mut data = Vec::new();
-        if !self.0.read(path, &mut data, &quiet)? {
-            return Ok(None);
-        }
+        let data = http::retry(&[ErrorKind::Offline], || {
+            let mut data = Vec::new();
+            Ok(self.0.read(path, &mut data, &quiet)?.then_some(data))
+        })?;
+        let Some(data) = data else { return Ok(None) };
         Ok(Some(serde_json::from_slice(&data).map_err(|e| damaged(path, e))?))
     }
 
@@ -72,8 +75,11 @@ impl<F: FileStore> Remote for Layout<F> {
     }
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let path = format!("{flavour}/pieces/{hash}.zip");
-        let mut file = fs::File::create(dest)?;
-        if !self.0.read(&path, &mut file, bytes)? {
+        let found = http::retry(&[ErrorKind::Offline], || {
+            let mut file = fs::File::create(dest)?;
+            self.0.read(&path, &mut file, bytes)
+        })?;
+        if !found {
             anyhow::bail!(hearthsync_core::errors::StorageError::new(
                 hearthsync_core::errors::ErrorKind::NotFound,
                 format!("piece {hash} is missing"),
@@ -96,9 +102,13 @@ impl<F: FileStore> Remote for Layout<F> {
         let mut out = Vec::new();
         for file in self.0.list(&format!("{flavour}/superseded"))? {
             let Some(name) = file.strip_suffix(".json") else { continue };
-            // A damaged spare copy is skipped rather than blocking the cleanup.
-            if let Ok(Some(sync)) = self.read_json::<SyncState>(&format!("{flavour}/superseded/{file}")) {
-                out.push((name.to_string(), sync));
+            // A damaged spare copy is skipped rather than blocking the cleanup; any other failure (offline,
+            // busy) stops it, so a copy that merely couldn't be read doesn't lose its pieces.
+            match self.read_json::<SyncState>(&format!("{flavour}/superseded/{file}")) {
+                Ok(Some(sync)) => out.push((name.to_string(), sync)),
+                Ok(None) => {}
+                Err(e) if kind_of(&e) == ErrorKind::Damaged => {}
+                Err(e) => return Err(e),
             }
         }
         Ok(out)

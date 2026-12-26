@@ -205,6 +205,19 @@ pub struct Engine<R: Remote> {
     pub options: Options,
     /// Called during checking, uploads and downloads; None to stay quiet.
     pub progress: Option<ProgressFn>,
+    /// How long, in seconds, a piece must have gone unused before the cleanup deletes it. Another computer
+    /// uploads its pieces before the head that lists them, so a piece seen unused once may be on its way in.
+    /// `GC_GRACE` in the app; 0 in tests.
+    pub gc_grace: i64,
+}
+
+/// The cleanup's grace period for the app: long enough for any upload to finish writing its head.
+pub const GC_GRACE: i64 = 6 * 3600;
+
+/// A machine name made safe for a file name on every storage ("Andy's PC: 2" becomes "Andy_s_PC__2").
+fn file_part(name: &str) -> String {
+    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    if safe.trim_matches('_').is_empty() { "computer".into() } else { safe }
 }
 
 /// A piece key as people read it: "settings" or the addon folder's name.
@@ -343,7 +356,7 @@ impl<R: Remote> Engine<R> {
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
-            self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, start), &sync)?;
+            self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), start), &sync)?;
             // Count the local files as synced so the winner's upload is pulled over them.
             marker.synced = local;
             Outcome::Superseded { by }
@@ -412,7 +425,7 @@ impl<R: Remote> Engine<R> {
                     let wanted = self.merged(&local, &marker, &head);
                     self.upload_pieces(&wanted, &local)?;
                     let sync = self.sync_state(now(), wanted);
-                    self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, now()), &sync)?;
+                    self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), now()), &sync)?;
                 }
                 self.pull(&head, &local, &marker)
             }
@@ -572,11 +585,26 @@ impl<R: Remote> Engine<R> {
                 self.remote.delete_superseded(&self.flavour, &name)?;
             }
         }
+        // A piece goes only once it has been unused for the grace period, as first noted in this computer's
+        // record of unused pieces.
+        let record = self.data_file("unused-pieces.json");
+        let seen: BTreeMap<String, i64> =
+            fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut still_unused = BTreeMap::new();
+        let now = now();
         for hash in self.remote.list_pieces(&self.flavour)? {
-            if !keep.contains(&hash) {
+            if keep.contains(&hash) {
+                continue;
+            }
+            let since = seen.get(&hash).copied().unwrap_or(now);
+            if now - since >= self.gc_grace {
                 self.remote.delete_piece(&self.flavour, &hash)?;
+            } else {
+                still_unused.insert(hash, since);
             }
         }
+        fs::create_dir_all(&self.data_dir)?;
+        fs::write(&record, serde_json::to_vec(&still_unused)?)?;
         Ok(())
     }
 }
