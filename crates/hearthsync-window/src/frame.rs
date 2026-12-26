@@ -30,8 +30,10 @@ pub struct Frame {
     pub scale: f32,
     /// Behind the contents.
     pub base: image::Handle,
-    /// Above the contents: the rim, in strips along the edges, and the portrait's corner.
+    /// Above the contents: the rim, in strips along the edges, and the portrait's corner (first).
     pub top: Vec<(image::Handle, Rectangle)>,
+    /// The portrait's corner under the mouse: its ring gold, the badge still above it.
+    pub corner_hover: Option<(image::Handle, Rectangle)>,
 }
 
 pub fn paint(size: Size, scale: f32) -> Frame {
@@ -39,7 +41,9 @@ pub fn paint(size: Size, scale: f32) -> Frame {
     base.body();
     let mut top = Canvas::new(size, scale);
     top.rim();
-    top.portrait();
+    let mut hover = Canvas { pixmap: top.pixmap.clone(), ..top };
+    top.portrait(false);
+    hover.portrait(true);
     let (w, h) = (size.width, size.height);
     let pieces = [
         (0.0, 0.0, CORNER.0, CORNER.1),
@@ -52,7 +56,8 @@ pub fn paint(size: Size, scale: f32) -> Frame {
         size,
         scale,
         base: base.handle(None).expect("the frame's pixmap").0,
-        top: pieces.iter().filter_map(|&(x, y, pw, ph)| top.handle(Some((x, y, pw, ph)))).map(|(h, r)| (h, r)).collect(),
+        top: pieces.iter().filter_map(|&(x, y, pw, ph)| top.handle(Some((x, y, pw, ph)))).collect(),
+        corner_hover: hover.handle(Some(pieces[0])),
     }
 }
 
@@ -271,7 +276,7 @@ impl Canvas {
     }
 
     /// The hearthstone in its bronze ring over the top-left corner, and the sync badge on the ring.
-    fn portrait(&mut self) {
+    fn portrait(&mut self, hover: bool) {
         let (cx, cy, r) = PORTRAIT;
         // 2px 3px 6px rgba(0,0,0,.8), then the 2px black ring (0 0 0 2px #000).
         self.shade((cx - r - 8.0, cy - r - 8.0, 2.0 * r + 20.0, 2.0 * r + 20.0), (0, 0, 0), |x, y| {
@@ -293,7 +298,8 @@ impl Canvas {
         });
         self.ring(cx, cy, inner - 2.0, inner, color(0x2a1a0c, 1.0));
         self.round_image(HEARTH, cx - inner, cy - inner, 2.0 * inner);
-        self.ring(cx, cy, inner, r, color(0x8a6238, 1.0));
+        // Bronze, gold under the mouse (.portrait:hover).
+        self.ring(cx, cy, inner, r, if hover { color(0xffd100, 1.0) } else { color(0x8a6238, 1.0) });
 
         // The badge: 1px 2px 4px rgba(0,0,0,.9), the 1px black ring, the image.
         let (bx, by, br) = (49.0 + 14.0, 47.0 + 14.0, 14.0);

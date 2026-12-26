@@ -181,11 +181,11 @@ pub struct Removing {
 
 /// The painted frame, shared with the paint task.
 #[derive(Clone)]
-pub struct Painted(pub Arc<frame::Frame>, u64);
+pub struct Painted(pub Arc<frame::Frame>);
 
 impl std::fmt::Debug for Painted {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "Painted({})", self.1)
+        write!(f, "Painted({:?})", self.0.size)
     }
 }
 
@@ -222,7 +222,9 @@ pub struct App {
     window: Option<window::Id>,
     size: Size,
     scale: f32,
-    painting: u64,
+    /// A frame is being painted; `paint_again`: the size changed meanwhile.
+    painting: bool,
+    paint_again: bool,
     pub frame: Option<Arc<frame::Frame>>,
     pub portrait_hover: bool,
     /// The page's scroll, for the scrollbar drawn beside it.
@@ -382,7 +384,8 @@ impl App {
             window: None,
             size: Size::new(600.0, 720.0),
             scale: 1.0,
-            painting: 0,
+            painting: false,
+            paint_again: false,
             frame: None,
             portrait_hover: false,
             scroll: widgets::Scroll::default(),
@@ -425,10 +428,16 @@ impl App {
         Task::perform(ipc::request("set_storage", json!({ "provider": provider, "folder": folder })), Message::StorageSet)
     }
 
+    /// Paints the frame for the window's size and scale, one at a time: dragging an edge sends a stream of
+    /// sizes, and the next paint starts with the latest once this one is done.
     fn paint(&mut self) -> Task<Message> {
-        self.painting += 1;
-        let (size, scale, id) = (self.size, self.scale, self.painting);
-        Task::perform(async move { Painted(Arc::new(frame::paint(size, scale)), id) }, Message::Painted)
+        if self.painting {
+            self.paint_again = true;
+            return Task::none();
+        }
+        self.painting = true;
+        let (size, scale) = (self.size, self.scale);
+        Task::perform(async move { Painted(Arc::new(frame::paint(size, scale))) }, Message::Painted)
     }
 
     fn fetch_icons(&mut self) -> Task<Message> {
@@ -516,9 +525,12 @@ impl App {
                     return self.paint();
                 }
             }
-            Message::Painted(Painted(frame, id)) => {
-                if id == self.painting {
-                    self.frame = Some(frame);
+            Message::Painted(Painted(frame)) => {
+                self.painting = false;
+                let stale = frame.size != self.size || frame.scale != self.scale;
+                self.frame = Some(frame);
+                if std::mem::take(&mut self.paint_again) || stale {
+                    return self.paint();
                 }
             }
             Message::Drag => {
@@ -890,16 +902,26 @@ impl App {
             container(main).padding(Padding { right: 5.0, ..Padding::ZERO }).height(Length::Fill),
             settings::footer(self),
         ];
+        // While a resize waits for its frame, the last one stretches over the window, without the rim strips,
+        // which would be out of place (the portrait corner stays where it is).
+        let fresh = self.frame.as_ref().is_some_and(|f| f.size == self.size);
         let base: Element<'_, Message> = match &self.frame {
-            Some(frame) => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, frame.size))]).into(),
+            Some(frame) if fresh => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, frame.size))]).into(),
+            Some(frame) => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, self.size))]).smooth().into(),
             None => container(space()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
                 background: Some(iced::Background::Color(theme::BODY)),
                 ..Default::default()
             })
             .into(),
         };
+        // The portrait's corner comes first; under the mouse, its gold-ringed version.
+        let corner = |frame: &frame::Frame| match (&frame.corner_hover, self.portrait_hover) {
+            (Some(hover), true) => Some(hover.clone()),
+            _ => frame.top.first().cloned(),
+        };
         let top: Element<'_, Message> = match &self.frame {
-            Some(frame) => widgets::Decor::new(frame.top.clone()).into(),
+            Some(frame) if fresh => widgets::Decor::new(corner(frame).into_iter().chain(frame.top.iter().skip(1).cloned()).collect()).into(),
+            Some(frame) => widgets::Decor::new(corner(frame).into_iter().collect()).into(),
             None => space().into(),
         };
         let mut layers = vec![base, content.into(), top, status::portrait(self), resize_edges(), Element::new(widgets::Repaint)];

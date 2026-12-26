@@ -5,7 +5,7 @@ use crate::{App, Click, Confirm, Message, frame, when};
 use hearthsync_config::window::{FlavourStatus, FlavourView};
 use hearthsync_core::sync::Step;
 use iced::widget::{Column, column, container, image, mouse_area, row, space};
-use iced::{Alignment, Border, Element, Length, Padding};
+use iced::{Alignment, Element, Length, Padding};
 
 /// The worker's line reads "Forever: Up to date · source: Mac (playing)"; the header shows the source on its own
 /// row.
@@ -20,19 +20,10 @@ pub fn header(app: &App) -> Element<'_, Message> {
     lines.into()
 }
 
-/// The portrait opens the product page; its ring turns gold under the mouse.
-pub fn portrait(app: &App) -> Element<'_, Message> {
+/// The portrait opens the product page; under the mouse the frame shows its gold-ringed corner (`App::view`).
+pub fn portrait(_app: &App) -> Element<'_, Message> {
     let (cx, cy, r) = frame::PORTRAIT;
-    let ring: Element<'_, Message> = if app.portrait_hover {
-        container(space()).width(2.0 * r).height(2.0 * r).style(move |_| container::Style {
-            border: Border { color: GOLD, width: 3.0, radius: r.into() },
-            ..Default::default()
-        })
-        .into()
-    } else {
-        space().width(2.0 * r).height(2.0 * r).into()
-    };
-    let area = mouse_area(ring)
+    let area = mouse_area(space().width(2.0 * r).height(2.0 * r))
         .on_press(Message::OpenPage("site"))
         .on_enter(Message::PortraitHover(true))
         .on_exit(Message::PortraitHover(false))

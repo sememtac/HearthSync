@@ -110,11 +110,17 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Repaint {
 /// Images at fixed places in the window, drawn pixel for pixel in one layer: the painted frame's pieces.
 pub struct Decor {
     pieces: Vec<(iced::advanced::image::Handle, Rectangle)>,
+    /// Drawn at another size than painted for (a resize in progress): smoothed, not pixel for pixel.
+    smooth: bool,
 }
 
 impl Decor {
     pub fn new(pieces: Vec<(iced::advanced::image::Handle, Rectangle)>) -> Self {
-        Decor { pieces }
+        Decor { pieces, smooth: false }
+    }
+
+    pub fn smooth(self) -> Self {
+        Decor { smooth: true, ..self }
     }
 }
 
@@ -141,8 +147,8 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
         let origin = layout.position();
         for (handle, bounds) in &self.pieces {
             let mut image = Image::new(handle.clone());
-            image.filter_method = FilterMethod::Nearest;
-            image.snap = true;
+            image.filter_method = if self.smooth { FilterMethod::Linear } else { FilterMethod::Nearest };
+            image.snap = !self.smooth;
             renderer.draw_image(image, *bounds + Vector::new(origin.x, origin.y), *viewport);
         }
     }
