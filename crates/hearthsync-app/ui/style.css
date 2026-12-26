@@ -325,6 +325,9 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
 }
 .card + .card { margin-top: 8px; }
 .box { padding: 10px 10px 4px; }
+/* The box hangs straight off its title bar, the same width, as one panel. */
+section > .box { margin: 0; border-top: 0; border-radius: 0 0 4px 4px; }
+section:has(> .box):not(.collapsed) > h2 { margin-bottom: 0; border-radius: 4px 4px 0 0; }
 .box > :last-child { margin-bottom: 6px; }
 .card-head { display: flex; align-items: center; }
 .card-head .label { color: var(--gold); font-size: 15px; font-weight: 400; }
