@@ -3,6 +3,15 @@ const { listen } = window.__TAURI__.event;
 const $ = (id) => document.getElementById(id);
 
 let state = null;
+// Each game client's own icon by flavour, read from its program by the app.
+let clientIcons = {};
+
+function setClientIcon(node, flavour) {
+  const icon = node.querySelector(".client-icon");
+  const url = clientIcons[flavour];
+  icon.hidden = !url;
+  if (url) icon.src = url;
+}
 
 function show(el, visible) {
   el.hidden = !visible;
@@ -12,6 +21,7 @@ function renderFlavour(flavour) {
   const node = $("flavour-template").content.firstElementChild.cloneNode(true);
   node.dataset.name = flavour.name;
   node.querySelector(".label").textContent = flavour.found ? flavour.label : `${flavour.label} (not found)`;
+  setClientIcon(node, flavour.name);
   const enabled = node.querySelector(".enabled");
   enabled.checked = flavour.enabled;
   node.querySelector(".settings").checked = flavour.options.settings;
@@ -109,7 +119,9 @@ function ago(seconds) {
 function renderCard(flavour) {
   const s = flavour.status;
   const node = $("card-template").content.firstElementChild.cloneNode(true);
+  node.dataset.name = flavour.name;
   node.querySelector(".label").textContent = flavour.label;
+  setClientIcon(node, flavour.name);
   const badge = node.querySelector(".badge");
   // Whoever is playing now is the source; otherwise whoever uploaded last.
   if (s.playingHere) {
@@ -245,6 +257,12 @@ function render() {
 async function load() {
   state = await invoke("get_state");
   render();
+  try {
+    clientIcons = (await invoke("client_icons")) || {};
+  } catch {}
+  for (const node of document.querySelectorAll(".flavour[data-name], .card[data-name]")) {
+    setClientIcon(node, node.dataset.name);
+  }
 }
 
 function collect() {

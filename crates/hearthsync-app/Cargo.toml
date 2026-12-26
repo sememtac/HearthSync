@@ -15,8 +15,9 @@ base64 = "0.22"
 getrandom = "0.4.4"
 hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
 hearthsync-drive = { version = "0.1.0", path = "../hearthsync-drive" }
-image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg"] }
+image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg", "ico"] }
 open = "5.4.5"
+pelite = "0.10"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
 sysinfo = "0.40.5"

@@ -133,6 +133,17 @@ async fn addon_icons(app: AppHandle, flavour: String) -> Result<Value, String> {
         .map_err(|e| e.to_string())
 }
 
+/// Icon URLs for the game clients, keyed by flavour, from each client's own program.
+#[tauri::command]
+async fn client_icons(app: AppHandle) -> Result<Value, String> {
+    let config = app.state::<Arc<Shared>>().config.lock().unwrap().clone();
+    let flavours: Vec<(String, PathBuf)> =
+        config.flavours.keys().filter_map(|name| Some((name.clone(), config.flavour_dir(name)?))).collect();
+    tauri::async_runtime::spawn_blocking(move || json!(app.state::<icons::Cache>().for_clients(&flavours)))
+        .await
+        .map_err(|e| e.to_string())
+}
+
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct FlavourChoice {
@@ -285,7 +296,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

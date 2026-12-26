@@ -1,8 +1,10 @@
-//! Addon icons for the window's addon list, from each addon's `## IconTexture` TOC line. An addon's own art
-//! (TGA, PNG, JPEG in its folder) is read and sent as a small PNG data URL; a game icon (Interface\Icons\...)
-//! lives in the game's data files, so the window loads it by name from Blizzard's icon server instead.
+//! Icons for the window. Addons: each addon's `## IconTexture` TOC line; an addon's own art (TGA, PNG, JPEG in
+//! its folder) is read and sent as a small PNG data URL, while a game icon (Interface\Icons\...) lives in the
+//! game's data files, so the window loads it by name from Blizzard's icon server instead. Clients: the icon of
+//! each flavour's own program, from the exe on Windows or the app bundle on macOS.
 
 use base64::Engine;
+use image::DynamicImage;
 use std::collections::{BTreeMap, HashMap};
 use std::fs;
 use std::io::Cursor;
@@ -11,6 +13,8 @@ use std::sync::Mutex;
 use std::time::SystemTime;
 
 const SIZE: u32 = 32;
+/// Client icons show a little larger, beside the client's name.
+const CLIENT_SIZE: u32 = 48;
 const GAME_ICONS: &str = "https://render.worldofwarcraft.com/us/icons/56";
 
 /// Decoded icons by file, so reopening the list doesn't decode them again.
@@ -71,24 +75,110 @@ fn texture_file(addons_dir: &Path, texture: &str) -> Option<PathBuf> {
     ["tga", "png", "jpg", "jpeg"].iter().map(|ext| path.with_extension(ext)).find(|p| p.is_file())
 }
 
-fn decode(path: &Path) -> Option<String> {
-    let image = image::open(path).ok()?.resize_exact(SIZE, SIZE, image::imageops::FilterType::Triangle);
+fn data_url(image: DynamicImage, size: u32) -> Option<String> {
+    let image = image.resize_exact(size, size, image::imageops::FilterType::Triangle);
     let mut png = Vec::new();
     image.write_to(&mut Cursor::new(&mut png), image::ImageFormat::Png).ok()?;
     Some(format!("data:image/png;base64,{}", base64::engine::general_purpose::STANDARD.encode(png)))
 }
 
+/// A flavour's game program: on macOS its `.app`, on Windows its `Wow*.exe` (the largest, so not a helper).
+fn client_program(flavour_dir: &Path) -> Option<PathBuf> {
+    let mut entries: Vec<PathBuf> = fs::read_dir(flavour_dir).ok()?.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    let has_ext = |p: &Path, ext: &str| p.extension().is_some_and(|x| x.eq_ignore_ascii_case(ext));
+    if let Some(app) = entries.iter().find(|p| has_ext(p, "app") && p.is_dir()) {
+        return Some(app.clone());
+    }
+    entries
+        .into_iter()
+        .filter(|p| has_ext(p, "exe"))
+        .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().to_lowercase().starts_with("wow")))
+        .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+}
+
+/// The icon in a Windows program's resources, at its largest size across its icon groups.
+fn exe_icon(exe: &Path) -> Option<DynamicImage> {
+    use pelite::pe64::{Pe, PeFile};
+    let map = pelite::FileMap::open(exe).ok()?;
+    let file = PeFile::from_bytes(&map).ok()?;
+    let resources = file.resources().ok()?;
+    resources
+        .icons()
+        .filter_map(Result::ok)
+        .filter_map(|(_, group)| {
+            let mut ico = Vec::new();
+            group.write(&mut ico).ok()?;
+            image::load_from_memory_with_format(&ico, image::ImageFormat::Ico).ok()
+        })
+        .max_by_key(|icon| icon.width())
+}
+
+/// A macOS app's icon: the `.icns` its Info.plist names (else the largest in Resources), at its largest PNG.
+fn app_icon(app: &Path) -> Option<DynamicImage> {
+    let resources = app.join("Contents").join("Resources");
+    let named = fs::read_to_string(app.join("Contents").join("Info.plist")).ok().and_then(|plist| {
+        let rest = &plist[plist.find("<key>CFBundleIconFile</key>")?..];
+        let start = rest.find("<string>")? + "<string>".len();
+        let name = rest[start..start + rest[start..].find("</string>")?].trim().to_string();
+        Some(if name.ends_with(".icns") { name } else { format!("{name}.icns") })
+    });
+    let icns = named.map(|n| resources.join(n)).filter(|p| p.is_file()).or_else(|| {
+        fs::read_dir(&resources)
+            .ok()?
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("icns")))
+            .max_by_key(|p| fs::metadata(p).map(|m| m.len()).unwrap_or(0))
+    })?;
+    let data = fs::read(icns).ok()?;
+    // "icns", total length, then entries of a 4-byte type, a length that includes this 8-byte header, and data.
+    let mut best: Option<&[u8]> = None;
+    let mut at = 8;
+    while at + 8 <= data.len() {
+        let len = u32::from_be_bytes(data[at + 4..at + 8].try_into().ok()?) as usize;
+        if len < 8 || at + len > data.len() {
+            break;
+        }
+        let body = &data[at + 8..at + len];
+        if body.starts_with(b"\x89PNG") && best.is_none_or(|b| body.len() > b.len()) {
+            best = Some(body);
+        }
+        at += len;
+    }
+    image::load_from_memory_with_format(best?, image::ImageFormat::Png).ok()
+}
+
 impl Cache {
-    fn local(&self, path: &Path) -> Option<String> {
+    /// `make`'s data URL for a file or bundle, decoded again only when it changes.
+    fn cached(&self, path: &Path, make: impl FnOnce(&Path) -> Option<String>) -> Option<String> {
         let mtime = fs::metadata(path).and_then(|m| m.modified()).ok()?;
         if let Some((t, url)) = self.0.lock().unwrap().get(path) {
             if *t == mtime {
                 return Some(url.clone());
             }
         }
-        let url = decode(path)?;
+        let url = make(path)?;
         self.0.lock().unwrap().insert(path.to_path_buf(), (mtime, url.clone()));
         Some(url)
+    }
+
+    fn local(&self, path: &Path) -> Option<String> {
+        self.cached(path, |p| data_url(image::open(p).ok()?, SIZE))
+    }
+
+    /// Image URL per flavour, from its game program; flavours without one are left out.
+    pub fn for_clients(&self, flavours: &[(String, PathBuf)]) -> BTreeMap<String, String> {
+        flavours
+            .iter()
+            .filter_map(|(name, dir)| {
+                let program = client_program(dir)?;
+                let url = self.cached(&program, |p| {
+                    let icon = if p.is_dir() { app_icon(p) } else { exe_icon(p) }?;
+                    data_url(icon, CLIENT_SIZE)
+                })?;
+                Some((name.clone(), url))
+            })
+            .collect()
     }
 
     /// Image URL per addon folder; addons without a usable icon are left out.

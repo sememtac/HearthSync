@@ -1,14 +1,20 @@
 //! The sync files on Google Drive, in a "HearthSync" folder the app creates in the user's Drive. With the
 //! drive.file scope the app sees only files it created, on any machine signed in to the same account.
 //!
-//! Per flavour: `<flavour>.head.json`, one `<flavour>.piece.<hash>.zip` per piece, and
-//! `<flavour>.superseded.<name>.json` for sessions cut off by a newer login.
+//! Inside it, per flavour and game client version:
+//!
+//!     _forever_/1.60.1/head.json             who holds the settings, and which pieces make up the sync
+//!     _forever_/1.60.1/superseded/<name>.json sessions cut off by a newer login
+//!     _forever_/pieces/<hash>.zip             pieces, shared by every game version of the flavour
+//!
+//! Versions up to 0.3.5 kept everything flat in the folder (`<flavour>.head.json`, `<flavour>.piece.<hash>.zip`,
+//! `<flavour>.superseded.<name>.json`); the first look at a flavour moves those into this layout.
 
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use serde::Deserialize;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -30,10 +36,14 @@ struct FileList {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct FileRef {
     id: String,
     #[serde(default)]
     name: String,
+    #[serde(default)]
+    mime_type: String,
+    size: Option<String>,
 }
 
 /// Passes reads through and reports how many bytes have gone by.
@@ -56,6 +66,8 @@ impl Read for Counting<'_> {
 pub struct DriveRemote {
     tokens: Tokens,
     folder: Mutex<Option<String>>,
+    /// Sub-folder ids by path ("_forever_/1.60.1").
+    subfolders: Mutex<HashMap<String, String>>,
 }
 
 fn quoted(s: &str) -> String {
@@ -64,7 +76,7 @@ fn quoted(s: &str) -> String {
 
 impl DriveRemote {
     pub fn new(tokens: Tokens) -> DriveRemote {
-        DriveRemote { tokens, folder: Mutex::new(None) }
+        DriveRemote { tokens, folder: Mutex::new(None), subfolders: Mutex::new(HashMap::new()) }
     }
 
     fn auth(&self) -> Result<String> {
@@ -78,7 +90,7 @@ impl DriveRemote {
             let mut request = ureq::get(API)
                 .header("Authorization", &self.auth()?)
                 .query("q", query)
-                .query("fields", "nextPageToken,files(id,name)")
+                .query("fields", "nextPageToken,files(id,name,mimeType,size)")
                 .query("orderBy", "createdTime")
                 .query("pageSize", "1000");
             if let Some(token) = &page {
@@ -157,32 +169,66 @@ impl DriveRemote {
         Ok(())
     }
 
-    /// Every file in the HearthSync folder whose name starts with `prefix`.
-    fn files(&self, prefix: &str) -> Result<Vec<FileRef>> {
-        let query = format!("{} in parents and trashed = false", quoted(&self.folder()?));
-        Ok(self.query(&query)?.into_iter().filter(|f| f.name.starts_with(prefix)).collect())
+    /// Everything directly inside a folder.
+    fn children(&self, parent: &str) -> Result<Vec<FileRef>> {
+        self.query(&format!("{} in parents and trashed = false", quoted(parent)))
     }
 
-    fn file_id(&self, name: &str) -> Result<Option<String>> {
-        let query = format!("name = {} and {} in parents and trashed = false", quoted(name), quoted(&self.folder()?));
+    fn file_in(&self, parent: &str, name: &str) -> Result<Option<String>> {
+        let query = format!("name = {} and {} in parents and trashed = false", quoted(name), quoted(parent));
         Ok(self.query(&query)?.into_iter().next().map(|f| f.id))
     }
 
-    fn download(&self, name: &str) -> Result<Option<ureq::Body>> {
-        let Some(id) = self.file_id(name)? else { return Ok(None) };
+    /// The folder at `path` ("_forever_/1.60.1/superseded") under the app's folder; created when `create`.
+    fn path(&self, path: &str, create: bool) -> Result<Option<String>> {
+        let mut parent = self.folder()?;
+        let mut walked = String::new();
+        for part in path.split('/').filter(|p| !p.is_empty()) {
+            walked = if walked.is_empty() { part.to_string() } else { format!("{walked}/{part}") };
+            if let Some(id) = self.subfolders.lock().unwrap().get(&walked) {
+                parent = id.clone();
+                continue;
+            }
+            let query = format!(
+                "name = {} and {} in parents and mimeType = '{FOLDER_MIME}' and trashed = false",
+                quoted(part),
+                quoted(&parent)
+            );
+            let id = match self.query(&query)?.into_iter().next() {
+                Some(f) => f.id,
+                None if create => {
+                    let created: FileRef = ureq::post(API)
+                        .header("Authorization", &self.auth()?)
+                        .query("fields", "id")
+                        .send_json(serde_json::json!({ "name": part, "mimeType": FOLDER_MIME, "parents": [parent] }))?
+                        .body_mut()
+                        .read_json()?;
+                    created.id
+                }
+                None => return Ok(None),
+            };
+            self.subfolders.lock().unwrap().insert(walked.clone(), id.clone());
+            parent = id;
+        }
+        Ok(Some(parent))
+    }
+
+    fn download_in(&self, parent: &str, name: &str) -> Result<Option<ureq::Body>> {
+        let Some(id) = self.file_in(parent, name)? else { return Ok(None) };
         let response =
             ureq::get(format!("{API}/{id}")).header("Authorization", &self.auth()?).query("alt", "media").call()?;
         Ok(Some(response.into_body()))
     }
 
-    fn upload(&self, name: &str, mime: &str, data: &[u8]) -> Result<()> {
-        self.upload_reader(name, mime, data.len() as u64, &mut std::io::Cursor::new(data), &|_, _| {})
+    fn upload_in(&self, parent: &str, name: &str, mime: &str, data: &[u8]) -> Result<()> {
+        self.upload_reader(parent, name, mime, data.len() as u64, &mut std::io::Cursor::new(data), &|_, _| {})
     }
 
     /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB), reporting
     /// `bytes(done, total)` as it goes.
     fn upload_reader(
         &self,
+        parent: &str,
         name: &str,
         mime: &str,
         len: u64,
@@ -190,7 +236,7 @@ impl DriveRemote {
         bytes: &dyn Fn(u64, u64),
     ) -> Result<()> {
         let auth = self.auth()?;
-        let start = match self.file_id(name)? {
+        let start = match self.file_in(parent, name)? {
             Some(id) => ureq::patch(format!("{UPLOAD}/{id}"))
                 .header("Authorization", &auth)
                 .query("uploadType", "resumable")
@@ -200,7 +246,7 @@ impl DriveRemote {
                 .header("Authorization", &auth)
                 .query("uploadType", "resumable")
                 .header("X-Upload-Content-Type", mime)
-                .send_json(serde_json::json!({ "name": name, "parents": [self.folder()?] }))?,
+                .send_json(serde_json::json!({ "name": name, "parents": [parent] }))?,
         };
         let session = start
             .headers()
@@ -216,87 +262,142 @@ impl DriveRemote {
         Ok(())
     }
 
-    /// Every file of one flavour (its head, pieces and superseded copies), as (name, size in bytes).
-    pub fn flavour_files(&self, flavour: &str) -> Result<Vec<(String, u64)>> {
-        let query = format!("{} in parents and trashed = false", quoted(&self.folder()?));
-        let prefix = format!("{flavour}.");
-        let mut out = Vec::new();
-        let mut page: Option<String> = None;
-        loop {
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Sized {
-                name: String,
-                size: Option<String>,
-            }
-            #[derive(Deserialize)]
-            #[serde(rename_all = "camelCase")]
-            struct Page {
-                files: Vec<Sized>,
-                next_page_token: Option<String>,
-            }
-            let mut request = ureq::get(API)
-                .header("Authorization", &self.auth()?)
-                .query("q", &query)
-                .query("fields", "nextPageToken,files(name,size)")
-                .query("pageSize", "1000");
-            if let Some(token) = &page {
-                request = request.query("pageToken", token);
-            }
-            let list: Page = request.call()?.body_mut().read_json()?;
-            out.extend(
-                list.files
-                    .into_iter()
-                    .filter(|f| f.name.starts_with(&prefix))
-                    .map(|f| (f.name, f.size.and_then(|s| s.parse().ok()).unwrap_or(0))),
-            );
-            match list.next_page_token {
-                Some(token) => page = Some(token),
-                None => return Ok(out),
-            }
-        }
-    }
-
-    /// Deletes every file of one flavour: its head, pieces and superseded copies. Returns how many.
-    pub fn forget(&self, flavour: &str) -> Result<usize> {
-        let files = self.files(&format!("{flavour}."))?;
-        for file in &files {
-            ureq::delete(format!("{API}/{}", file.id)).header("Authorization", &self.auth()?).call()?;
-        }
-        Ok(files.len())
-    }
-
-    fn delete(&self, name: &str) -> Result<()> {
-        if let Some(id) = self.file_id(name)? {
-            ureq::delete(format!("{API}/{id}")).header("Authorization", &self.auth()?).call()?;
-        }
+    fn delete_id(&self, id: &str) -> Result<()> {
+        ureq::delete(format!("{API}/{id}")).header("Authorization", &self.auth()?).call()?;
         Ok(())
+    }
+
+    /// Moves a file into `parent` under a new name, on Drive's side (nothing is downloaded or uploaded).
+    fn move_to(&self, id: &str, from: &str, parent: &str, name: &str) -> Result<()> {
+        ureq::patch(format!("{API}/{id}"))
+            .header("Authorization", &self.auth()?)
+            .query("addParents", parent)
+            .query("removeParents", from)
+            .send_json(serde_json::json!({ "name": name }))?;
+        Ok(())
+    }
+
+    /// Moves a flavour's files from the flat layout of 0.3.5 and older into `<flavour>/<version>/` and
+    /// `<flavour>/pieces/`. Returns how many files moved.
+    fn migrate_flat(&self, flavour: &str, version: &str) -> Result<usize> {
+        let root = self.folder()?;
+        let prefix = format!("{flavour}.");
+        let flat: Vec<FileRef> =
+            self.children(&root)?.into_iter().filter(|f| f.name.starts_with(&prefix)).collect();
+        if flat.is_empty() {
+            return Ok(0);
+        }
+        let scope = format!("{flavour}/{version}");
+        let mut moved = 0;
+        for file in flat {
+            let rest = &file.name[prefix.len()..];
+            let (dir, name) = if rest == "head.json" {
+                (scope.clone(), "head.json".to_string())
+            } else if let Some(piece) = rest.strip_prefix("piece.") {
+                (format!("{flavour}/pieces"), piece.to_string())
+            } else if let Some(copy) = rest.strip_prefix("superseded.") {
+                (format!("{scope}/superseded"), copy.to_string())
+            } else {
+                continue; // e.g. the single-file bundle of 0.1.x, left for the user to delete
+            };
+            let parent = self.path(&dir, true)?.context("creating a folder")?;
+            self.move_to(&file.id, &root, &parent, &name)?;
+            moved += 1;
+        }
+        Ok(moved)
+    }
+
+    /// Every file of one flavour, flat leftovers included, as (path, size in bytes).
+    pub fn flavour_files(&self, flavour: &str) -> Result<Vec<(String, u64)>> {
+        let size = |f: &FileRef| f.size.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let root = self.folder()?;
+        let prefix = format!("{flavour}.");
+        let mut out: Vec<(String, u64)> = self
+            .children(&root)?
+            .iter()
+            .filter(|f| f.name.starts_with(&prefix))
+            .map(|f| (f.name.clone(), size(f)))
+            .collect();
+        let mut stack: Vec<(String, String)> = match self.path(flavour, false)? {
+            Some(id) => vec![(flavour.to_string(), id)],
+            None => Vec::new(),
+        };
+        while let Some((path, id)) = stack.pop() {
+            for child in self.children(&id)? {
+                let child_path = format!("{path}/{}", child.name);
+                if child.mime_type == FOLDER_MIME {
+                    stack.push((child_path, child.id));
+                } else {
+                    out.push((child_path, size(&child)));
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Deletes every file of one flavour: its folder and any flat leftovers. Returns how many files.
+    pub fn forget(&self, flavour: &str) -> Result<usize> {
+        let count = self.flavour_files(flavour)?.len();
+        let root = self.folder()?;
+        let prefix = format!("{flavour}.");
+        for file in self.children(&root)?.into_iter().filter(|f| f.name.starts_with(&prefix)) {
+            self.delete_id(&file.id)?;
+        }
+        if let Some(id) = self.path(flavour, false)? {
+            self.delete_id(&id)?; // deletes everything inside it too
+            self.subfolders.lock().unwrap().retain(|k, _| k != flavour && !k.starts_with(&format!("{flavour}/")));
+        }
+        Ok(count)
     }
 }
 
 impl Remote for DriveRemote {
-    fn head(&self, flavour: &str) -> Result<Head> {
-        match self.download(&format!("{flavour}.head.json"))? {
-            Some(body) => Ok(serde_json::from_reader(body.into_reader())?),
-            None => Ok(Head::default()),
+    fn head(&self, scope: &str) -> Result<Head> {
+        let read = |dir: Option<String>| -> Result<Option<Head>> {
+            let Some(dir) = dir else { return Ok(None) };
+            match self.download_in(&dir, "head.json")? {
+                Some(body) => Ok(Some(serde_json::from_reader(body.into_reader())?)),
+                None => Ok(None),
+            }
+        };
+        if let Some(head) = read(self.path(scope, false)?)? {
+            return Ok(head);
         }
+        // First look under this layout: bring over the flat files of 0.3.5 and older, if any.
+        if let Some((flavour, version)) = scope.split_once('/') {
+            if self.migrate_flat(flavour, version)? > 0 {
+                return Ok(read(self.path(scope, false)?)?.unwrap_or_default());
+            }
+        }
+        Ok(Head::default())
     }
 
-    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        self.upload(&format!("{flavour}.head.json"), "application/json", &serde_json::to_vec_pretty(head)?)
+    fn put_head(&self, scope: &str, head: &Head) -> Result<()> {
+        let dir = self.path(scope, true)?.context("creating a folder")?;
+        self.upload_in(&dir, "head.json", "application/json", &serde_json::to_vec_pretty(head)?)
+    }
+
+    fn list_versions(&self, flavour: &str) -> Result<Vec<String>> {
+        let Some(dir) = self.path(flavour, false)? else { return Ok(Vec::new()) };
+        let mut out: Vec<String> = self
+            .children(&dir)?
+            .into_iter()
+            .filter(|f| f.mime_type == FOLDER_MIME && f.name != "pieces")
+            .map(|f| f.name)
+            .collect();
+        out.sort();
+        Ok(out)
     }
 
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
-        let prefix = format!("{flavour}.piece.");
-        Ok(self
-            .files(&prefix)?
-            .into_iter()
-            .filter_map(|f| f.name.strip_prefix(&prefix)?.strip_suffix(".zip").map(str::to_string))
-            .collect())
+        let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
+        Ok(self.children(&dir)?.into_iter().filter_map(|f| f.name.strip_suffix(".zip").map(str::to_string)).collect())
     }
 
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let body = self.download(&format!("{flavour}.piece.{hash}.zip"))?.context("piece missing on Drive")?;
+        let dir = self.path(&format!("{flavour}/pieces"), false)?.context("no pieces on Drive")?;
+        let body = self.download_in(&dir, &format!("{hash}.zip"))?.context("piece missing on Drive")?;
         let total = body.content_length().unwrap_or(0);
         let mut reader = body.into_reader();
         let mut counting = Counting { inner: &mut reader, done: 0, total, bytes };
@@ -305,32 +406,44 @@ impl Remote for DriveRemote {
     }
 
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a folder")?;
         let len = fs::metadata(src)?.len();
         let mut file = fs::File::open(src)?;
-        self.upload_reader(&format!("{flavour}.piece.{hash}.zip"), "application/zip", len, &mut file, bytes)
+        self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, &mut file, bytes)
     }
 
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
-        self.delete(&format!("{flavour}.piece.{hash}.zip"))
+        if let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? {
+            if let Some(id) = self.file_in(&dir, &format!("{hash}.zip"))? {
+                self.delete_id(&id)?;
+            }
+        }
+        Ok(())
     }
 
-    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        self.upload(&format!("{flavour}.superseded.{name}.json"), "application/json", &serde_json::to_vec(sync)?)
+    fn put_superseded(&self, scope: &str, name: &str, sync: &SyncState) -> Result<()> {
+        let dir = self.path(&format!("{scope}/superseded"), true)?.context("creating a folder")?;
+        self.upload_in(&dir, &format!("{name}.json"), "application/json", &serde_json::to_vec(sync)?)
     }
 
-    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let prefix = format!("{flavour}.superseded.");
+    fn list_superseded(&self, scope: &str) -> Result<Vec<(String, SyncState)>> {
+        let Some(dir) = self.path(&format!("{scope}/superseded"), false)? else { return Ok(Vec::new()) };
         let mut out = Vec::new();
-        for file in self.files(&prefix)? {
-            let Some(name) = file.name.strip_prefix(&prefix).and_then(|n| n.strip_suffix(".json")) else { continue };
-            if let Some(body) = self.download(&file.name)? {
+        for file in self.children(&dir)? {
+            let Some(name) = file.name.strip_suffix(".json") else { continue };
+            if let Some(body) = self.download_in(&dir, &file.name)? {
                 out.push((name.to_string(), serde_json::from_reader(body.into_reader())?));
             }
         }
         Ok(out)
     }
 
-    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        self.delete(&format!("{flavour}.superseded.{name}.json"))
+    fn delete_superseded(&self, scope: &str, name: &str) -> Result<()> {
+        if let Some(dir) = self.path(&format!("{scope}/superseded"), false)? {
+            if let Some(id) = self.file_in(&dir, &format!("{name}.json"))? {
+                self.delete_id(&id)?;
+            }
+        }
+        Ok(())
     }
 }

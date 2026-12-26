@@ -8,6 +8,15 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
     const mac = asset((n) => n.endsWith(".dmg"));
     if (win) document.querySelectorAll(".download-win").forEach((a) => (a.href = win));
     if (mac) document.querySelectorAll(".download-mac").forEach((a) => (a.href = mac));
-    document.querySelector(".version").textContent = `· ${release.tag_name}`;
   })
   .catch(() => {});
+
+// Install steps pop-up: closes with its X, Esc, or a click outside it.
+const install = document.getElementById("install");
+document.getElementById("open-install").addEventListener("click", () => install.showModal());
+document.getElementById("close-install").addEventListener("click", () => install.close());
+install.addEventListener("click", (e) => {
+  const r = install.getBoundingClientRect();
+  const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+  if (outside) install.close();
+});

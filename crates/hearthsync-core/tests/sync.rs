@@ -38,6 +38,7 @@ impl World {
         Engine {
             remote: FolderRemote(self.remote()),
             flavour: "_forever_".into(),
+            version: "1.0.0".into(),
             flavour_dir,
             data_dir: base.join("data"),
             me: Machine { id: format!("id-{name}"), name: name.into() },
@@ -105,7 +106,7 @@ fn the_newer_login_wins_and_the_kicked_session_is_kept_aside() {
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     write(&pc.flavour_dir, SV, "x = kicked");
     assert_eq!(pc.exit().unwrap(), Outcome::Superseded { by: "Mac".into() });
-    assert_eq!(FolderRemote(w.remote()).list_superseded("_forever_").unwrap().len(), 1);
+    assert_eq!(FolderRemote(w.remote()).list_superseded("_forever_/1.0.0").unwrap().len(), 1);
 
     write(&mac.flavour_dir, SV, "x = winner");
     assert_eq!(mac.exit().unwrap(), Outcome::Uploaded { pieces: 1 });
@@ -174,7 +175,7 @@ fn an_excluded_addon_is_neither_pulled_nor_dropped() {
     mac.idle().unwrap();
     assert_eq!(read(&mac.flavour_dir, "Interface/AddOns/Big/Big.toc"), None);
     assert!(read(&mac.flavour_dir, TOC).is_some());
-    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    let head = FolderRemote(w.remote()).head("_forever_/1.0.0").unwrap();
     assert!(head.sync.unwrap().pieces.contains_key(&pieces::addon_key("Big")));
 }
 
@@ -227,4 +228,49 @@ fn nothing_happens_until_the_action_is_allowed() {
     assert_eq!(pc.idle_with(|a| *a == Action::Upload).unwrap(), pending);
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "untouched while pending");
     assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
+}
+
+#[test]
+fn each_game_version_keeps_its_own_sync() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let mut mac_new = w.machine("Mac");
+    mac_new.version = "1.1.0".into();
+    // The Mac patched first and plays: its session lands under 1.1.0, not 1.0.0.
+    mac_new.launch().unwrap();
+    write(&mac_new.flavour_dir, SV, "x = patched");
+    mac_new.exit().unwrap();
+    let remote = FolderRemote(w.remote());
+    assert_eq!(remote.list_versions("_forever_").unwrap(), vec!["1.0.0".to_string(), "1.1.0".to_string()]);
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate, "the PC on 1.0.0 doesn't see the 1.1.0 session");
+    drop(mac);
+}
+
+#[test]
+fn a_new_game_version_starts_from_the_latest_sync() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = last before patch");
+    pc.exit().unwrap();
+    // Patch day: the Mac, which never downloaded the PC's last session, is first on 1.1.0. It must pull
+    // the PC's settings, not upload its own older ones.
+    let mut mac_new = w.machine("Mac");
+    mac_new.version = "1.1.0".into();
+    assert_eq!(mac_new.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 1 });
+    assert_eq!(read(&mac_new.flavour_dir, SV).as_deref(), Some("x = last before patch"));
+    drop(mac);
+}
+
+#[test]
+fn pieces_are_shared_across_game_versions() {
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let before = w.piece_count();
+    let mut pc_new = w.machine("PC");
+    pc_new.version = "1.1.0".into();
+    pc_new.launch().unwrap();
+    assert_eq!(pc_new.exit().unwrap(), Outcome::Uploaded { pieces: 0 }, "nothing changed, nothing re-uploaded");
+    assert_eq!(w.piece_count(), before);
+    drop(pc);
 }

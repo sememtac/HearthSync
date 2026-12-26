@@ -45,27 +45,34 @@ pub struct Head {
     pub sync: Option<SyncState>,
 }
 
-/// Where heads and pieces live: Google Drive in the app, a folder in tests.
+/// Where heads and pieces live: Google Drive in the app, a folder in tests. A sync is kept per flavour and
+/// game version (`scope` = "_forever_/1.60.1"); pieces are shared by all versions of a flavour, since a piece
+/// is named by its contents.
 pub trait Remote {
-    fn head(&self, flavour: &str) -> Result<Head>;
-    fn put_head(&self, flavour: &str, head: &Head) -> Result<()>;
+    fn head(&self, scope: &str) -> Result<Head>;
+    fn put_head(&self, scope: &str, head: &Head) -> Result<()>;
+    /// The game versions that have a sync for this flavour.
+    fn list_versions(&self, flavour: &str) -> Result<Vec<String>>;
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>>;
     /// `bytes(done, total)` is called as the transfer goes.
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()>;
-    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
-    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
-    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()>;
+    fn put_superseded(&self, scope: &str, name: &str, sync: &SyncState) -> Result<()>;
+    fn list_superseded(&self, scope: &str) -> Result<Vec<(String, SyncState)>>;
+    fn delete_superseded(&self, scope: &str, name: &str) -> Result<()>;
 }
 
 /// Lets an engine borrow a remote shared with other engines (one Drive client for every flavour).
 impl<T: Remote + ?Sized> Remote for &T {
-    fn head(&self, flavour: &str) -> Result<Head> {
-        (**self).head(flavour)
+    fn head(&self, scope: &str) -> Result<Head> {
+        (**self).head(scope)
     }
-    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        (**self).put_head(flavour, head)
+    fn put_head(&self, scope: &str, head: &Head) -> Result<()> {
+        (**self).put_head(scope, head)
+    }
+    fn list_versions(&self, flavour: &str) -> Result<Vec<String>> {
+        (**self).list_versions(flavour)
     }
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         (**self).list_pieces(flavour)
@@ -79,37 +86,46 @@ impl<T: Remote + ?Sized> Remote for &T {
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         (**self).delete_piece(flavour, hash)
     }
-    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        (**self).put_superseded(flavour, name, sync)
+    fn put_superseded(&self, scope: &str, name: &str, sync: &SyncState) -> Result<()> {
+        (**self).put_superseded(scope, name, sync)
     }
-    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        (**self).list_superseded(flavour)
+    fn list_superseded(&self, scope: &str) -> Result<Vec<(String, SyncState)>> {
+        (**self).list_superseded(scope)
     }
-    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        (**self).delete_superseded(flavour, name)
+    fn delete_superseded(&self, scope: &str, name: &str) -> Result<()> {
+        (**self).delete_superseded(scope, name)
     }
 }
 
 pub struct FolderRemote(pub PathBuf);
 
 impl FolderRemote {
-    fn dir(&self, flavour: &str, sub: &str) -> Result<PathBuf> {
-        let dir = self.0.join(flavour).join(sub);
+    fn dir(&self, path: &str, sub: &str) -> Result<PathBuf> {
+        let dir = path.split('/').fold(self.0.clone(), |p, part| p.join(part)).join(sub);
         fs::create_dir_all(&dir)?;
         Ok(dir)
     }
 }
 
 impl Remote for FolderRemote {
-    fn head(&self, flavour: &str) -> Result<Head> {
-        match fs::read_to_string(self.0.join(flavour).join("head.json")) {
+    fn head(&self, scope: &str) -> Result<Head> {
+        match fs::read_to_string(self.dir(scope, "")?.join("head.json")) {
             Ok(text) => Ok(serde_json::from_str(&text)?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Head::default()),
             Err(e) => Err(e.into()),
         }
     }
-    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        Ok(fs::write(self.dir(flavour, "")?.join("head.json"), serde_json::to_vec_pretty(head)?)?)
+    fn put_head(&self, scope: &str, head: &Head) -> Result<()> {
+        Ok(fs::write(self.dir(scope, "")?.join("head.json"), serde_json::to_vec_pretty(head)?)?)
+    }
+    fn list_versions(&self, flavour: &str) -> Result<Vec<String>> {
+        let mut out: Vec<String> = fs::read_dir(self.dir(flavour, "")?)?
+            .filter_map(|e| e.ok())
+            .filter(|e| e.path().join("head.json").is_file())
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        out.sort();
+        Ok(out)
     }
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         Ok(fs::read_dir(self.dir(flavour, "pieces")?)?
@@ -130,12 +146,12 @@ impl Remote for FolderRemote {
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         Ok(fs::remove_file(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?)
     }
-    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        Ok(fs::write(self.dir(flavour, "superseded")?.join(format!("{name}.json")), serde_json::to_vec(sync)?)?)
+    fn put_superseded(&self, scope: &str, name: &str, sync: &SyncState) -> Result<()> {
+        Ok(fs::write(self.dir(scope, "superseded")?.join(format!("{name}.json")), serde_json::to_vec(sync)?)?)
     }
-    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+    fn list_superseded(&self, scope: &str) -> Result<Vec<(String, SyncState)>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(self.dir(flavour, "superseded")?)? {
+        for entry in fs::read_dir(self.dir(scope, "superseded")?)? {
             let path = entry?.path();
             if let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) {
                 out.push((name, serde_json::from_str(&fs::read_to_string(&path)?)?));
@@ -143,8 +159,8 @@ impl Remote for FolderRemote {
         }
         Ok(out)
     }
-    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        Ok(fs::remove_file(self.dir(flavour, "superseded")?.join(format!("{name}.json")))?)
+    fn delete_superseded(&self, scope: &str, name: &str) -> Result<()> {
+        Ok(fs::remove_file(self.dir(scope, "superseded")?.join(format!("{name}.json")))?)
     }
 }
 
@@ -241,6 +257,8 @@ pub type ProgressFn = std::sync::Arc<dyn Fn(&Progress) + Send + Sync>;
 pub struct Engine<R: Remote> {
     pub remote: R,
     pub flavour: String,
+    /// The game client version this sync belongs to ("1.60.1"); see `game::client_version`.
+    pub version: String,
     pub flavour_dir: PathBuf,
     pub data_dir: PathBuf,
     pub me: Machine,
@@ -273,6 +291,37 @@ impl<R: Remote> Engine<R> {
     fn save_marker(&self, marker: &Marker) -> Result<()> {
         fs::create_dir_all(&self.data_dir)?;
         Ok(fs::write(self.data_file("marker.json"), serde_json::to_vec_pretty(marker)?)?)
+    }
+
+    fn scope(&self) -> String {
+        format!("{}/{}", self.flavour, self.version)
+    }
+
+    /// This game version's head. A version with nothing yet starts from the newest sync of another version
+    /// (the game patched), so a machine that missed the last download can't upload older settings over it.
+    pub fn head(&self) -> Result<Head> {
+        let head = self.remote.head(&self.scope())?;
+        if head.sync.is_some() || head.claim.is_some() {
+            return Ok(head);
+        }
+        let mut newest: Option<Head> = None;
+        for version in self.remote.list_versions(&self.flavour)? {
+            if version == self.version {
+                continue;
+            }
+            let other = self.remote.head(&format!("{}/{version}", self.flavour))?;
+            let time = |h: &Head| h.sync.as_ref().map(|s| s.created_at);
+            if other.sync.is_some() && newest.as_ref().is_none_or(|n| time(&other) > time(n)) {
+                newest = Some(other);
+            }
+        }
+        match newest {
+            Some(seed) => {
+                self.remote.put_head(&self.scope(), &seed)?;
+                Ok(seed)
+            }
+            None => Ok(head),
+        }
     }
 
     fn report(&self, step: Step, piece: usize, pieces: usize, key: &str, bytes: u64, total: u64) {
@@ -346,7 +395,7 @@ impl<R: Remote> Engine<R> {
 
     /// WoW started here: this machine becomes the authority.
     pub fn launch(&self) -> Result<Outcome> {
-        let mut head = self.remote.head(&self.flavour)?;
+        let mut head = self.head()?;
         let mut marker = self.marker()?;
         let mut warnings = Vec::new();
         if let Some(sync) = &head.sync {
@@ -361,7 +410,7 @@ impl<R: Remote> Engine<R> {
         }
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });
-        self.remote.put_head(&self.flavour, &head)?;
+        self.remote.put_head(&self.scope(), &head)?;
         marker.session_start = Some(start);
         self.save_marker(&marker)?;
         Ok(Outcome::Claimed { warnings })
@@ -374,7 +423,7 @@ impl<R: Remote> Engine<R> {
         }
         let mut marker = self.marker()?;
         let Some(start) = marker.session_start else { bail!("no session to upload") };
-        let mut head = self.remote.head(&self.flavour)?;
+        let mut head = self.head()?;
         let local = self.local()?;
         marker.note_deletions(&local, &self.options);
         let wanted = self.merged(&local, &marker, &head);
@@ -384,7 +433,7 @@ impl<R: Remote> Engine<R> {
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
-            self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, start), &sync)?;
+            self.remote.put_superseded(&self.scope(), &format!("{}-{}", self.me.name, start), &sync)?;
             // Count the local files as synced so the winner's upload is pulled over them.
             marker.synced = local;
             Outcome::Superseded { by }
@@ -392,7 +441,7 @@ impl<R: Remote> Engine<R> {
             head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: true });
             marker.remote_hash = Some(sync.hash.clone());
             head.sync = Some(sync);
-            self.remote.put_head(&self.flavour, &head)?;
+            self.remote.put_head(&self.scope(), &head)?;
             marker.synced = local;
             Outcome::Uploaded { pieces: sent }
         };
@@ -419,7 +468,7 @@ impl<R: Remote> Engine<R> {
         if marker.session_start.is_some() {
             return if allow(&Action::Upload) { self.exit() } else { pending(Action::Upload) };
         }
-        let head = self.remote.head(&self.flavour)?;
+        let head = self.head()?;
         let local = self.local()?;
         marker.note_deletions(&local, &self.options);
         let local_changed = local != marker.synced;
@@ -453,7 +502,7 @@ impl<R: Remote> Engine<R> {
                     let wanted = self.merged(&local, &marker, &head);
                     self.upload_pieces(&wanted, &local)?;
                     let sync = self.sync_state(now(), wanted);
-                    self.remote.put_superseded(&self.flavour, &format!("{}-{}", self.me.name, now()), &sync)?;
+                    self.remote.put_superseded(&self.scope(), &format!("{}-{}", self.me.name, now()), &sync)?;
                 }
                 self.pull(&head, &local, &marker)
             }
@@ -462,10 +511,10 @@ impl<R: Remote> Engine<R> {
     }
 
     fn upload_unseen_session(&self) -> Result<Outcome> {
-        let mut head = self.remote.head(&self.flavour)?;
+        let mut head = self.head()?;
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });
-        self.remote.put_head(&self.flavour, &head)?;
+        self.remote.put_head(&self.scope(), &head)?;
         let mut marker = self.marker()?;
         marker.session_start = Some(start);
         self.save_marker(&marker)?;
@@ -526,15 +575,19 @@ impl<R: Remote> Engine<R> {
 
     /// Deletes pieces no longer used by the head or the newest superseded copies.
     fn collect_garbage(&self) -> Result<()> {
-        let head = self.remote.head(&self.flavour)?;
-        let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
-        let mut superseded = self.remote.list_superseded(&self.flavour)?;
-        superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        for (i, (name, sync)) in superseded.into_iter().enumerate() {
-            if i < SUPERSEDED_KEPT {
-                keep.extend(sync.pieces.into_values());
-            } else {
-                self.remote.delete_superseded(&self.flavour, &name)?;
+        // Pieces are shared by every game version of the flavour, so every version's head counts.
+        let mut keep = BTreeSet::new();
+        for version in self.remote.list_versions(&self.flavour)? {
+            let scope = format!("{}/{version}", self.flavour);
+            keep.extend(self.remote.head(&scope)?.sync.into_iter().flat_map(|s| s.pieces.into_values()));
+            let mut superseded = self.remote.list_superseded(&scope)?;
+            superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
+            for (i, (name, sync)) in superseded.into_iter().enumerate() {
+                if i < SUPERSEDED_KEPT {
+                    keep.extend(sync.pieces.into_values());
+                } else {
+                    self.remote.delete_superseded(&scope, &name)?;
+                }
             }
         }
         for hash in self.remote.list_pieces(&self.flavour)? {

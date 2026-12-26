@@ -67,9 +67,11 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
     let machine = args.machine.context("--machine is required")?;
     let flavour = flavour_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
     let options = Options { settings: !args.no_settings, addons: !args.no_addons, excluded_addons: args.exclude };
+    let version = game::client_version(&flavour_dir).unwrap_or_else(|| "unknown".into());
     let engine = Engine {
         remote,
         flavour,
+        version,
         flavour_dir,
         data_dir: args.data.context("--data is required")?,
         me: Machine { id: format!("cli-{machine}"), name: machine },
@@ -82,7 +84,8 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
             println!("options {:?}", engine.options);
             let local = engine.local()?;
             let marker = engine.marker()?;
-            let head = engine.remote.head(&engine.flavour)?;
+            println!("game version {}", engine.version);
+            let head = engine.head()?;
             let remote = head.sync.as_ref().map(|s| s.pieces.clone()).unwrap_or_default();
             println!("{} local pieces, {} in the head", local.len(), remote.len());
             for (key, hash) in &local {
