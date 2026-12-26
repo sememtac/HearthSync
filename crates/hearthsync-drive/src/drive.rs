@@ -336,6 +336,35 @@ impl DriveRemote {
         Ok(out)
     }
 
+    /// Everything in the app's folder, as (path, size in bytes): what delete_everything would remove.
+    pub fn all_files(&self) -> Result<Vec<(String, u64)>> {
+        let size = |f: &FileRef| f.size.as_deref().and_then(|s| s.parse().ok()).unwrap_or(0);
+        let mut out = Vec::new();
+        let mut stack = vec![(String::new(), self.folder()?)];
+        while let Some((path, id)) = stack.pop() {
+            for child in self.children(&id)? {
+                let child_path = if path.is_empty() { child.name.clone() } else { format!("{path}/{}", child.name) };
+                if child.mime_type == FOLDER_MIME {
+                    stack.push((child_path, child.id));
+                } else {
+                    out.push((child_path, size(&child)));
+                }
+            }
+        }
+        out.sort();
+        Ok(out)
+    }
+
+    /// Deletes the app's whole folder and everything in it; the next sync starts from nothing.
+    pub fn delete_everything(&self) -> Result<usize> {
+        let count = self.all_files()?.len();
+        let id = self.folder()?;
+        self.delete_id(&id)?;
+        *self.folder.lock().unwrap() = None;
+        self.subfolders.lock().unwrap().clear();
+        Ok(count)
+    }
+
     /// Deletes every file of one flavour: its folder and any flat leftovers. Returns how many files.
     pub fn forget(&self, flavour: &str) -> Result<usize> {
         let count = self.flavour_files(flavour)?.len();

@@ -54,6 +54,12 @@ enum Command {
     /// WoW is closed: pull, or upload a session the app missed.
     Idle,
     /// Delete every file of a flavour (e.g. _classic_) from Google Drive. Local files are untouched.
+    /// Delete the whole HearthSync folder from Google Drive. Local files are untouched.
+    DeleteEverything {
+        /// Only list the files that would be deleted.
+        #[arg(long)]
+        dry_run: bool,
+    },
     Forget {
         flavour: String,
         /// Only list the files that would be deleted.
@@ -98,7 +104,7 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
         Command::Launch => println!("{:?}", engine.launch()?),
         Command::Exit => println!("{:?}", engine.exit()?),
         Command::Idle => println!("{:?}", engine.idle()?),
-        Command::SignIn | Command::SignOut | Command::Forget { .. } => unreachable!(),
+        Command::SignIn | Command::SignOut | Command::Forget { .. } | Command::DeleteEverything { .. } => unreachable!(),
     }
     Ok(())
 }
@@ -113,6 +119,21 @@ fn main() -> Result<()> {
         if args.command == Command::SignIn {
             auth::sign_in(&client)?;
             println!("signed in");
+            return Ok(());
+        }
+        if let Command::DeleteEverything { dry_run } = &args.command {
+            let remote = DriveRemote::new(Tokens::new(client));
+            if *dry_run {
+                let files = remote.all_files()?;
+                let total: u64 = files.iter().map(|(_, s)| s).sum();
+                for (name, size) in files.iter().filter(|(n, _)| !n.contains("/pieces/")) {
+                    println!("{size:>10}  {name}");
+                }
+                let pieces = files.iter().filter(|(n, _)| n.contains("/pieces/")).count();
+                println!("(+ {pieces} pieces) {} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
+                return Ok(());
+            }
+            println!("deleted the HearthSync folder ({} files)", remote.delete_everything()?);
             return Ok(());
         }
         if let Command::Forget { flavour, dry_run } = &args.command {
