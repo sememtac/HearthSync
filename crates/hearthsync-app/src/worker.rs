@@ -48,6 +48,8 @@ pub struct FlavourStatus {
     /// The client's backup on Drive: which computer made it and when (unix seconds).
     pub backup_machine: Option<String>,
     pub backup_time: Option<i64>,
+    /// Nothing is on Drive for this client yet: the window suggests a backup before the first upload.
+    pub suggest_backup: bool,
 }
 
 pub struct Shared {
@@ -217,6 +219,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
                 status.label = label.clone();
                 status.progress = None;
+                status.suggest_backup = false;
                 status.text = match done {
                     Ok(backup) if restore => {
                         ui.notify(&title, &format!("Loaded the backup from {}. Your other computers get it next.", backup.machine.name));
@@ -245,6 +248,26 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 continue;
             }
 
+            // A client with nothing on Drive yet (a new user): suggest a backup before the first upload. A
+            // session played meanwhile still uploads when WoW quits, since that path isn't held.
+            let skip = config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
+            if !skip && !now_running && !was_running && due {
+                let empty = engine.remote.head(&name).is_ok_and(|h| h.sync.is_none() && h.claim.is_none())
+                    && engine.backup_info().is_ok_and(|b| b.is_none());
+                if empty {
+                    last_idle.insert(name.clone(), Instant::now());
+                    let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+                    status.label = label.clone();
+                    status.progress = None;
+                    status.suggest_backup = true;
+                    status.text = "Nothing on Drive yet".into();
+                    set_status(format!("{label}: back up first (recommended)"));
+                    shared.flavours.lock().unwrap().insert(name.clone(), status);
+                    ui.changed();
+                    continue;
+                }
+            }
+
             shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
                 engine.launch()
@@ -260,6 +283,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
             status.label = label.clone();
             status.progress = None;
+            status.suggest_backup = false;
             match result {
                 Ok(outcome) => {
                     last_error.clear();

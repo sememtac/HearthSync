@@ -259,6 +259,18 @@ fn sync_now(app: AppHandle) {
     send(&app);
 }
 
+/// Syncs a client without the suggested first backup.
+#[tauri::command]
+fn skip_backup_suggestion(app: AppHandle, shared: State<Arc<Shared>>, flavour: String) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    if let Some(f) = config.flavours.get_mut(&flavour) {
+        f.skip_backup_suggestion = true;
+    }
+    save_config(&shared, &config)?;
+    send(&app);
+    Ok(())
+}
+
 /// Backs up this computer's files of a flavour (the window has already confirmed replacing an old backup).
 #[tauri::command]
 fn make_backup(app: AppHandle, flavour: String) {
@@ -316,7 +328,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons, make_backup, load_backup])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

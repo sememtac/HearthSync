@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 pub struct FlavourConfig {
     pub enabled: bool,
     pub options: Options,
+    /// The user chose to sync without the suggested first backup.
+    #[serde(default)]
+    pub skip_backup_suggestion: bool,
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug)]
@@ -107,7 +110,11 @@ impl Config {
         let Some(root) = &self.game_root else { return };
         let enabled = !self.reviewed;
         for (name, _) in game::flavours(root).unwrap_or_default() {
-            self.flavours.entry(name).or_insert(FlavourConfig { enabled, options: Options::default() });
+            self.flavours.entry(name).or_insert(FlavourConfig {
+                enabled,
+                options: Options::default(),
+                skip_backup_suggestion: false,
+            });
         }
     }
 

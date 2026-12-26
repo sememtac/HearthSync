@@ -181,6 +181,22 @@ function renderCard(flavour) {
       invoke("approve", { flavour: flavour.name });
     });
   }
+  // Nothing on Drive yet for this client: recommend a backup before the first upload.
+  if (s.suggestBackup && !s.progress) {
+    node.querySelector(".suggest").hidden = false;
+    rows(node.querySelector(".suggest-text"), [
+      `Nothing on Drive yet for ${flavour.label}.`,
+      "We recommend backing up this computer's files first, so you can always get back to them.",
+    ]);
+    node.querySelector(".suggest-backup").addEventListener("click", (e) => {
+      e.target.disabled = true;
+      invoke("make_backup", { flavour: flavour.name });
+    });
+    node.querySelector(".suggest-skip").addEventListener("click", (e) => {
+      e.target.disabled = true;
+      invoke("skip_backup_suggestion", { flavour: flavour.name });
+    });
+  }
   renderBackup(node, flavour);
   return node;
 }
