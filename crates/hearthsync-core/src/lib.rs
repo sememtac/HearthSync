@@ -3,6 +3,7 @@
 
 pub mod curseforge;
 pub mod errors;
+pub mod folder;
 pub mod game;
 pub mod pieces;
 pub mod storage;

@@ -99,73 +99,7 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
 }
 
-pub struct FolderRemote(pub PathBuf);
-
-impl FolderRemote {
-    fn dir(&self, flavour: &str, sub: &str) -> Result<PathBuf> {
-        let dir = self.0.join(flavour).join(sub);
-        fs::create_dir_all(&dir)?;
-        Ok(dir)
-    }
-}
-
-impl Remote for FolderRemote {
-    fn head(&self, flavour: &str) -> Result<Head> {
-        match fs::read_to_string(self.0.join(flavour).join("head.json")) {
-            Ok(text) => Ok(serde_json::from_str(&text)?),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Head::default()),
-            Err(e) => Err(e.into()),
-        }
-    }
-    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        Ok(fs::write(self.dir(flavour, "")?.join("head.json"), serde_json::to_vec_pretty(head)?)?)
-    }
-    fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
-        Ok(fs::read_dir(self.dir(flavour, "pieces")?)?
-            .filter_map(|e| e.ok())
-            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".zip").map(str::to_string))
-            .collect())
-    }
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let n = fs::copy(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")), dest)?;
-        bytes(n, n);
-        Ok(())
-    }
-    fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let n = fs::copy(src, self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?;
-        bytes(n, n);
-        Ok(())
-    }
-    fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
-        Ok(fs::remove_file(self.dir(flavour, "pieces")?.join(format!("{hash}.zip")))?)
-    }
-    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        Ok(fs::write(self.dir(flavour, "superseded")?.join(format!("{name}.json")), serde_json::to_vec(sync)?)?)
-    }
-    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let mut out = Vec::new();
-        for entry in fs::read_dir(self.dir(flavour, "superseded")?)? {
-            let path = entry?.path();
-            if let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) {
-                out.push((name, serde_json::from_str(&fs::read_to_string(&path)?)?));
-            }
-        }
-        Ok(out)
-    }
-    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        Ok(fs::remove_file(self.dir(flavour, "superseded")?.join(format!("{name}.json")))?)
-    }
-    fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
-        match fs::read_to_string(self.dir(flavour, "backup")?.join("backup.json")) {
-            Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(e) => Err(e.into()),
-        }
-    }
-    fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
-        Ok(fs::write(self.dir(flavour, "backup")?.join("backup.json"), serde_json::to_vec_pretty(backup)?)?)
-    }
-}
+pub use crate::folder::FolderRemote;
 
 /// What this machine syncs. Everything is on by default.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]

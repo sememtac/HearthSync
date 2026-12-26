@@ -311,11 +311,58 @@ It will overwrite this computer's ${flavour.label} settings and addons.
   });
 }
 
+// The storage picker: which provider, and for a synced folder, which folder.
+function renderStorage() {
+  const select = $("provider-select");
+  select.replaceChildren(
+    ...state.providers.map((p) => {
+      const option = document.createElement("option");
+      option.value = p.id;
+      option.textContent = p.name;
+      return option;
+    }),
+  );
+  select.value = state.providerId;
+  const folder = state.providerId === "folder";
+  show($("folder-pick"), folder);
+  $("folder-path").textContent = state.folderPath || "No folder chosen";
+  $("folder-suggestions").replaceChildren(
+    ...(folder ? state.folderSuggestions : []).map((s) => {
+      const button = document.createElement("button");
+      button.className = "small";
+      button.textContent = `Use ${s.label}`;
+      button.title = s.path;
+      button.addEventListener("click", () => setStorage("folder", s.path));
+      return button;
+    }),
+  );
+}
+
+async function setStorage(provider, folder) {
+  show($("storage-error"), false);
+  try {
+    await invoke("set_storage", { provider, folder: folder ?? null });
+    show($("storage-hint"), true);
+    await load();
+  } catch (e) {
+    $("storage-error").textContent = String(e);
+    show($("storage-error"), true);
+    renderStorage();
+  }
+}
+
+$("provider-select").addEventListener("change", (e) => setStorage(e.target.value));
+$("folder-browse").addEventListener("click", async () => {
+  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Synced folder" });
+  if (path) setStorage("folder", path);
+});
+
 // The Drive folder line, and its inline rename (no browser prompt: dialogs block the webview).
 let editingFolder = false;
 
 function renderFolder() {
-  $("account-folder").textContent = `/${state.location}`;
+  // A folder name in online storage reads as /HearthSync; a synced folder shows its full path.
+  $("account-folder").textContent = state.canRename ? `/${state.location}` : state.location;
   show($("folder-row"), state.signedIn && !editingFolder);
   show($("folder-edit"), state.signedIn && editingFolder);
   show($("folder-hint"), state.signedIn && editingFolder);
@@ -381,6 +428,7 @@ function render() {
   $("ask-upload").checked = state.askBeforeUpload;
   $("auto-update").checked = state.autoUpdate;
   $("version").textContent = `HearthSync ${state.version}`;
+  renderStorage();
   const provider = state.providerName;
   $("account-heading").textContent = provider;
   $("account-text").textContent = state.unavailable

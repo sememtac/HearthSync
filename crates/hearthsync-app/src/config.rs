@@ -43,6 +43,9 @@ pub struct Config {
     /// The storage provider's id (see main.rs `make_provider`).
     #[serde(default = "default_provider")]
     pub provider: String,
+    /// For the synced-folder provider: the folder another program syncs (HearthSync works inside it).
+    #[serde(default)]
+    pub folder_path: Option<PathBuf>,
 }
 
 fn default_provider() -> String {
@@ -96,6 +99,7 @@ impl Config {
             ask_before_upload: false,
             auto_update: true,
             provider: default_provider(),
+            folder_path: None,
         };
         config.refresh_flavours();
         config

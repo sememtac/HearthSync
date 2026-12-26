@@ -10,6 +10,7 @@ mod worker;
 use config::{Config, flavour_label};
 use hearthsync_core::game;
 use hearthsync_core::sync::Options;
+use hearthsync_core::folder::{self, SyncedFolder};
 use hearthsync_core::storage::Provider;
 use hearthsync_drive::auth::Client;
 use hearthsync_drive::provider::GoogleDrive;
@@ -34,10 +35,13 @@ fn client() -> Option<Client> {
     Client::from_json_file(&PathBuf::from(std::env::var_os("HEARTHSYNC_CLIENT_FILE")?)).ok()
 }
 
-/// The storage provider named in the settings. Google Drive is the only one so far, and the fallback for an
-/// id this build doesn't know.
-fn make_provider(id: &str) -> Arc<dyn Provider> {
-    match id {
+/// The storage providers, in the order the window lists them: (id, name).
+const PROVIDERS: [(&str, &str); 2] = [("google-drive", "Google Drive"), ("folder", "Synced folder")];
+
+/// The storage provider named in the settings; Google Drive for an id this build doesn't know.
+fn make_provider(config: &Config) -> Arc<dyn Provider> {
+    match config.provider.as_str() {
+        "folder" => Arc::new(SyncedFolder::new(config.folder_path.clone())),
         _ => Arc::new(GoogleDrive::new(client())),
     }
 }
@@ -130,14 +134,21 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
             })
         })
         .collect();
-    let provider = &shared.provider;
+    let provider = shared.provider();
     let storage = provider.storage().ok();
+    let providers: Vec<Value> = PROVIDERS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
+    let suggestions: Vec<Value> =
+        folder::suggestions().into_iter().map(|(label, path)| json!({ "label": label, "path": path })).collect();
     json!({
+        "providerId": provider.id(),
+        "providers": providers,
+        "folderPath": config.folder_path,
+        "folderSuggestions": suggestions,
         "providerName": provider.name(),
         "needsSignIn": provider.needs_sign_in(),
         "unavailable": provider.unavailable(),
         "signedIn": provider.signed_in(),
-        "location": shared.location.lock().unwrap().clone().unwrap_or_else(|| hearthsync_drive::drive::FOLDER_NAME.into()),
+        "location": shared.location.lock().unwrap().clone().unwrap_or_default(),
         "canRename": storage.as_ref().is_some_and(|s| s.can_rename()),
         "machineName": config.machine.name,
         "gameRoot": config.game_root,
@@ -228,7 +239,7 @@ fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String>
 
 #[tauri::command]
 async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let provider = shared.provider.clone();
+    let provider = shared.provider();
     tauri::async_runtime::spawn_blocking(move || provider.sign_in())
         .await
         .map_err(|e| e.to_string())?
@@ -242,7 +253,7 @@ async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), S
 async fn rename_location(app: AppHandle, shared: State<'_, Arc<Shared>>, name: String) -> Result<String, String> {
     let shared = shared.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let storage = shared.provider.storage()?;
+        let storage = shared.provider().storage()?;
         storage.rename_location(&name)?;
         let current = storage.location()?;
         *shared.location.lock().unwrap() = Some(current.clone());
@@ -257,7 +268,7 @@ async fn rename_location(app: AppHandle, shared: State<'_, Arc<Shared>>, name: S
 /// Opens the storage folder (in the browser for an online provider).
 #[tauri::command]
 async fn open_location(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let provider = shared.provider.clone();
+    let provider = shared.provider();
     tauri::async_runtime::spawn_blocking(move || {
         let url = provider.storage()?.location_url()?.ok_or_else(|| anyhow::anyhow!("This storage has no folder to open"))?;
         open::that(url)?;
@@ -270,7 +281,33 @@ async fn open_location(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
 
 #[tauri::command]
 fn sign_out(shared: State<Arc<Shared>>) -> Result<(), String> {
-    shared.provider.sign_out().map_err(|e| e.to_string())
+    shared.provider().sign_out().map_err(|e| e.to_string())
+}
+
+/// Switches the storage: the provider's id, and for a synced folder, the folder. Files don't move; the new
+/// storage starts empty until this computer (or another) uploads.
+#[tauri::command]
+fn set_storage(app: AppHandle, shared: State<Arc<Shared>>, provider: String, folder: Option<String>) -> Result<(), String> {
+    if !PROVIDERS.iter().any(|(id, _)| *id == provider) {
+        return Err(format!("Unknown storage {provider}"));
+    }
+    let mut config = shared.config.lock().unwrap().clone();
+    if provider == "folder" {
+        if let Some(folder) = folder {
+            let folder = PathBuf::from(folder);
+            if !folder.is_dir() {
+                return Err(format!("{} isn't a folder", folder.display()));
+            }
+            config.folder_path = Some(folder);
+        }
+    }
+    config.provider = provider;
+    save_config(&shared, &config)?;
+    *shared.provider.write().unwrap() = make_provider(&config);
+    *shared.location.lock().unwrap() = None;
+    shared.flavours.lock().unwrap().clear();
+    send(&app);
+    Ok(())
 }
 
 #[tauri::command]
@@ -347,7 +384,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -421,10 +458,10 @@ fn main() {
                 .build(app)?;
             app.manage(Tray { status, paused });
 
-            let provider = make_provider(&config.provider);
+            let provider = make_provider(&config);
             let signed_in = provider.signed_in() || !provider.needs_sign_in();
             let shared = Arc::new(Shared {
-                provider,
+                provider: std::sync::RwLock::new(provider),
                 config: Mutex::new(config),
                 config_path,
                 data_dir,

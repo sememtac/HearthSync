@@ -52,9 +52,15 @@ pub struct FlavourStatus {
     pub suggest_backup: bool,
 }
 
+impl Shared {
+    pub fn provider(&self) -> Arc<dyn Provider> {
+        self.provider.read().unwrap().clone()
+    }
+}
+
 pub struct Shared {
-    /// The storage provider (Google Drive...).
-    pub provider: Arc<dyn Provider>,
+    /// The storage provider (Google Drive, a synced folder...); replaced when the user switches storage.
+    pub provider: std::sync::RwLock<Arc<dyn Provider>>,
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
     pub data_dir: PathBuf,
@@ -212,7 +218,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             set_status("Paused".into());
             continue;
         }
-        let provider = &shared.provider;
+        let provider = shared.provider();
         if let Some(reason) = provider.unavailable() {
             set_status(reason);
             continue;

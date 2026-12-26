@@ -298,3 +298,35 @@ fn a_damaged_piece_leaves_the_old_addon_in_place() {
     assert!(pieces::apply(&broken, &dir, &pieces::addon_key("MyAddon"), &tmp.path().join("backup.zip")).is_err());
     assert_eq!(read(&dir, TOC).as_deref(), Some("## Title: Old"));
 }
+
+#[test]
+fn a_synced_folder_ignores_conflict_copies_and_temp_files() {
+    use hearthsync_core::folder::SyncedFolder;
+    use hearthsync_core::storage::Provider;
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let pieces_dir = w.remote().join("_forever_/pieces");
+    let real: Vec<String> = FolderRemote(w.remote()).list_pieces("_forever_").unwrap().into_iter().collect();
+    // What sync programs leave behind: conflict copies and half-written temp files.
+    fs::copy(pieces_dir.join(format!("{}.zip", real[0])), pieces_dir.join(format!("{} (1).zip", real[0]))).unwrap();
+    fs::write(pieces_dir.join("x.hearthsync-tmp"), b"half").unwrap();
+    fs::write(w.remote().join("_forever_/head (conflicted copy).json"), b"{").unwrap();
+    assert_eq!(FolderRemote(w.remote()).list_pieces("_forever_").unwrap().len(), real.len());
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate);
+
+    let provider = SyncedFolder::new(None);
+    assert!(provider.unavailable().is_some() && !provider.needs_sign_in());
+    let provider = SyncedFolder::new(Some(w.tmp.path().to_path_buf()));
+    assert!(provider.unavailable().is_none());
+    assert!(provider.storage().unwrap().location().unwrap().ends_with("HearthSync"));
+}
+
+#[test]
+fn a_damaged_head_is_reported_as_damaged() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    fs::write(w.remote().join("_forever_/head.json"), b"{ not json").unwrap();
+    let err = pc.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
+}

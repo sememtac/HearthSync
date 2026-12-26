@@ -28,6 +28,22 @@
 
     <section>
       <h2 id="account-heading">Storage</h2>
+      <label class="field storage-select">Keep your settings in
+        <select id="provider-select"></select>
+      </label>
+      <div id="folder-pick" hidden>
+        <div class="folder-row">
+          <code id="folder-path">No folder chosen</code>
+          <button id="folder-browse" class="small">Choose…</button>
+        </div>
+        <div id="folder-suggestions" class="folder-suggestions"></div>
+        <p class="hint">Choose a folder another program syncs (iCloud Drive, Dropbox, OneDrive…) and the same one on
+          every computer. These sync with a delay: after quitting WoW, let the folder finish syncing before playing
+          elsewhere.</p>
+      </div>
+      <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: the new storage starts
+        empty, and HearthSync offers a backup first.</p>
+      <p id="storage-error" class="error" hidden></p>
       <p id="account-text" class="account-text"></p>
       <div id="folder-row" class="folder-row" hidden>
         <span id="account-folder" class="hint"></span>

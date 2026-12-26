@@ -3,10 +3,12 @@
 //!
 //! Inside it, a folder per game client (flavour):
 //!
-//!     _forever_/head.json               who holds the settings, and which pieces make up the sync
-//!     _forever_/superseded/<name>.json  sessions cut off by a newer login
-//!     _forever_/pieces/<hash>.zip       one zip per addon folder, plus one for the settings
-//!     _forever_/backup/backup.json      the backup the user made on request (it shares the pieces)
+//! ```text
+//! _forever_/head.json               who holds the settings, and which pieces make up the sync
+//! _forever_/superseded/<name>.json  sessions cut off by a newer login
+//! _forever_/pieces/<hash>.zip       one zip per addon folder, plus one for the settings
+//! _forever_/backup/backup.json      the backup the user made on request (it shares the pieces)
+//! ```
 //!
 //! Versions up to 0.3.5 kept everything flat in the folder (`<flavour>.head.json`, `<flavour>.piece.<hash>.zip`,
 //! `<flavour>.superseded.<name>.json`); the first look at a flavour moves those into this layout.
