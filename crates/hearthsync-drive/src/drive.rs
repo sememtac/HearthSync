@@ -1,11 +1,11 @@
 //! The sync files on Google Drive, in a "HearthSync" folder the app creates in the user's Drive. With the
 //! drive.file scope the app sees only files it created, on any machine signed in to the same account.
 //!
-//! Inside it, per flavour and game client version:
+//! Inside it, a folder per game client (flavour):
 //!
-//!     _forever_/1.60.1/head.json             who holds the settings, and which pieces make up the sync
-//!     _forever_/1.60.1/superseded/<name>.json sessions cut off by a newer login
-//!     _forever_/pieces/<hash>.zip             pieces, shared by every game version of the flavour
+//!     _forever_/head.json               who holds the settings, and which pieces make up the sync
+//!     _forever_/superseded/<name>.json  sessions cut off by a newer login
+//!     _forever_/pieces/<hash>.zip       one zip per addon folder, plus one for the settings
 //!
 //! Versions up to 0.3.5 kept everything flat in the folder (`<flavour>.head.json`, `<flavour>.piece.<hash>.zip`,
 //! `<flavour>.superseded.<name>.json`); the first look at a flavour moves those into this layout.
@@ -277,9 +277,9 @@ impl DriveRemote {
         Ok(())
     }
 
-    /// Moves a flavour's files from the flat layout of 0.3.5 and older into `<flavour>/<version>/` and
-    /// `<flavour>/pieces/`. Returns how many files moved.
-    fn migrate_flat(&self, flavour: &str, version: &str) -> Result<usize> {
+    /// Moves a flavour's files from the flat layout of 0.3.5 and older into `<flavour>/`. Returns how many
+    /// files moved.
+    fn migrate_flat(&self, flavour: &str) -> Result<usize> {
         let root = self.folder()?;
         let prefix = format!("{flavour}.");
         let flat: Vec<FileRef> =
@@ -287,16 +287,15 @@ impl DriveRemote {
         if flat.is_empty() {
             return Ok(0);
         }
-        let scope = format!("{flavour}/{version}");
         let mut moved = 0;
         for file in flat {
             let rest = &file.name[prefix.len()..];
             let (dir, name) = if rest == "head.json" {
-                (scope.clone(), "head.json".to_string())
+                (flavour.to_string(), "head.json".to_string())
             } else if let Some(piece) = rest.strip_prefix("piece.") {
                 (format!("{flavour}/pieces"), piece.to_string())
             } else if let Some(copy) = rest.strip_prefix("superseded.") {
-                (format!("{scope}/superseded"), copy.to_string())
+                (format!("{flavour}/superseded"), copy.to_string())
             } else {
                 continue; // e.g. the single-file bundle of 0.1.x, left for the user to delete
             };
@@ -353,7 +352,7 @@ impl DriveRemote {
 }
 
 impl Remote for DriveRemote {
-    fn head(&self, scope: &str) -> Result<Head> {
+    fn head(&self, flavour: &str) -> Result<Head> {
         let read = |dir: Option<String>| -> Result<Option<Head>> {
             let Some(dir) = dir else { return Ok(None) };
             match self.download_in(&dir, "head.json")? {
@@ -361,33 +360,19 @@ impl Remote for DriveRemote {
                 None => Ok(None),
             }
         };
-        if let Some(head) = read(self.path(scope, false)?)? {
+        if let Some(head) = read(self.path(flavour, false)?)? {
             return Ok(head);
         }
         // First look under this layout: bring over the flat files of 0.3.5 and older, if any.
-        if let Some((flavour, version)) = scope.split_once('/') {
-            if self.migrate_flat(flavour, version)? > 0 {
-                return Ok(read(self.path(scope, false)?)?.unwrap_or_default());
-            }
+        if self.migrate_flat(flavour)? > 0 {
+            return Ok(read(self.path(flavour, false)?)?.unwrap_or_default());
         }
         Ok(Head::default())
     }
 
-    fn put_head(&self, scope: &str, head: &Head) -> Result<()> {
-        let dir = self.path(scope, true)?.context("creating a folder")?;
+    fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
+        let dir = self.path(flavour, true)?.context("creating a folder")?;
         self.upload_in(&dir, "head.json", "application/json", &serde_json::to_vec_pretty(head)?)
-    }
-
-    fn list_versions(&self, flavour: &str) -> Result<Vec<String>> {
-        let Some(dir) = self.path(flavour, false)? else { return Ok(Vec::new()) };
-        let mut out: Vec<String> = self
-            .children(&dir)?
-            .into_iter()
-            .filter(|f| f.mime_type == FOLDER_MIME && f.name != "pieces")
-            .map(|f| f.name)
-            .collect();
-        out.sort();
-        Ok(out)
     }
 
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
@@ -421,13 +406,13 @@ impl Remote for DriveRemote {
         Ok(())
     }
 
-    fn put_superseded(&self, scope: &str, name: &str, sync: &SyncState) -> Result<()> {
-        let dir = self.path(&format!("{scope}/superseded"), true)?.context("creating a folder")?;
+    fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
+        let dir = self.path(&format!("{flavour}/superseded"), true)?.context("creating a folder")?;
         self.upload_in(&dir, &format!("{name}.json"), "application/json", &serde_json::to_vec(sync)?)
     }
 
-    fn list_superseded(&self, scope: &str) -> Result<Vec<(String, SyncState)>> {
-        let Some(dir) = self.path(&format!("{scope}/superseded"), false)? else { return Ok(Vec::new()) };
+    fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? else { return Ok(Vec::new()) };
         let mut out = Vec::new();
         for file in self.children(&dir)? {
             let Some(name) = file.name.strip_suffix(".json") else { continue };
@@ -438,8 +423,8 @@ impl Remote for DriveRemote {
         Ok(out)
     }
 
-    fn delete_superseded(&self, scope: &str, name: &str) -> Result<()> {
-        if let Some(dir) = self.path(&format!("{scope}/superseded"), false)? {
+    fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
+        if let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? {
             if let Some(id) = self.file_in(&dir, &format!("{name}.json"))? {
                 self.delete_id(&id)?;
             }

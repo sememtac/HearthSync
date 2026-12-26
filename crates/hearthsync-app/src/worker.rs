@@ -5,7 +5,7 @@
 
 use crate::config::{Config, flavour_label};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Step};
+use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Remote, Step};
 use hearthsync_drive::auth::{self, Client, Tokens};
 use hearthsync_drive::drive::DriveRemote;
 use serde::Serialize;
@@ -179,7 +179,6 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             let engine = Engine {
                 remote: &*remote,
                 flavour: name.clone(),
-                version: game::client_version(&dir).unwrap_or_else(|| "unknown".into()),
                 flavour_dir: dir,
                 data_dir: shared.data_dir.clone(),
                 me: config.machine.clone(),
@@ -289,7 +288,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
             }
 
-            if let Ok(head) = engine.head() {
+            if let Ok(head) = engine.remote.head(&name) {
                 if let Some(claim) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != config.machine.id) {
                     if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)
                         && !now_running

@@ -82,22 +82,3 @@ pub fn wow_running(flavour_dir: &Path) -> bool {
             .is_some_and(|exe| exe.starts_with(&dir))
     })
 }
-
-/// The game version of a flavour folder without its build number, e.g. "1.60.1" for Forever 1.60.1.71619.
-/// Each flavour's `.flavor.info` names its product (wowf, wow_classic_era...) and the install's `.build.info`
-/// lists each product's version. Syncs are kept per game version.
-pub fn client_version(flavour_dir: &Path) -> Option<String> {
-    let table = |text: &str| -> Vec<std::collections::HashMap<String, String>> {
-        let mut lines = text.lines().filter(|l| !l.trim().is_empty());
-        let header: Vec<String> = lines.next().unwrap_or("").split('|').map(|h| h.split('!').next().unwrap_or("").to_string()).collect();
-        lines.map(|l| header.iter().cloned().zip(l.split('|').map(str::to_string)).collect()).collect()
-    };
-    let flavor = fs::read_to_string(flavour_dir.join(".flavor.info")).ok()?;
-    let product = table(&flavor).into_iter().next()?.get("Product Flavor")?.trim().to_string();
-    let build = fs::read_to_string(flavour_dir.parent()?.join(".build.info")).ok()?;
-    let row = table(&build).into_iter().find(|r| r.get("Product").map(|p| p.trim()) == Some(product.as_str()))?;
-    let version = row.get("Version")?.trim();
-    let parts: Vec<&str> = version.split('.').collect();
-    let short = if parts.len() > 3 { parts[..3].join(".") } else { version.to_string() };
-    (!short.is_empty()).then_some(short)
-}
