@@ -106,7 +106,8 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
             border: Border { color: rgb(0x000000), width: theme::px(1.0), radius: 2.0.into() },
             ..Default::default()
         });
-        let label = row![icon, container(text(addon, Look::new(14.0, WHITE).nowrap())).width(Length::Fill).clip(true)].spacing(8).align_y(Alignment::Center);
+        // Long names are cut short with an ellipsis; the full name shows on hover.
+        let label = row![icon, crate::widgets::Ellipsis::new(addon.as_str(), 14.0, WHITE)].spacing(8).align_y(Alignment::Center);
         let on = !edit.excluded.contains(addon);
         tip(container(theme::check(on, label, Some(Message::AddonToggle(name.to_string(), addon.clone())), false)).padding(Padding { top: 2.0, bottom: 2.0, ..Padding::ZERO }), addon)
     };

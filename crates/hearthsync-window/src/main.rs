@@ -231,8 +231,8 @@ pub struct App {
     pub waited: u32,
 }
 
-/// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up, for 300 frames, writes the
-/// average frame time to <file> and quits.
+/// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up; after 120 frames to settle
+/// (a test script may open things meanwhile), times 300, writes the average frame time to <file> and quits.
 struct Bench {
     out: String,
     frames: u32,
@@ -764,10 +764,13 @@ impl App {
             Message::HistoryClose => self.history = None,
             Message::Frame(at) => {
                 let Some(bench) = &mut self.bench else { return Task::none() };
-                let start = *bench.start.get_or_insert(at);
                 bench.frames += 1;
-                if bench.frames == 300 {
-                    let ms = at.duration_since(start).as_secs_f64() * 1000.0 / 299.0;
+                if bench.frames == 120 {
+                    bench.start = Some(at);
+                }
+                if bench.frames == 420 {
+                    let start = bench.start.unwrap_or(at);
+                    let ms = at.duration_since(start).as_secs_f64() * 1000.0 / 300.0;
                     let _ = std::fs::write(&bench.out, format!("{ms:.2} ms per frame ({:.0} fps)\n", 1000.0 / ms));
                     return iced::exit();
                 }

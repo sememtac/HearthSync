@@ -300,3 +300,108 @@ impl<'a> From<Ringed<'a>> for Element<'a, Message> {
         Element::new(w)
     }
 }
+
+/// One line of text cut short with "…" where it doesn't fit (long addon names), with the window's text shadow and
+/// Palatino digits. The cut is found when the width changes and kept until then.
+pub struct Ellipsis {
+    text: String,
+    size: f32,
+    color: Color,
+}
+
+impl Ellipsis {
+    pub fn new(text: impl Into<String>, size: f32, color: Color) -> Self {
+        Ellipsis { text: text.into(), size, color }
+    }
+}
+
+type Paragraph = <iced::Renderer as iced::advanced::text::Renderer>::Paragraph;
+
+#[derive(Default)]
+struct EllipsisState {
+    /// The text and width the paragraph was made for.
+    made_for: Option<(String, u32)>,
+    paragraph: Option<Paragraph>,
+}
+
+impl Ellipsis {
+    fn paragraph(&self, s: &str) -> Paragraph {
+        use crate::theme::{DIGITS, MARCELLUS, digit_runs};
+        use iced::advanced::text::{self, Paragraph as _, Span};
+        let runs = digit_runs(s);
+        let spans: Vec<Span<'_, (), iced::Font>> =
+            runs.iter().map(|(run, digits)| Span::new(run.as_str()).font(if *digits { DIGITS } else { MARCELLUS })).collect();
+        Paragraph::with_spans(text::Text {
+            content: spans.as_slice(),
+            bounds: Size::new(f32::INFINITY, self.size * 1.4),
+            size: self.size.into(),
+            line_height: text::LineHeight::Relative(1.4),
+            font: MARCELLUS,
+            align_x: text::Alignment::Left,
+            align_y: iced::alignment::Vertical::Top,
+            shaping: text::Shaping::Advanced,
+            wrapping: text::Wrapping::None,
+        })
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Ellipsis {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<EllipsisState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(EllipsisState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Shrink)
+    }
+
+    fn layout(&mut self, tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        use iced::advanced::text::Paragraph as _;
+        let max = limits.max().width;
+        let state = tree.state.downcast_mut::<EllipsisState>();
+        let made_for = (self.text.clone(), max.to_bits());
+        if state.made_for.as_ref() != Some(&made_for) {
+            let mut paragraph = self.paragraph(&self.text);
+            if paragraph.min_width() > max {
+                // The longest start that fits with the ellipsis.
+                let chars: Vec<char> = self.text.chars().collect();
+                let cut = |n: usize| chars[..n].iter().collect::<String>() + "…";
+                let (mut lo, mut hi) = (0, chars.len());
+                while lo < hi {
+                    let mid = (lo + hi + 1) / 2;
+                    if self.paragraph(&cut(mid)).min_width() <= max { lo = mid } else { hi = mid - 1 }
+                }
+                paragraph = self.paragraph(&cut(lo));
+            }
+            state.paragraph = Some(paragraph);
+            state.made_for = Some(made_for);
+        }
+        layout::Node::new(Size::new(max, self.size * 1.4))
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::text::Renderer as _;
+        let Some(paragraph) = &tree.state.downcast_ref::<EllipsisState>().paragraph else { return };
+        let at = layout.position();
+        renderer.fill_paragraph(paragraph, at + Vector::new(1.0, 1.0), BLACK, *viewport);
+        renderer.fill_paragraph(paragraph, at, self.color, *viewport);
+    }
+}
+
+impl From<Ellipsis> for Element<'_, Message> {
+    fn from(e: Ellipsis) -> Self {
+        Element::new(e)
+    }
+}

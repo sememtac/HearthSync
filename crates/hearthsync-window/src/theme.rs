@@ -91,20 +91,18 @@ pub struct Look {
     pub font: Font,
     pub centered: bool,
     pub underline: bool,
-    /// One line, cut off where it ends (long addon names).
-    pub nowrap: bool,
     /// Line height, times the size: 1.4 like the stylesheet's body text; 1 for the fold signs.
     pub line_height: f32,
 }
 
 impl Look {
     pub const fn new(size: f32, color: Color) -> Self {
-        Look { size, color: Some(color), font: MARCELLUS, centered: false, underline: false, nowrap: false, line_height: 1.4 }
+        Look { size, color: Some(color), font: MARCELLUS, centered: false, underline: false, line_height: 1.4 }
     }
 
     /// Takes the colour of the button or link that holds it.
     pub const fn inherit(size: f32) -> Self {
-        Look { size, color: None, font: MARCELLUS, centered: false, underline: false, nowrap: false, line_height: 1.4 }
+        Look { size, color: None, font: MARCELLUS, centered: false, underline: false, line_height: 1.4 }
     }
 
     pub const fn font(self, font: Font) -> Self {
@@ -117,10 +115,6 @@ impl Look {
 
     pub const fn underline(self) -> Self {
         Look { underline: true, ..self }
-    }
-
-    pub const fn nowrap(self) -> Self {
-        Look { nowrap: true, ..self }
     }
 
     pub const fn line_height(self, line_height: f32) -> Self {
@@ -163,10 +157,7 @@ pub fn text<'a>(s: impl AsRef<str>, look: Look) -> Element<'a, Message> {
             span::<(), Font>(run).font(font).size(look.size).underline(look.underline)
         })
         .collect();
-    let mut t = rich_text(spans).line_height(look.line_height);
-    if look.nowrap {
-        t = t.wrapping(iced::widget::text::Wrapping::None);
-    }
+    let t = rich_text(spans).line_height(look.line_height);
     Shadowed::new(if look.centered { t.center() } else { t }, look.color).into()
 }
 
