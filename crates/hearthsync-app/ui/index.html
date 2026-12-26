@@ -28,63 +28,71 @@
 
     <section data-section="storage">
       <h2 id="account-heading">Storage</h2>
-      <p class="storage-label">Keep your settings in</p>
-      <div id="provider-tiles" class="provider-tiles" role="radiogroup" aria-label="Storage"></div>
-      <div id="folder-pick" hidden>
-        <div class="folder-row">
-          <code id="folder-path">No folder chosen</code>
-          <button id="folder-browse" class="small">Choose…</button>
+      <div class="box">
+        <p class="storage-label">Keep your settings in</p>
+        <div id="provider-tiles" class="provider-tiles" role="radiogroup" aria-label="Storage"></div>
+        <div id="folder-pick" hidden>
+          <div class="folder-row">
+            <code id="folder-path">No folder chosen</code>
+            <button id="folder-browse" class="small">Choose…</button>
+          </div>
+          <div id="folder-suggestions" class="folder-suggestions"></div>
+          <p class="hint">Choose a folder another program syncs (iCloud Drive, Dropbox, OneDrive…) and the same one on
+            every computer. These sync with a delay: after quitting WoW, let the folder finish syncing before playing
+            elsewhere.</p>
         </div>
-        <div id="folder-suggestions" class="folder-suggestions"></div>
-        <p class="hint">Choose a folder another program syncs (iCloud Drive, Dropbox, OneDrive…) and the same one on
-          every computer. These sync with a delay: after quitting WoW, let the folder finish syncing before playing
-          elsewhere.</p>
+        <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: new storage starts empty,
+          initial backup is offered.</p>
+        <p id="storage-error" class="error" hidden></p>
+        <p id="account-text" class="account-text"></p>
+        <div id="folder-row" class="folder-row" hidden>
+          <span id="account-folder" class="hint"></span>
+          <button id="rename-folder" class="small">Change…</button>
+          <button id="open-folder" class="small">Open</button>
+        </div>
+        <div id="folder-edit" class="folder-row" hidden>
+          <input id="folder-name" type="text" maxlength="100" aria-label="Storage folder name">
+          <button id="folder-save" class="small">Save</button>
+          <button id="folder-cancel" class="small">Cancel</button>
+        </div>
+        <p id="folder-hint" class="hint" hidden>Rename only once every computer runs HearthSync 0.3.3 or later.</p>
+        <p id="folder-error" class="error" hidden></p>
+        <button id="sign-in">Sign in</button>
+        <button id="sign-out" hidden>Sign out</button>
+        <p id="account-error" class="error" hidden></p>
       </div>
-      <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: new storage starts empty,
-        initial backup is offered.</p>
-      <p id="storage-error" class="error" hidden></p>
-      <p id="account-text" class="account-text"></p>
-      <div id="folder-row" class="folder-row" hidden>
-        <span id="account-folder" class="hint"></span>
-        <button id="rename-folder" class="small">Change…</button>
-        <button id="open-folder" class="small">Open</button>
-      </div>
-      <div id="folder-edit" class="folder-row" hidden>
-        <input id="folder-name" type="text" maxlength="100" aria-label="Storage folder name">
-        <button id="folder-save" class="small">Save</button>
-        <button id="folder-cancel" class="small">Cancel</button>
-      </div>
-      <p id="folder-hint" class="hint" hidden>Rename only once every computer runs HearthSync 0.3.3 or later.</p>
-      <p id="folder-error" class="error" hidden></p>
-      <button id="sign-in">Sign in</button>
-      <button id="sign-out" hidden>Sign out</button>
-      <p id="account-error" class="error" hidden></p>
     </section>
 
     <section data-section="game">
       <h2>Game folder</h2>
-      <div class="row">
-        <code id="game-root">Not found</code>
-        <button id="browse">Change…</button>
+      <div class="box">
+        <div class="row">
+          <code id="game-root">Not found</code>
+          <button id="browse">Change…</button>
+        </div>
+        <p id="root-error" class="error" hidden></p>
       </div>
-      <p id="root-error" class="error" hidden></p>
     </section>
 
     <section data-section="clients">
       <h2>Available Clients</h2>
-      <div id="flavours"></div>
+      <div class="box">
+        <div id="flavours"></div>
+      </div>
     </section>
 
     <section data-section="config">
       <h2>Configuration</h2>
-      <label class="field">Computer Name
-        <input id="machine-name" type="text" maxlength="40">
-      </label>
-      <label class="check"><input id="autostart" type="checkbox"> Start at login</label>
-      <label class="check"><input id="ask-download" type="checkbox"> Ask before downloading</label>
-      <label class="check"><input id="ask-upload" type="checkbox"> Ask before uploading</label>
-      <label class="check"><input id="auto-update" type="checkbox"> Install updates automatically</label>
-      <p id="version" class="hint version"></p>
+      <div class="box">
+        <label class="field">Computer Name
+          <input id="machine-name" type="text" maxlength="40">
+        </label>
+        <label class="check"><input id="autostart" type="checkbox"> Start at login</label>
+        <label class="check"><input id="ask-download" type="checkbox"> Ask before downloading</label>
+        <label class="check"><input id="ask-upload" type="checkbox"> Ask before uploading</label>
+        <label class="check"><input id="auto-update" type="checkbox"> Install updates automatically</label>
+        <p id="version" class="hint version"></p>
+      </div>
     </section>
   </main>
 
