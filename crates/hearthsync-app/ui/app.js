@@ -116,6 +116,18 @@ function ago(seconds) {
   return new Date(seconds * 1000).toLocaleDateString();
 }
 
+// Puts each piece of text on its own row (instead of joining them with dots).
+function rows(el, lines) {
+  el.replaceChildren(
+    ...lines.filter(Boolean).map((text) => {
+      const row = document.createElement("span");
+      row.className = "row";
+      row.textContent = text;
+      return row;
+    }),
+  );
+}
+
 function renderCard(flavour) {
   const s = flavour.status;
   const node = $("card-template").content.firstElementChild.cloneNode(true);
@@ -124,18 +136,21 @@ function renderCard(flavour) {
   setClientIcon(node, flavour.name);
   const badge = node.querySelector(".badge");
   // Whoever is playing now is the source; otherwise whoever uploaded last.
-  if (s.playingHere) {
-    badge.textContent = "Source · playing here";
+  if (s.playingHere || s.playingOn) {
+    badge.textContent = "Source";
     badge.classList.add("source");
-  } else if (s.playingOn) {
-    badge.textContent = `Source · playing on ${s.playingOn}`;
+    const playing = document.createElement("span");
+    playing.className = "badge";
+    playing.textContent = s.playingHere ? "Playing here" : `Playing on ${s.playingOn}`;
+    badge.after(playing);
   } else if (s.sourceIsMe) {
     badge.textContent = "Source";
     badge.classList.add("source");
   }
-  node.querySelector(".last-upload").textContent = !s.source
-    ? "Nothing uploaded yet"
-    : `Last upload: ${s.sourceIsMe ? "this computer" : s.source} · ${ago(s.sourceTime)}`;
+  rows(
+    node.querySelector(".last-upload"),
+    !s.source ? ["Nothing uploaded yet"] : [`Last upload: ${s.sourceIsMe ? "this computer" : s.source}`, ago(s.sourceTime)],
+  );
   const detail = node.querySelector(".detail");
   detail.textContent = s.text;
   detail.classList.toggle("error", s.text.startsWith("Couldn't"));
@@ -145,10 +160,12 @@ function renderCard(flavour) {
     const within = p.total > 0 ? p.bytes / p.total : 0;
     node.querySelector("progress").value = Math.round(((p.piece - 1 + within) / Math.max(p.pieces, 1)) * 100);
     const mb = (n) => (n / 1e6).toFixed(n >= 1e7 ? 0 : 1);
-    const size = p.total > 0 ? ` · ${mb(p.bytes)} of ${mb(p.total)} MB` : "";
     const verb = { Checking: "Checking files", Uploading: "Uploading", Downloading: "Downloading" }[p.step];
-    node.querySelector(".progress-text").textContent =
-      p.step === "Checking" ? `${verb} ${p.piece} of ${p.pieces}` : `${verb} ${p.piece} of ${p.pieces} · ${p.name}${size}`;
+    rows(node.querySelector(".progress-text"), [
+      `${verb} ${p.piece} of ${p.pieces}`,
+      p.step === "Checking" ? "" : p.name,
+      p.total > 0 ? `${mb(p.bytes)} of ${mb(p.total)} MB` : "",
+    ]);
     node.querySelector(".detail").hidden = true;
   }
   const approve = node.querySelector(".approve");
@@ -183,7 +200,7 @@ function renderBackup(node, flavour) {
   // "PC 3 min ago", or "PC on 12/23/2026" once ago() gives a date.
   const old = has && Date.now() / 1000 - s.backupTime >= 86400;
   const made = has ? `${s.backupMachine} ${old ? "on " : ""}${ago(s.backupTime)}` : "";
-  node.querySelector(".backup-text").textContent = has ? `Backup: ${s.backupMachine} · ${ago(s.backupTime)}` : "No backup yet";
+  rows(node.querySelector(".backup-text"), has ? [`Backup: ${s.backupMachine}`, ago(s.backupTime)] : ["No backup yet"]);
   const busy = !!s.progress;
   const make = node.querySelector(".backup-make");
   const load = node.querySelector(".backup-load");

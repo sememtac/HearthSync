@@ -396,3 +396,7 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
 ::-webkit-scrollbar-button:single-button:horizontal { width: 14px; }
 ::-webkit-scrollbar-button:single-button:horizontal:decrement { background-image: url("img/chevron-left.svg"); }
 ::-webkit-scrollbar-button:single-button:horizontal:increment { background-image: url("img/chevron-right.svg"); }
+
+/* Texts split into rows instead of being joined with dots. */
+.row { display: block; }
+.badge + .badge { margin-left: 4px; }
