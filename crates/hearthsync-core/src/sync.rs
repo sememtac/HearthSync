@@ -415,6 +415,18 @@ impl<R: Remote> Engine<R> {
         }
     }
 
+    /// Whether a full idle check has anything to find from the storage's side: a session here still to
+    /// upload, or a sync from another computer this one hasn't taken. Reads only the head, not this
+    /// computer's files, so it's cheap enough to ask often.
+    pub fn remote_news(&self) -> Result<bool> {
+        let marker = self.marker()?;
+        if marker.session_start.is_some() {
+            return Ok(true);
+        }
+        let head = self.remote.head(&self.flavour)?;
+        Ok(head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref())
+    }
+
     /// The client's backup, if one was made.
     pub fn backup_info(&self) -> Result<Option<SyncState>> {
         self.remote.get_backup(&self.flavour)

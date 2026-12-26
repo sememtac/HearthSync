@@ -21,12 +21,12 @@
   </div>
 
   <main>
-    <section id="sync-state" hidden>
+    <section id="sync-state" data-section="status" hidden>
       <h2>Status</h2>
       <div id="sync-cards"></div>
     </section>
 
-    <section>
+    <section data-section="storage">
       <h2 id="account-heading">Storage</h2>
       <p class="storage-label">Keep your settings in</p>
       <div id="provider-tiles" class="provider-tiles" role="radiogroup" aria-label="Storage"></div>
@@ -40,8 +40,8 @@
           every computer. These sync with a delay: after quitting WoW, let the folder finish syncing before playing
           elsewhere.</p>
       </div>
-      <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: the new storage starts
-        empty, and HearthSync offers a backup first.</p>
+      <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: new storage starts empty,
+        initial backup is offered.</p>
       <p id="storage-error" class="error" hidden></p>
       <p id="account-text" class="account-text"></p>
       <div id="folder-row" class="folder-row" hidden>
@@ -61,7 +61,7 @@
       <p id="account-error" class="error" hidden></p>
     </section>
 
-    <section>
+    <section data-section="game">
       <h2>Game folder</h2>
       <div class="row">
         <code id="game-root">Not found</code>
@@ -70,14 +70,14 @@
       <p id="root-error" class="error" hidden></p>
     </section>
 
-    <section>
+    <section data-section="clients">
       <h2>Available Clients</h2>
       <div id="flavours"></div>
     </section>
 
-    <section>
+    <section data-section="config">
       <h2>Configuration</h2>
-      <label class="field">Name seen on other computers
+      <label class="field">Computer Name
         <input id="machine-name" type="text" maxlength="40">
       </label>
       <label class="check"><input id="autostart" type="checkbox"> Start at login</label>

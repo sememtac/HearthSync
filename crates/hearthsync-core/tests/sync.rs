@@ -371,3 +371,18 @@ fn files_icloud_moved_off_the_mac_are_busy_not_missing() {
     let err = pc.launch().unwrap_err();
     assert_eq!(kind_of(&err), ErrorKind::Busy, "{err:#}");
 }
+
+#[test]
+fn remote_news_only_when_another_computer_synced_or_a_session_waits() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    assert!(!pc.remote_news().unwrap() && !mac.remote_news().unwrap());
+    write(&mac.flavour_dir, SV, "x = 2");
+    mac.idle().unwrap();
+    assert!(pc.remote_news().unwrap(), "the Mac's upload is news to the PC");
+    assert!(!mac.remote_news().unwrap(), "its own upload isn't news to the Mac");
+    pc.idle().unwrap();
+    assert!(!pc.remote_news().unwrap());
+    pc.launch().unwrap();
+    assert!(pc.remote_news().unwrap(), "a session still to upload");
+}

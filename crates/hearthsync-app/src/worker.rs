@@ -102,7 +102,11 @@ fn progress_line(label: &str, p: &Progress) -> String {
 /// Reports a flavour's progress to the window and tray, at most a few times a second.
 fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label: String) -> ProgressFn {
     let last: Mutex<Option<(Instant, usize)>> = Mutex::new(None);
+    let started = Instant::now();
     Arc::new(move |p: &Progress| {
+        if p.step == Step::Checking && started.elapsed() < SHOW_CHECKING_AFTER {
+            return;
+        }
         let mut last = last.lock().unwrap();
         let new_piece = last.is_none_or(|(_, piece)| piece != p.piece);
         if !new_piece && last.is_some_and(|(t, _)| t.elapsed() < PROGRESS_EVERY) {
@@ -115,6 +119,11 @@ fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label
     })
 }
 const IDLE_EVERY: Duration = Duration::from_secs(60);
+/// How often an idle check also scans this computer's files when nothing is new in the storage. The files
+/// change while WoW runs (scanned when it quits) or when addons are updated outside the game.
+const SCAN_EVERY: Duration = Duration::from_secs(600);
+/// A file check shorter than this isn't shown, so routine checks don't flash in the window.
+const SHOW_CHECKING_AFTER: Duration = Duration::from_secs(1);
 /// While offline or while the storage is busy, checks back off up to this.
 const IDLE_MAX: Duration = Duration::from_secs(600);
 
@@ -186,6 +195,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     // checks (longer while offline).
     let mut announced_error: HashMap<String, String> = HashMap::new();
     let mut wait: HashMap<String, Duration> = HashMap::new();
+    // When each client last had its files scanned.
+    let mut last_scan: HashMap<String, Instant> = HashMap::new();
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -338,10 +349,18 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
 
             shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
-                engine.launch()
+                Some(engine.launch())
             } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
-                engine.idle_with(allow)
+                let scan_due =
+                    force || was_running || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+                if !scan_due && engine.remote_news().is_ok_and(|news| !news) {
+                    // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
+                    None
+                } else {
+                    last_scan.insert(name.clone(), Instant::now());
+                    Some(engine.idle_with(allow))
+                }
             } else {
                 shared.busy.store(false, Ordering::SeqCst);
                 continue;
@@ -353,7 +372,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             status.progress = None;
             status.suggest_backup = false;
             match result {
-                Ok(outcome) => {
+                None => {}
+                Some(Ok(outcome)) => {
                     announced_error.remove(&name);
                     wait.remove(&name);
                     if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
@@ -426,7 +446,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         }
                     };
                 }
-                Err(e) => {
+                Some(Err(e)) => {
                     let failure = describe(&e, "Couldn't sync", provider.as_ref());
                     if failure.back_off {
                         let next = wait.get(&name).copied().unwrap_or(IDLE_EVERY) * 2;

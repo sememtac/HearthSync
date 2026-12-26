@@ -161,6 +161,14 @@ h2 {
 }
 section > :not(h2) { margin-left: 6px; margin-right: 6px; }
 
+/* Each section folds away from its title bar; the sign matches the addon lists'. */
+section > h2 { display: flex; justify-content: space-between; align-items: center; cursor: pointer; user-select: none; }
+section > h2::after { content: "\2212"; font: 700 18px/1 Arial, sans-serif; color: #ffc300; margin-left: 8px; }
+section.collapsed > h2::after { content: "+"; }
+section > h2:hover { color: #fff; }
+section > h2:focus-visible { outline: 1px solid var(--gold); }
+section.collapsed > :not(h2) { display: none; }
+
 p { margin: 0 0 8px; }
 .hint { color: var(--muted); font-size: 13px; }
 .version { margin: 10px 6px 0; font-size: 12px; }

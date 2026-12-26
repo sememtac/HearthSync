@@ -611,3 +611,31 @@ load();
 
 // The window draws its own title strip, so it needs its own close box.
 $("close").addEventListener("click", () => window.__TAURI__.window.getCurrentWindow().close());
+
+// Sections fold from their title bars; which ones are folded is remembered between starts.
+const FOLDED = "folded-sections";
+const folded = new Set(JSON.parse(localStorage.getItem(FOLDED) || "[]"));
+document.querySelectorAll("section[data-section]").forEach((section) => {
+  const key = section.dataset.section;
+  const title = section.querySelector(":scope > h2");
+  const apply = () => {
+    section.classList.toggle("collapsed", folded.has(key));
+    title.setAttribute("aria-expanded", String(!folded.has(key)));
+  };
+  const toggle = () => {
+    if (folded.has(key)) folded.delete(key);
+    else folded.add(key);
+    localStorage.setItem(FOLDED, JSON.stringify([...folded]));
+    apply();
+  };
+  title.setAttribute("role", "button");
+  title.tabIndex = 0;
+  title.addEventListener("click", toggle);
+  title.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      toggle();
+    }
+  });
+  apply();
+});
