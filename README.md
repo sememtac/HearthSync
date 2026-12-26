@@ -65,4 +65,4 @@ MIT, see [LICENSE](LICENSE). Includes the Marcellus font by Astigmatic, under th
 The storage icons are the services' own, used unmodified (Google Drive's resized). HearthSync is a fan project,
 not made or endorsed by Blizzard Entertainment; World of Warcraft is a trademark of Blizzard Entertainment, Inc.
 Google Drive is a trademark of Google Inc. OneDrive is a trademark of Microsoft. Dropbox is a trademark of
-Dropbox, Inc. Privacy policy: https://sememtac.github.io/HearthSync/privacy.html
+Dropbox, Inc. iCloud is a trademark of Apple Inc. Privacy policy: https://sememtac.github.io/HearthSync/privacy.html
