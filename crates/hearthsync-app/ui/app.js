@@ -208,7 +208,49 @@ let confirming = null;
 function refreshCards() {
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
+  renderBackupModal();
 }
+
+// The backup popup lists every client with nothing on Drive yet. "Later" hides it until the window is
+// opened again; the cards keep the recommendation meanwhile.
+let backupModalLater = false;
+
+function renderBackupModal() {
+  const list = state.flavours.filter((f) => f.enabled && f.status && f.status.suggestBackup && !f.status.progress);
+  const open = list.length > 0 && !backupModalLater;
+  show($("backup-modal"), open);
+  if (!open) return;
+  $("backup-modal-list").replaceChildren(
+    ...list.map((flavour) => {
+      const row = document.createElement("div");
+      row.className = "modal-row";
+      const name = document.createElement("strong");
+      name.textContent = flavour.label;
+      const backup = document.createElement("button");
+      backup.className = "primary";
+      backup.textContent = "Back up";
+      backup.addEventListener("click", () => {
+        backup.disabled = true;
+        skip.disabled = true;
+        invoke("make_backup", { flavour: flavour.name });
+      });
+      const skip = document.createElement("button");
+      skip.textContent = "Skip";
+      skip.addEventListener("click", () => {
+        backup.disabled = true;
+        skip.disabled = true;
+        invoke("skip_backup_suggestion", { flavour: flavour.name });
+      });
+      row.append(name, backup, skip);
+      return row;
+    }),
+  );
+}
+
+$("backup-modal-later").addEventListener("click", () => {
+  backupModalLater = true;
+  renderBackupModal();
+});
 
 function renderBackup(node, flavour) {
   const s = flavour.status;
@@ -334,6 +376,7 @@ function render() {
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   show($("sync-state"), cards.length > 0);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
+  renderBackupModal();
   $("ask-download").checked = state.askBeforeDownload;
   $("ask-upload").checked = state.askBeforeUpload;
   $("auto-update").checked = state.autoUpdate;
@@ -447,6 +490,7 @@ listen("state", async () => {
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   show($("sync-state"), cards.length > 0);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
+  renderBackupModal();
 });
 
 // Keep "3 min ago" current.
@@ -454,6 +498,7 @@ setInterval(() => {
   if (!state) return;
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
+  renderBackupModal();
 }, 30000);
 
 load();

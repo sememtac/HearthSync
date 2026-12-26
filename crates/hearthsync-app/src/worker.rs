@@ -70,6 +70,8 @@ pub trait Ui: Send + Sync + 'static {
     fn status(&self, text: &str);
     fn notify(&self, title: &str, body: &str);
     fn changed(&self);
+    /// Opens the window and brings it to the front (something needs the user's attention).
+    fn attention(&self);
 }
 
 const TICK: Duration = Duration::from_secs(5);
@@ -130,6 +132,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut approved: HashSet<String> = HashSet::new();
     let mut announced_pending: HashMap<String, String> = HashMap::new();
     let mut seen_claims: HashMap<String, i64> = HashMap::new();
+    // Clients whose backup suggestion has already opened the window this run.
+    let mut suggested: HashSet<String> = HashSet::new();
     // A backup (false) or restore (true) the user asked for, by flavour.
     let mut job: Option<(bool, String)> = None;
     let mut last_error = String::new();
@@ -264,6 +268,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     set_status(format!("{label}: back up first (recommended)"));
                     shared.flavours.lock().unwrap().insert(name.clone(), status);
                     ui.changed();
+                    if suggested.insert(name.clone()) {
+                        ui.notify(&title, "Nothing on Drive yet. Back up this computer's files first?");
+                        ui.attention();
+                    }
                     continue;
                 }
             }

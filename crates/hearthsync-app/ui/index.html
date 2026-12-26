@@ -132,5 +132,16 @@
       </div>
     </div>
   </template>
+  <!-- Backup recommendation for clients with nothing on Drive yet. An in-window popup: browser dialogs
+       block the webview. -->
+  <div id="backup-modal" class="modal" hidden>
+    <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="backup-modal-title">
+      <h2 id="backup-modal-title">Back up first?</h2>
+      <p class="modal-text">Nothing is on Google Drive yet for the games below. We recommend backing up this
+        computer's files first, so you can always get back to them.</p>
+      <div id="backup-modal-list"></div>
+      <div class="modal-actions"><button id="backup-modal-later">Later</button></div>
+    </div>
+  </div>
 </body>
 </html>

@@ -59,6 +59,11 @@ impl worker::Ui for TrayUi {
     fn changed(&self) {
         let _ = tauri::Emitter::emit(&self.app, "state", ());
     }
+
+    fn attention(&self) {
+        let app = self.app.clone();
+        let _ = self.app.run_on_main_thread(move || open_settings(&app));
+    }
 }
 
 fn open_settings(app: &AppHandle) {

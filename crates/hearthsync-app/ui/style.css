@@ -406,3 +406,23 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
 /* Texts split into rows instead of being joined with dots. */
 .row { display: block; }
 .badge + .badge { margin-left: 4px; }
+
+/* Backup recommendation popup, over a darkened window. */
+.modal {
+  position: fixed; inset: 0; z-index: 100;
+  display: flex; align-items: center; justify-content: center;
+  background: rgba(0, 0, 0, 0.7);
+}
+.modal-box {
+  width: min(440px, calc(100% - 40px));
+  padding: 18px 20px;
+  background: var(--body);
+  border: 2px solid var(--rim);
+  border-radius: 8px;
+  box-shadow: 0 0 0 1px #000, 0 10px 40px rgba(0, 0, 0, 0.8);
+}
+.modal-box h2 { margin: 0 0 8px; color: var(--gold); }
+.modal-text { margin: 0 0 12px; color: var(--muted); }
+.modal-row { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--bronze-dark); }
+.modal-row strong { flex: 1; }
+.modal-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
