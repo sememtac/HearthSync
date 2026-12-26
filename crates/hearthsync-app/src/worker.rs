@@ -247,7 +247,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
         };
         let flavours = config.enabled();
         if flavours.is_empty() {
-            set_status("Nothing to sync: choose a game folder in Settings".into());
+            set_status("Nothing to sync: choose a game directory in Settings".into());
             continue;
         }
 
@@ -332,9 +332,9 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     status.label = label.clone();
                     status.progress = None;
                     status.suggest_backup = true;
-                    // "on Dropbox", or "in the folder" for a synced folder (iCloud Drive included).
+                    // "on Dropbox", or "in the directory" for a shared directory (iCloud Drive included).
                     let place =
-                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in the folder".into() };
+                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in the directory".into() };
                     status.text = format!("Nothing {place} yet");
                     set_status(format!("{label}: back up first (recommended)"));
                     shared.flavours.lock().unwrap().insert(name.clone(), status);

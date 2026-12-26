@@ -235,7 +235,7 @@ fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String>
     let mut config = shared.config.lock().unwrap().clone();
     let root = PathBuf::from(path);
     if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
-        return Err("No game folders (_retail_, _classic_, …) in that folder.".into());
+        return Err("No game directories (_retail_, _classic_, …) in that directory.".into());
     }
     config.game_root = Some(root);
     config.refresh_flavours();
@@ -275,7 +275,7 @@ async fn rename_location(app: AppHandle, shared: State<'_, Arc<Shared>>, name: S
 async fn open_location(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
     let provider = shared.provider();
     tauri::async_runtime::spawn_blocking(move || {
-        let url = provider.storage()?.location_url()?.ok_or_else(|| anyhow::anyhow!("This storage has no folder to open"))?;
+        let url = provider.storage()?.location_url()?.ok_or_else(|| anyhow::anyhow!("This storage has no directory to open"))?;
         open::that(url)?;
         Ok::<_, anyhow::Error>(())
     })
@@ -301,7 +301,7 @@ fn set_storage(app: AppHandle, shared: State<Arc<Shared>>, provider: String, fol
         if let Some(folder) = folder {
             let folder = PathBuf::from(folder);
             if !folder.is_dir() {
-                return Err(format!("{} isn't a folder", folder.display()));
+                return Err(format!("{} isn't a directory", folder.display()));
             }
             config.folder_path = Some(folder);
         }

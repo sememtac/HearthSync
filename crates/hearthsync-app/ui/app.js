@@ -335,7 +335,7 @@ function chosenTile() {
   return state.providerId === "folder" && inIcloud ? ICLOUD.id : state.providerId;
 }
 
-// The storage's name as people know it ("iCloud Drive" rather than "Synced folder" for the iCloud folder).
+// The storage's name as people know it ("iCloud Drive" rather than "Shared Directory" for the iCloud Drive directory).
 function storageName() {
   return chosenTile() === ICLOUD.id ? ICLOUD.name : state.providerName;
 }
@@ -359,7 +359,7 @@ function renderStorage() {
       tile.setAttribute("role", "radio");
       tile.setAttribute("aria-checked", String(p.id === chosen));
       tile.classList.toggle("selected", p.id === chosen);
-      tile.title = p.id === "folder" ? "Keep settings in a folder all your computers can reach, like a network share" : `Keep settings in ${p.name}`;
+      tile.title = p.id === "folder" ? "Keep settings in a directory all your computers can reach, like a network share" : `Keep settings in ${p.name}`;
       const icon = document.createElement("img");
       icon.alt = "";
       icon.src = PROVIDER_ICONS[p.id] || "";
@@ -377,7 +377,7 @@ function renderStorage() {
   );
   const folder = chosen === "folder";
   show($("folder-pick"), folder);
-  $("folder-path").textContent = state.folderPath || "No folder chosen";
+  $("folder-path").textContent = state.folderPath || "No directory chosen";
 }
 
 async function setStorage(provider, folder) {
@@ -471,7 +471,7 @@ function render() {
   $("version").textContent = `HearthSync ${state.version}`;
   renderStorage();
   const provider = storageName();
-  // With no folder chosen yet, the picker's "No folder chosen" already says it.
+  // With no directory chosen yet, the picker's "No directory chosen" already says it.
   const noFolder = state.providerId === "folder" && !state.folderPath;
   $("account-text").textContent = noFolder
     ? ""
@@ -480,7 +480,7 @@ function render() {
       : !state.needsSignIn
         ? chosenTile() === ICLOUD.id
           ? "iCloud carries your settings to your other computers."
-          : "Your other computers use this same folder."
+          : "Your other computers use this same directory."
         : state.signedIn
           ? "Signed in."
           : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
@@ -490,13 +490,13 @@ function render() {
   show($("rename-folder"), state.canRename);
   show($("sign-in"), !state.unavailable && state.needsSignIn && !state.signedIn);
   show($("sign-out"), state.needsSignIn && state.signedIn);
-  $("game-root").textContent = state.gameRoot || "Not found. Choose a folder containing _retail_, _classic_, etc.";
+  $("game-root").textContent = state.gameRoot || "Not found. Choose a directory containing _retail_, _classic_, etc.";
   $("machine-name").value = state.machineName;
   $("autostart").checked = state.autostart;
   const list = $("flavours");
   list.replaceChildren(...state.flavours.map(renderFlavour));
   if (!state.flavours.length) {
-    list.textContent = "No game folders found.";
+    list.textContent = "No game directories found.";
   }
 }
 

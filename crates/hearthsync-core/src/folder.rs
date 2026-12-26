@@ -108,7 +108,7 @@ impl Remote for FolderRemote {
         if !src.exists() {
             not_evicted(&src)?;
             // The head can arrive before its pieces: wait for the sync program rather than calling it lost.
-            bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the folder")));
+            bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the directory")));
         }
         let n = fs::copy(&src, dest).map_err(|e| read_error(&src, e))?;
         bytes(n, n);
@@ -202,7 +202,7 @@ impl Provider for SyncedFolder {
 
     fn unavailable(&self) -> Option<String> {
         match &self.folder {
-            None => Some("choose a folder".into()),
+            None => Some("choose a directory".into()),
             // A network share that's offline or not mounted looks the same as a missing folder.
             Some(folder) if !folder.is_dir() => Some(format!("can't reach {}", folder.display())),
             Some(_) => None,

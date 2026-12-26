@@ -185,7 +185,7 @@ impl DriveRemote {
         let id = if let Some(f) = self.query(&tagged)?.into_iter().next() {
             f.id
         } else if let Some(f) = self.query(&by_name)?.into_iter().next() {
-            self.send("tagging the folder", |agent, auth| {
+            self.send("tagging the directory", |agent, auth| {
                 agent
                     .patch(format!("{API}/{}", f.id))
                     .header("Authorization", auth)
@@ -194,7 +194,7 @@ impl DriveRemote {
             f.id
         } else {
             let created: FileRef = self
-                .send("creating the folder", |agent, auth| {
+                .send("creating the directory", |agent, auth| {
                     agent.post(API).header("Authorization", auth).query("fields", "id").send_json(serde_json::json!({
                         "name": FOLDER_NAME,
                         "mimeType": FOLDER_MIME,
@@ -221,7 +221,7 @@ impl DriveRemote {
         let read = || -> Result<Named> {
             let id = self.folder()?;
             Ok(self
-                .send("reading the folder", |agent, auth| {
+                .send("reading the directory", |agent, auth| {
                     agent.get(format!("{API}/{id}")).header("Authorization", auth).query("fields", "name,trashed").call()
                 })?
                 .body_mut()
@@ -244,10 +244,10 @@ impl DriveRemote {
     pub fn rename_folder(&self, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > 100 {
-            anyhow::bail!("The folder name must be 1 to 100 characters.");
+            anyhow::bail!("The directory name must be 1 to 100 characters.");
         }
         let id = self.folder()?;
-        self.send("renaming the folder", |agent, auth| {
+        self.send("renaming the directory", |agent, auth| {
             agent.patch(format!("{API}/{id}")).header("Authorization", auth).send_json(serde_json::json!({ "name": name }))
         })?;
         Ok(())
@@ -282,7 +282,7 @@ impl DriveRemote {
                 Some(f) => f.id,
                 None if create => {
                     let created: FileRef = self
-                        .send("creating a folder", |agent, auth| {
+                        .send("creating a directory", |agent, auth| {
                             agent.post(API).header("Authorization", auth).query("fields", "id").send_json(
                                 serde_json::json!({ "name": part, "mimeType": FOLDER_MIME, "parents": [parent] }),
                             )
@@ -419,7 +419,7 @@ impl DriveRemote {
             } else {
                 continue; // e.g. the single-file bundle of 0.1.x, left for the user to delete
             };
-            let parent = self.path(&dir, true)?.context("creating a folder")?;
+            let parent = self.path(&dir, true)?.context("creating a directory")?;
             self.move_to(&file.id, &root, &parent, &name)?;
             moved += 1;
         }
@@ -523,7 +523,7 @@ impl Remote for DriveRemote {
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
         let data = serde_json::to_vec_pretty(head)?;
         self.again(|| {
-            let dir = self.path(flavour, true)?.context("creating a folder")?;
+            let dir = self.path(flavour, true)?.context("creating a directory")?;
             self.upload_in(&dir, "head.json", "application/json", &data)
         })
     }
@@ -558,7 +558,7 @@ impl Remote for DriveRemote {
         let len = fs::metadata(src)?.len();
         let open = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(fs::File::open(src)?)) };
         self.again(|| {
-            let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a folder")?;
+            let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a directory")?;
             self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, &open, bytes)
         })
     }
@@ -575,7 +575,7 @@ impl Remote for DriveRemote {
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
         let data = serde_json::to_vec(sync)?;
         self.again(|| {
-            let dir = self.path(&format!("{flavour}/superseded"), true)?.context("creating a folder")?;
+            let dir = self.path(&format!("{flavour}/superseded"), true)?.context("creating a directory")?;
             self.upload_in(&dir, &format!("{name}.json"), "application/json", &data)
         })
     }
@@ -617,7 +617,7 @@ impl Remote for DriveRemote {
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
         let data = serde_json::to_vec_pretty(backup)?;
         self.again(|| {
-            let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a folder")?;
+            let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a directory")?;
             self.upload_in(&dir, "backup.json", "application/json", &data)
         })
     }

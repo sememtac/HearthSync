@@ -189,8 +189,8 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
 
     // An addon folder is unpacked next to the old one, then swapped in: a failure partway (a full disk, a
     // crash) leaves the old folder as it was.
-    let parent = dir.parent().context("addon folder has no parent")?;
-    let name = dir.file_name().context("addon folder has no name")?.to_string_lossy().into_owned();
+    let parent = dir.parent().context("addon directory has no parent")?;
+    let name = dir.file_name().context("addon directory has no name")?.to_string_lossy().into_owned();
     let staging = parent.join(format!(".hearthsync-new-{name}"));
     let old = parent.join(format!(".hearthsync-old-{name}"));
     recover_swap(&dir, &old);

@@ -18,7 +18,7 @@ pub trait Storage: Remote + Send + Sync {
 
     /// Renames the folder; other computers must keep finding it.
     fn rename_location(&self, _name: &str) -> Result<()> {
-        bail!("This storage can't rename its folder")
+        bail!("This storage can't rename its directory")
     }
 
     /// A link that opens the folder (a web page, or a file:// path); None when there's none.
