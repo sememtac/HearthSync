@@ -478,5 +478,13 @@ body { -webkit-user-select: none; user-select: none; }
 input, textarea { -webkit-user-select: text; user-select: text; }
 img { -webkit-user-drag: none; }
 
+/* History: a scrolling list of versions, each with its Load button. */
+.history-box { width: min(560px, 92vw); }
+.history-list { max-height: 330px; overflow-y: auto; margin-bottom: 8px; }
+.history-row .history-info { flex: 1; min-width: 0; }
+.history-row .history-info .row + .row { color: var(--muted); font-size: 13px; }
+.detail-row .history-open { margin-left: auto; }
+.detail-row .history-open + .backup-remove { margin-left: 0; }
+
 /* Approval choices keep their labels on one line; the question wraps instead. */
 .approve button { white-space: nowrap; }

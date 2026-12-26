@@ -94,7 +94,7 @@ fn a_session_uploads_only_the_pieces_that_changed() {
     assert_eq!(mac.exit().unwrap(), Outcome::Uploaded { pieces: 1 }, "the addon didn't change");
     assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 2"));
-    assert_eq!(w.piece_count(), 2, "the replaced settings piece was cleaned up");
+    assert_eq!(w.piece_count(), 3, "the replaced settings piece stays, for the earlier upload");
 }
 
 #[test]
@@ -221,10 +221,12 @@ fn nothing_happens_until_the_action_is_allowed() {
     let (pc, mac) = synced_pair(&w);
     mac.launch().unwrap();
     write(&mac.flavour_dir, SV, "x = 2");
-    assert_eq!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload });
+    // A held action says what it would change.
+    let changes = vec!["settings".to_string()];
+    assert_eq!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload, changes: changes.clone() });
     assert_eq!(mac.idle_with(|_| true).unwrap(), Outcome::Uploaded { pieces: 1 });
 
-    let pending = Outcome::Pending { action: Action::Download { from: "Mac".into() } };
+    let pending = Outcome::Pending { action: Action::Download { from: "Mac".into() }, changes };
     assert_eq!(pc.idle_with(|a| *a == Action::Upload).unwrap(), pending);
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "untouched while pending");
     assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
@@ -397,12 +399,12 @@ fn removing_the_backup_keeps_the_synced_files() {
     let with_backup = w.piece_count();
     write(&pc.flavour_dir, SV, "x = 2");
     pc.idle().unwrap();
-    // The new settings piece replaces the old synced one; the backup's own piece stays.
-    assert_eq!(w.piece_count(), with_backup);
+    // The new settings piece; the one it replaced stays for the earlier upload, the backup's for the backup.
+    assert_eq!(w.piece_count(), with_backup + 1);
 
     pc.remove_backup().unwrap();
     assert!(pc.backup_info().unwrap().is_none());
-    assert_eq!(w.piece_count(), with_backup - 1, "the backup-only piece went with it");
+    assert_eq!(w.piece_count(), with_backup, "the backup-only piece went with it");
     mac.idle().unwrap();
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
     pc.remove_backup().unwrap(); // nothing left to remove is fine
@@ -412,15 +414,17 @@ fn removing_the_backup_keeps_the_synced_files() {
 fn an_unused_piece_waits_out_the_grace_period() {
     let w = World::new();
     let (mut pc, _mac) = synced_pair(&w);
+    // A piece nothing refers to (left by an upload that never finished, say).
+    let orphan = w.remote().join(format!("_forever_/pieces/{}.zip", "a".repeat(64)));
+    fs::write(&orphan, b"orphan").unwrap();
     pc.gc_grace = 3600;
-    let before = w.piece_count();
     write(&pc.flavour_dir, SV, "x = 2");
     pc.idle().unwrap();
-    assert_eq!(w.piece_count(), before + 1, "the old settings piece is only noted as unused");
+    assert!(orphan.exists(), "an unused piece is only noted at first");
     pc.gc_grace = 0;
     write(&pc.flavour_dir, SV, "x = 3");
     pc.idle().unwrap();
-    assert_eq!(w.piece_count(), before, "unused pieces past the grace period go");
+    assert!(!orphan.exists(), "unused past the grace period, it goes");
 }
 
 #[test]
@@ -523,7 +527,7 @@ fn much_smaller_settings_wait_for_the_user() {
     let (pc, mac) = rich_pair(&w);
     reset_and_play(&mac);
     let ask = |a: &Action| !matches!(a, Action::UploadSmaller { .. });
-    let Outcome::Pending { action } = mac.idle_with(ask).unwrap() else { panic!("not held") };
+    let Outcome::Pending { action, .. } = mac.idle_with(ask).unwrap() else { panic!("not held") };
     assert_eq!(action, Action::UploadSmaller { files: 1, previous: 30 });
     // Nothing replaced the PC's settings meanwhile.
     pc.idle().unwrap();
@@ -568,4 +572,127 @@ fn a_claim_left_for_a_day_no_longer_holds_the_others() {
     remote.put_head("_forever_", &head).unwrap();
     assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }), "the Mac doesn't wait for the PC");
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+}
+
+/// The settings piece's hash in the latest sync.
+fn latest_settings(w: &World) -> String {
+    FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone()
+}
+
+#[test]
+fn an_earlier_upload_can_be_gone_back_to_and_that_can_be_undone() {
+    use hearthsync_core::sync::VersionKind;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let first = latest_settings(&w);
+    for x in ["x = 2", "x = 3"] {
+        write(&pc.flavour_dir, SV, x);
+        pc.idle().unwrap();
+    }
+    mac.idle().unwrap();
+    let history = mac.history().unwrap();
+    assert_eq!(history[0].kind, VersionKind::Latest);
+    assert_eq!(history.iter().filter(|v| v.kind == VersionKind::EarlierUpload).count(), 2);
+
+    // Back to the first upload, from the Mac: it lands there, and the PC follows.
+    let copies = FolderRemote(w.remote()).list_superseded("_forever_").unwrap();
+    let (name, _) = copies.iter().find(|(_, s)| s.pieces["settings"] == first).unwrap();
+    mac.restore_version(&format!("copy:{name}")).unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"));
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"));
+
+    // What it replaced ("x = 3") is an earlier upload now too, so going back is undoable the same way.
+    let earlier = mac.history().unwrap().into_iter().filter(|v| v.kind == VersionKind::EarlierUpload).count();
+    assert_eq!(earlier, 3, "x = 1, x = 2 and x = 3");
+}
+
+#[test]
+fn this_computers_files_from_before_a_download_can_be_gone_back_to() {
+    use hearthsync_core::sync::VersionKind;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&mac.flavour_dir, SV, "x = mac only");
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.launch().unwrap();
+    pc.exit().unwrap();
+    mac.idle().unwrap(); // the PC's session wins; the Mac's file goes to a before-download snapshot
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+    let snapshot = mac.history().unwrap().into_iter().find(|v| v.kind == VersionKind::BeforeDownload).unwrap();
+    assert!(snapshot.parts.contains(&"settings".to_string()));
+    mac.restore_version(&snapshot.id).unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = mac only"));
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = mac only"), "the others follow");
+}
+
+#[test]
+fn a_quick_hand_off_keeps_the_addon_the_other_computer_updated() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // The Mac updates the addon and plays; WoW starts on the PC before that arrives.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, TOC, "## Title: Mine v2");
+    write(&mac.flavour_dir, SV, "x = mac");
+    mac.exit().unwrap();
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = pc");
+    pc.exit().unwrap();
+    // The PC's settings win, but it didn't touch the addon: the Mac's update stays, and reached the PC too.
+    assert_eq!(read(&pc.flavour_dir, TOC).as_deref(), Some("## Title: Mine v2"));
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = pc"));
+    assert_eq!(read(&mac.flavour_dir, TOC).as_deref(), Some("## Title: Mine v2"));
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate);
+}
+
+#[test]
+fn an_upload_overwritten_by_a_start_at_the_same_moment_is_put_back() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // The PC reads the head to claim it just before the Mac's upload lands, then writes its claim over it.
+    let stale = w.tmp.path().join("stale-remote");
+    copy_dir(&w.remote(), &stale);
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    mac.exit().unwrap();
+    let racing_pc = Engine { remote: FolderRemote(stale.clone()), ..w.machine("PC") };
+    racing_pc.launch().unwrap();
+    fs::copy(stale.join("_forever_/head.json"), w.remote().join("_forever_/head.json")).unwrap();
+
+    // The Mac notices on its next check and puts its upload back, leaving the PC's claim.
+    mac.idle().unwrap();
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    assert_eq!(head.sync.as_ref().unwrap().machine.name, "Mac");
+    assert_eq!(head.claim.as_ref().unwrap().machine.name, "PC");
+    // So the PC's session keeps the Mac's as a spare copy instead of dropping it.
+    write(&pc.flavour_dir, SV, "x = pc");
+    pc.exit().unwrap();
+    let spares = FolderRemote(w.remote()).list_superseded("_forever_").unwrap();
+    assert!(spares.iter().any(|(n, s)| s.machine.name == "Mac" && !n.starts_with("upload.")), "{spares:?}");
+}
+
+#[test]
+fn five_earlier_uploads_are_kept() {
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    for i in 2..10 {
+        write(&pc.flavour_dir, SV, &format!("x = {i}"));
+        pc.idle().unwrap();
+    }
+    let copies = FolderRemote(w.remote()).list_superseded("_forever_").unwrap();
+    assert_eq!(copies.iter().filter(|(n, _)| n.starts_with("upload.")).count(), 5);
+}
+
+fn copy_dir(from: &Path, to: &Path) {
+    fs::create_dir_all(to).unwrap();
+    for entry in fs::read_dir(from).unwrap() {
+        let entry = entry.unwrap();
+        let dest = to.join(entry.file_name());
+        if entry.path().is_dir() {
+            copy_dir(&entry.path(), &dest);
+        } else {
+            fs::copy(entry.path(), dest).unwrap();
+        }
+    }
 }

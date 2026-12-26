@@ -56,7 +56,50 @@ pub struct SyncState {
     /// How many files the settings piece holds (for the settings guard); absent in older syncs.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_files: Option<usize>,
+    /// The latest sync this one replaced (its `id`), so a computer can tell when its upload was overwritten by
+    /// one written from a read made just before it; absent in older syncs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<String>,
 }
+
+impl SyncState {
+    /// Which upload this is: its pieces, when it was made and by whom (two uploads of the same files differ).
+    pub fn id(&self) -> String {
+        format!("{}/{}/{}", self.hash, self.created_at, self.machine.id)
+    }
+}
+
+/// One version of a client's files that can be gone back to.
+#[derive(Serialize, Clone, Debug, PartialEq)]
+pub struct Version {
+    /// What `Engine::restore_version` takes: "latest", "backup", "copy:<name>" or "local:<directory>".
+    pub id: String,
+    pub kind: VersionKind,
+    /// The computer it came from.
+    pub computer: String,
+    /// When it was made (unix seconds).
+    pub time: i64,
+    /// What it holds, as people read it ("settings", addon names).
+    pub parts: Vec<String>,
+}
+
+#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[serde(rename_all = "kebab-case")]
+pub enum VersionKind {
+    /// The current sync: what every computer has or is getting.
+    Latest,
+    /// A sync a newer upload replaced.
+    EarlierUpload,
+    /// A session that didn't become the latest: cut off by a newer login, or overtaken before it arrived.
+    SpareCopy,
+    /// The backup made on request.
+    Backup,
+    /// This computer's own files as they were just before a download replaced them.
+    BeforeDownload,
+}
+
+/// The prefix of a kept earlier upload's name among the spare copies; "." never appears in `file_part`.
+const EARLIER_PREFIX: &str = "upload.";
 
 /// The shared state of one flavour: who claimed it last, and the current sync.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -164,6 +207,9 @@ pub struct Marker {
     /// or uploaded from here, until they appear here again.
     #[serde(default)]
     pub deleted: BTreeSet<String>,
+    /// This computer's last upload while it's still the latest, to notice it being overwritten.
+    #[serde(default)]
+    pub last_upload: Option<SyncState>,
 }
 
 impl Marker {
@@ -195,8 +241,8 @@ pub enum Outcome {
     Superseded { by: String },
     Pulled { from: String, pieces: usize },
     Waiting { reason: String },
-    /// The action wasn't allowed yet; nothing changed.
-    Pending { action: Action },
+    /// The action wasn't allowed yet; nothing changed. `changes`: what it would change, as people read it.
+    Pending { action: Action, changes: Vec<String> },
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
@@ -243,12 +289,35 @@ fn file_part(name: &str) -> String {
     if safe.trim_matches('_').is_empty() { "computer".into() } else { safe }
 }
 
+/// This computer's last upload, if another computer overwrote it with a head written from a read made just
+/// before it: the head holds exactly the sync that upload replaced, plus that computer's claim.
+fn overwritten(head: &Head, marker: &Marker) -> Option<SyncState> {
+    let mine = marker.last_upload.as_ref()?;
+    let claim = head.claim.as_ref()?;
+    let back = match (&head.sync, &mine.parent) {
+        (Some(current), Some(parent)) => &current.id() == parent,
+        (None, None) => true,
+        _ => false,
+    };
+    (back && claim.machine.id != mine.machine.id).then(|| mine.clone())
+}
+
+/// The piece key a snapshot file holds ("settings.zip", "addon_WeakAuras.zip" for "addon:WeakAuras").
+fn snapshot_key(file: &str) -> Option<String> {
+    let stem = file.strip_suffix(".zip")?;
+    Some(match stem.strip_prefix("addon_") {
+        Some(name) => pieces::addon_key(name),
+        None => stem.to_string(),
+    })
+}
+
 /// A piece key as people read it: "settings" or the addon folder's name.
 fn piece_name(key: &str) -> String {
     pieces::addon_name(key).unwrap_or(key).to_string()
 }
 
 const BACKUPS_KEPT: usize = 10;
+/// Spare copies kept, and earlier uploads kept, each.
 const SUPERSEDED_KEPT: usize = 5;
 
 impl<R: Remote> Engine<R> {
@@ -345,7 +414,28 @@ impl<R: Remote> Engine<R> {
             hash: pieces::sync_hash(&pieces),
             pieces,
             settings_files,
+            parent: head.sync.as_ref().map(SyncState::id),
         })
+    }
+
+    /// The pieces a pull of `remote` would put onto this computer.
+    fn pull_todo<'a>(&self, remote: &'a SyncState, local: &BTreeMap<String, String>, marker: &Marker) -> Vec<(&'a String, &'a String)> {
+        remote
+            .pieces
+            .iter()
+            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
+            .filter(|(key, _)| local.contains_key(*key) || !marker.deleted.contains(*key))
+            .collect()
+    }
+
+    /// What an upload of this computer's files would change in the latest sync, as people read it.
+    fn upload_changes(&self, local: &BTreeMap<String, String>, marker: &Marker, head: &Head) -> Vec<String> {
+        let theirs = head.sync.as_ref().map(|s| &s.pieces);
+        self.merged(local, marker, head)
+            .iter()
+            .filter(|(k, h)| theirs.and_then(|p| p.get(*k)) != Some(*h))
+            .map(|(k, _)| piece_name(k))
+            .collect()
     }
 
     /// The settings guard's question, if uploading this computer's settings would replace the head's with far
@@ -403,11 +493,28 @@ impl<R: Remote> Engine<R> {
         let holder = head.claim.clone().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
         if holder.is_none() {
             if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a)) {
-                return Ok(Outcome::Pending { action });
+                return Ok(Outcome::Pending { action, changes: vec![piece_name(SETTINGS)] });
             }
         }
         marker.note_deletions(&local, &self.options);
-        let wanted = self.merged(&local, &marker, &head);
+        let mut wanted = self.merged(&local, &marker, &head);
+        // Another computer's upload that never reached this one (WoW started here before it arrived): this
+        // session replaces it, but what it changed that this session didn't touch is kept (an addon updated
+        // there stays updated, and comes down here next), and all of it is kept as a spare copy.
+        let stale = head
+            .sync
+            .clone()
+            .filter(|s| s.machine.id != self.me.id && marker.remote_hash.as_deref() != Some(s.hash.as_str()));
+        let mut taken = 0;
+        if let (None, Some(theirs)) = (&holder, &stale) {
+            for (key, hash) in &theirs.pieces {
+                let untouched = marker.synced.get(key).is_some() && marker.synced.get(key) == local.get(key);
+                if untouched && wanted.get(key).is_some_and(|mine| mine != hash) {
+                    wanted.insert(key.clone(), hash.clone());
+                    taken += 1;
+                }
+            }
+        }
         let sent = self.upload_pieces(&wanted, &local)?;
         let sync = self.sync_state(start, wanted, &head)?;
 
@@ -418,18 +525,18 @@ impl<R: Remote> Engine<R> {
             marker.synced = local;
             Outcome::Superseded { by }
         } else {
-            // Another computer's upload that never reached this one (WoW started here before it arrived): this
-            // session replaces it, but it's kept as a spare copy instead of being lost.
-            if let Some(theirs) = head
-                .sync
-                .as_ref()
-                .filter(|s| s.machine.id != self.me.id && marker.remote_hash.as_deref() != Some(s.hash.as_str()))
-            {
+            // The sync this one replaces is kept: as a spare copy when it never reached this computer, else
+            // as an earlier upload, so either can be gone back to.
+            if let Some(theirs) = &stale {
                 let name = format!("{}-{}", file_part(&theirs.machine.name), theirs.session_start);
                 self.remote.put_superseded(&self.flavour, &name, theirs)?;
+            } else if let Some(previous) = head.sync.as_ref().filter(|s| s.hash != sync.hash) {
+                let name = format!("{EARLIER_PREFIX}{}-{}-{}", file_part(&previous.machine.name), previous.created_at, &previous.hash[..8]);
+                self.remote.put_superseded(&self.flavour, &name, previous)?;
             }
             head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: true });
             marker.remote_hash = Some(sync.hash.clone());
+            marker.last_upload = Some(sync.clone());
             head.sync = Some(sync);
             self.remote.put_head(&self.flavour, &head)?;
             marker.synced = local;
@@ -438,6 +545,11 @@ impl<R: Remote> Engine<R> {
         marker.session_start = None;
         self.save_marker(&marker)?;
         self.collect_garbage()?;
+        // The other computer's pieces kept above come down now (WoW is closed).
+        if taken > 0 {
+            let head = self.remote.head(&self.flavour)?;
+            self.pull(&head, &self.local()?, &self.marker()?)?;
+        }
         Ok(outcome)
     }
 
@@ -450,15 +562,33 @@ impl<R: Remote> Engine<R> {
     /// Like `idle`, but every upload or download first asks `allow`; when it says no, nothing changes and
     /// the outcome is `Pending`.
     pub fn idle_with(&self, allow: impl Fn(&Action) -> bool) -> Result<Outcome> {
+        self.check(&allow, true)
+    }
+
+    /// What `idle` would do, changing nothing: an upload or download comes back `Pending` with what it would
+    /// change.
+    pub fn preview(&self) -> Result<Outcome> {
+        self.check(&|_| false, false)
+    }
+
+    /// `idle_with`; `repair` lets it put back an overwritten upload (`preview` doesn't).
+    fn check(&self, allow: &dyn Fn(&Action) -> bool, repair: bool) -> Result<Outcome> {
         if game::wow_running(&self.flavour_dir) {
             return Ok(Outcome::Waiting { reason: "WoW is running".into() });
         }
-        let pending = |action: Action| Ok(Outcome::Pending { action });
+        let pending = |action: Action, changes: Vec<String>| Ok(Outcome::Pending { action, changes });
         let mut marker = self.marker()?;
         if marker.session_start.is_some() {
-            return if allow(&Action::Upload) { self.exit_with(&allow) } else { pending(Action::Upload) };
+            if allow(&Action::Upload) {
+                return self.exit_with(allow);
+            }
+            let head = self.remote.head(&self.flavour)?;
+            return pending(Action::Upload, self.upload_changes(&self.local()?, &marker, &head));
         }
-        let head = self.remote.head(&self.flavour)?;
+        let mut head = self.remote.head(&self.flavour)?;
+        if repair {
+            self.restore_overwritten(&mut head, &mut marker)?;
+        }
         let local = self.local()?;
         marker.note_deletions(&local, &self.options);
         let local_changed = local != marker.synced;
@@ -472,7 +602,10 @@ impl<R: Remote> Engine<R> {
             if local.is_empty() {
                 return Ok(Outcome::UpToDate);
             }
-            return if allow(&Action::Upload) { self.upload_unseen_session(&allow) } else { pending(Action::Upload) };
+            if allow(&Action::Upload) {
+                return self.upload_unseen_session(allow);
+            }
+            return pending(Action::Upload, local.keys().map(|k| piece_name(k)).collect());
         };
         let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
         let download = Action::Download { from: remote.machine.name.clone() };
@@ -480,10 +613,13 @@ impl<R: Remote> Engine<R> {
             (false, false) => Ok(Outcome::UpToDate),
             (true, false) => match open_elsewhere {
                 Some(c) => waiting(c),
-                None if allow(&Action::Upload) => self.upload_unseen_session(&allow),
-                None => pending(Action::Upload),
+                None if allow(&Action::Upload) => self.upload_unseen_session(allow),
+                None => pending(Action::Upload, self.upload_changes(&local, &marker, &head)),
             },
-            (_, true) if !allow(&download) => pending(download),
+            (_, true) if !allow(&download) => {
+                let changes = self.pull_todo(remote, &local, &marker).iter().map(|(k, _)| piece_name(k)).collect();
+                pending(download, changes)
+            }
             // A local session the app missed collides with a claimed one elsewhere: the claimed session
             // wins; the local pieces go up as a superseded copy and into the backup before the pull. A
             // machine that has nothing yet (a fresh install) just pulls.
@@ -510,7 +646,24 @@ impl<R: Remote> Engine<R> {
     /// `remote_news` for a head already read.
     pub fn news_in(&self, head: &Head) -> Result<bool> {
         let marker = self.marker()?;
-        Ok(marker.session_start.is_some() || head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref())
+        Ok(marker.session_start.is_some()
+            || head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref()
+            || overwritten(head, &marker).is_some())
+    }
+
+    /// Puts this computer's last upload back when another computer overwrote it with a head written from a read
+    /// made just before that upload (WoW starting there at the same moment): the other computer's claim stays,
+    /// so its session keeps this one as a spare copy instead of silently dropping it. Forgets the last upload
+    /// once the latest has moved on.
+    fn restore_overwritten(&self, head: &mut Head, marker: &mut Marker) -> Result<()> {
+        if let Some(mine) = overwritten(head, marker) {
+            head.sync = Some(mine);
+            self.remote.put_head(&self.flavour, head)?;
+        } else if marker.last_upload.as_ref().is_some_and(|m| head.sync.as_ref().map(SyncState::id) != Some(m.id())) {
+            marker.last_upload = None;
+            self.save_marker(marker)?;
+        }
+        Ok(())
     }
 
     /// Deletes the client's backup and the pieces only it used; the synced files stay.
@@ -540,24 +693,125 @@ impl<R: Remote> Engine<R> {
     /// Loads the backup onto this computer (the parts it syncs; current files go to the local backups
     /// first), then makes the result the latest sync so the other computers get it too.
     pub fn restore(&self) -> Result<SyncState> {
-        if game::wow_running(&self.flavour_dir) {
-            bail!("Quit WoW before loading a backup");
-        }
         let backup = self.remote.get_backup(&self.flavour)?.context("No backup to load")?;
+        self.restore_sync(&backup)?;
+        Ok(backup)
+    }
+
+    /// Every version of this client that can be gone back to, newest first: the latest sync, earlier uploads,
+    /// spare copies, the backup, and this computer's files from before each recent download.
+    pub fn history(&self) -> Result<Vec<Version>> {
+        let parts = |pieces: &BTreeMap<String, String>| pieces.keys().map(|k| piece_name(k)).collect::<Vec<_>>();
+        let mut out = Vec::new();
+        if let Some(latest) = self.remote.head(&self.flavour)?.sync {
+            out.push(Version { id: "latest".into(), kind: VersionKind::Latest, computer: latest.machine.name.clone(), time: latest.created_at, parts: parts(&latest.pieces) });
+        }
+        if let Some(backup) = self.remote.get_backup(&self.flavour)? {
+            out.push(Version { id: "backup".into(), kind: VersionKind::Backup, computer: backup.machine.name.clone(), time: backup.created_at, parts: parts(&backup.pieces) });
+        }
+        for (name, copy) in self.remote.list_superseded(&self.flavour)? {
+            let kind = if name.starts_with(EARLIER_PREFIX) { VersionKind::EarlierUpload } else { VersionKind::SpareCopy };
+            out.push(Version { id: format!("copy:{name}"), kind, computer: copy.machine.name.clone(), time: copy.created_at, parts: parts(&copy.pieces) });
+        }
+        for (dir, time) in self.snapshots()? {
+            let mut parts: Vec<String> = fs::read_dir(&dir)?
+                .filter_map(|e| e.ok())
+                .filter_map(|e| snapshot_key(&e.file_name().to_string_lossy()).map(|k| piece_name(&k)))
+                .collect();
+            parts.sort();
+            let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            out.push(Version { id: format!("local:{name}"), kind: VersionKind::BeforeDownload, computer: self.me.name.clone(), time, parts });
+        }
+        out.sort_by_key(|v| std::cmp::Reverse(v.time));
+        Ok(out)
+    }
+
+    /// Goes back to a version from `history`: loads it onto this computer (current files go to the local
+    /// backups first), then makes the result the latest sync so the other computers follow. The version it
+    /// replaces is kept, so this can be undone the same way.
+    pub fn restore_version(&self, id: &str) -> Result<Version> {
+        let version = self.history()?.into_iter().find(|v| v.id == id).with_context(|| format!("no version {id}"))?;
+        if let Some(name) = id.strip_prefix("local:") {
+            self.restore_snapshot(name)?;
+            return Ok(version);
+        }
+        let sync = match id {
+            "latest" => self.remote.head(&self.flavour)?.sync,
+            "backup" => self.remote.get_backup(&self.flavour)?,
+            _ => {
+                let name = id.strip_prefix("copy:").unwrap_or(id);
+                self.remote.list_superseded(&self.flavour)?.into_iter().find(|(n, _)| n == name).map(|(_, s)| s)
+            }
+        };
+        self.restore_sync(&sync.with_context(|| format!("version {id} is gone"))?)?;
+        Ok(version)
+    }
+
+    /// A new before-download snapshot directory's path (not created yet): named by the time, one second on if
+    /// that name is taken (two downloads, or a restore, in the same second).
+    fn new_snapshot_dir(&self) -> PathBuf {
+        let dir = self.data_dir.join("backups");
+        (now()..).map(|t| dir.join(format!("{}-{t}", self.flavour))).find(|p| !p.exists()).expect("a free name")
+    }
+
+    /// This computer's before-download snapshots of this client, with when each was taken.
+    fn snapshots(&self) -> Result<Vec<(PathBuf, i64)>> {
+        let dir = self.data_dir.join("backups");
+        let prefix = format!("{}-", self.flavour);
+        let Ok(entries) = fs::read_dir(&dir) else { return Ok(Vec::new()) };
+        Ok(entries
+            .filter_map(|e| e.ok().map(|e| e.path()))
+            .filter_map(|p| {
+                let time = p.file_name()?.to_string_lossy().strip_prefix(&prefix)?.parse().ok()?;
+                p.is_dir().then_some((p, time))
+            })
+            .collect())
+    }
+
+    /// Wow must be closed, and no other computer playing, to put another version onto this computer.
+    fn may_restore(&self) -> Result<()> {
+        if game::wow_running(&self.flavour_dir) {
+            bail!("Quit WoW before loading another version");
+        }
         let head = self.remote.head(&self.flavour)?;
         if let Some(c) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id) {
-            bail!("{} is playing; load the backup after it quits", c.machine.name);
+            bail!("{} is playing; load it after it quits", c.machine.name);
         }
+        Ok(())
+    }
+
+    /// Puts a before-download snapshot back onto this computer, then makes it the latest sync.
+    fn restore_snapshot(&self, name: &str) -> Result<()> {
+        self.may_restore()?;
+        let dir = self.data_dir.join("backups").join(name);
+        if name.contains(['/', '\\']) || !name.starts_with(&format!("{}-", self.flavour)) || !dir.is_dir() {
+            bail!("no snapshot {name}");
+        }
+        let saved = self.new_snapshot_dir();
+        for entry in fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
+            let file = entry.file_name().to_string_lossy().into_owned();
+            let Some(key) = snapshot_key(&file).filter(|k| self.options.syncs(k)) else { continue };
+            fs::create_dir_all(&saved)?;
+            pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
+        }
+        self.prune_backups()?;
+        self.upload_unseen_session(&|_| true)?;
+        Ok(())
+    }
+
+    /// Loads a sync onto this computer (the parts it syncs), then makes the result the latest sync.
+    fn restore_sync(&self, version: &SyncState) -> Result<()> {
+        self.may_restore()?;
         let local = self.local()?;
-        let todo: Vec<(&String, &String)> = backup
+        let todo: Vec<(&String, &String)> = version
             .pieces
             .iter()
             .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
             .collect();
-        let saved = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
+        let saved = self.new_snapshot_dir();
         for (i, (key, hash)) in todo.iter().enumerate() {
             if game::wow_running(&self.flavour_dir) {
-                bail!("WoW started while loading the backup; load it again after you quit");
+                bail!("WoW started while loading; load it again after you quit");
             }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
@@ -568,9 +822,9 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
         self.prune_backups()?;
-        // Loading a backup is the user's own choice, so the settings guard doesn't ask again.
+        // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
         self.upload_unseen_session(&|_| true)?;
-        Ok(backup)
+        Ok(())
     }
 
     /// Drops this computer's session that's waiting to upload (the settings guard's "download instead"): it's
@@ -603,7 +857,7 @@ impl<R: Remote> Engine<R> {
         let mut head = self.remote.head(&self.flavour)?;
         // Ask before claiming, so a held upload doesn't leave the others thinking this computer plays.
         if let Some(action) = self.shrinking(&self.local()?, &head)?.filter(|a| !allow(a)) {
-            return Ok(Outcome::Pending { action });
+            return Ok(Outcome::Pending { action, changes: vec![piece_name(SETTINGS)] });
         }
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });
@@ -616,13 +870,8 @@ impl<R: Remote> Engine<R> {
 
     fn pull(&self, head: &Head, local: &BTreeMap<String, String>, marker: &Marker) -> Result<Outcome> {
         let remote = head.sync.as_ref().context("nothing to pull")?;
-        let backups = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
-        let todo: Vec<(&String, &String)> = remote
-            .pieces
-            .iter()
-            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
-            .filter(|(key, _)| local.contains_key(*key) || !marker.deleted.contains(*key))
-            .collect();
+        let backups = self.new_snapshot_dir();
+        let todo = self.pull_todo(remote, local, marker);
         for (i, (key, hash)) in todo.iter().enumerate() {
             // WoW started mid-download: stop between pieces; the rest comes after it quits (the marker isn't
             // updated, so the next idle picks up the remaining pieces).
@@ -650,6 +899,7 @@ impl<R: Remote> Engine<R> {
             remote_hash: Some(remote.hash.clone()),
             session_start: None,
             deleted: marker.deleted.clone(),
+            last_upload: marker.last_upload.clone().filter(|u| u.hash == remote.hash),
         })?;
         Ok(Outcome::Pulled { from: remote.machine.name.clone(), pieces: applied })
     }
@@ -679,8 +929,11 @@ impl<R: Remote> Engine<R> {
         keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
         let mut superseded = self.remote.list_superseded(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        for (i, (name, sync)) in superseded.into_iter().enumerate() {
-            if i < SUPERSEDED_KEPT {
+        let (mut spares, mut earlier) = (0, 0);
+        for (name, sync) in superseded {
+            let count = if name.starts_with(EARLIER_PREFIX) { &mut earlier } else { &mut spares };
+            *count += 1;
+            if *count <= SUPERSEDED_KEPT {
                 keep.extend(sync.pieces.into_values());
             } else {
                 self.remote.delete_superseded(&self.flavour, &name)?;

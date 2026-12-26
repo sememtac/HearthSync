@@ -209,9 +209,10 @@ function renderCard(flavour) {
     });
   } else if (s.pendingUpload || s.pendingDownload) {
     approve.hidden = false;
-    node.querySelector(".approve-text").textContent = s.pendingUpload
-      ? "Ready to upload"
-      : `${s.pendingDownload} has newer settings`;
+    rows(node.querySelector(".approve-text"), [
+      s.pendingUpload ? "Ready to upload" : `${s.pendingDownload} has newer settings`,
+      s.pendingChanges?.length ? `Changes: ${partsSummary(s.pendingChanges)}` : "",
+    ]);
     const button = node.querySelector(".approve-button");
     button.textContent = s.pendingUpload ? "Upload" : "Download";
     button.addEventListener("click", () => {
@@ -310,6 +311,9 @@ function renderBackup(node, flavour) {
   const remove = node.querySelector(".backup-remove");
   remove.hidden = (!s.source && !has) || busy;
   remove.addEventListener("click", () => askRemove(flavour, "all"));
+  const history = node.querySelector(".history-open");
+  history.hidden = busy;
+  history.addEventListener("click", () => openHistory(flavour));
   const removeBackup = node.querySelector(".backup-remove-backup");
   removeBackup.hidden = !has;
   removeBackup.disabled = busy;
@@ -717,4 +721,84 @@ $("remove-modal-yes").addEventListener("click", () => {
 });
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && removing) closeRemove();
+});
+
+// "Settings, WeakAuras, Details and 4 more": the parts a version holds or a change touches.
+function partsSummary(parts) {
+  const names = parts.map((p) => (p === "settings" ? "Settings" : p));
+  return names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+}
+
+// History: every version of a client that can be gone back to, newest first, each loadable after a confirm.
+const VERSION_KINDS = {
+  latest: "Latest",
+  "earlier-upload": "Earlier upload",
+  "spare-copy": "Spare copy",
+  backup: "Backup",
+  "before-download": "This computer before a download",
+};
+let historyFor = null;
+let historyPick = null;
+const longDate = (t) => new Date(t * 1000).toLocaleString([], { dateStyle: "medium", timeStyle: "short" });
+
+async function openHistory(flavour) {
+  historyFor = flavour;
+  historyPick = null;
+  $("history-title").textContent = `${flavour.label} history`;
+  $("history-text").textContent = "Loading…";
+  $("history-list").replaceChildren();
+  show($("history-confirm"), false);
+  show($("history-modal"), true);
+  try {
+    const versions = await invoke("history", { flavour: flavour.name });
+    if (historyFor !== flavour) return;
+    $("history-text").textContent = versions.length
+      ? "Load any of these onto this computer; your other computers follow. The version it replaces is kept, so this can be undone."
+      : "Nothing to go back to yet.";
+    $("history-list").replaceChildren(...versions.map((v) => historyRow(v)));
+  } catch (e) {
+    $("history-text").textContent = String(e);
+  }
+}
+
+function historyRow(version) {
+  const row = document.createElement("div");
+  row.className = "modal-row history-row";
+  const info = document.createElement("div");
+  info.className = "history-info";
+  rows(info, [`${VERSION_KINDS[version.kind] || version.kind}: ${version.computer}, ${longDate(version.time)}`, partsSummary(version.parts)]);
+  row.append(info);
+  if (version.kind !== "latest") {
+    const load = document.createElement("button");
+    load.className = "small";
+    load.textContent = "Load";
+    load.addEventListener("click", () => {
+      historyPick = version;
+      $("history-confirm-text").textContent =
+        `Load the ${(VERSION_KINDS[version.kind] || "version").toLowerCase()} from ${version.computer} (${longDate(version.time)})? ` +
+        `It replaces this computer's ${historyFor.label} settings and addons (they're saved first), and your other computers get it next.`;
+      show($("history-confirm"), true);
+    });
+    row.append(load);
+  }
+  return row;
+}
+
+function closeHistory() {
+  historyFor = historyPick = null;
+  show($("history-modal"), false);
+}
+
+$("history-close").addEventListener("click", closeHistory);
+$("history-no").addEventListener("click", () => {
+  historyPick = null;
+  show($("history-confirm"), false);
+});
+$("history-yes").addEventListener("click", () => {
+  const [flavour, version] = [historyFor, historyPick];
+  closeHistory();
+  if (flavour && version) invoke("restore_version", { flavour: flavour.name, id: version.id }).catch(() => {});
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && historyFor) closeHistory();
 });

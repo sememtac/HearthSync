@@ -8,7 +8,7 @@ mod worker;
 
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
-use hearthsync_core::sync::Options;
+use hearthsync_core::sync::{Engine, GC_GRACE, Options};
 use hearthsync_core::folder;
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -364,6 +364,37 @@ fn keep_remote(app: AppHandle, flavour: String) {
     send_msg(&app, Msg::Job(Job::KeepRemote, flavour));
 }
 
+/// Every version of a client that can be gone back to, newest first, for the History window.
+#[tauri::command]
+async fn history(shared: State<'_, Arc<Shared>>, flavour: String) -> Result<Value, String> {
+    let shared = shared.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<Value, String> {
+        let config = shared.config.lock().unwrap().clone();
+        let storage = shared.provider().storage().map_err(|e| format!("{e:#}"))?;
+        let flavour_dir = config.flavour_dir(&flavour).ok_or_else(|| "its game directory isn't there".to_string())?;
+        let options = config.flavours.get(&flavour).map(|f| f.options.clone()).unwrap_or_default();
+        let engine = Engine {
+            remote: &*storage,
+            flavour,
+            flavour_dir,
+            data_dir: shared.data_dir.clone(),
+            me: config.machine.clone(),
+            options,
+            progress: None,
+            gc_grace: GC_GRACE,
+        };
+        engine.history().map(|versions| json!(versions)).map_err(|e| format!("{e:#}"))
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+/// Goes back to a version from the History window (the window has already confirmed).
+#[tauri::command]
+fn restore_version(app: AppHandle, flavour: String, id: String) {
+    send_msg(&app, Msg::Job(Job::RestoreVersion(id), flavour));
+}
+
 /// The user OK'd a flavour's pending upload or download.
 #[tauri::command]
 fn approve(app: AppHandle, flavour: String) {
@@ -386,7 +417,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion, set_folded_sections, open_page, remove_uploads, remove_backup, keep_remote])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion, set_folded_sections, open_page, remove_uploads, remove_backup, keep_remote, history, restore_version])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

@@ -45,12 +45,21 @@ enum Command {
         /// Go ahead with an upload or download that the "Ask before" settings would hold for approval.
         #[arg(long)]
         yes: bool,
+        /// Only say what would be uploaded or downloaded; change nothing.
+        #[arg(long)]
+        dry_run: bool,
     },
+    /// Every version of a client that can be gone back to, newest first (ids for `restore --version`).
+    History { client: String },
     /// Backs up this computer's files of a client to the storage, replacing its backup.
     Backup { client: String },
-    /// Loads a client's backup onto this computer, overwriting its settings and addons (needs --yes).
+    /// Loads a client's backup (or, with --version, any version from `history`) onto this computer, overwriting its
+    /// settings and addons (needs --yes). The version it replaces is kept, so this can be undone.
     Restore {
         client: String,
+        /// A version id from `history`; the backup when left out.
+        #[arg(long)]
+        version: Option<String>,
         /// Confirms overwriting this computer's files (the window asks in a popup; here --yes does).
         #[arg(long)]
         yes: bool,
@@ -345,7 +354,7 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
         Outcome::Claimed { .. } => (format!("{label}: playing here; uploads when WoW quits"), json!({ "result": "claimed" }), false),
         Outcome::Superseded { by } => (format!("{label}: {by} logged in; this session was kept as a spare copy"), json!({ "result": "superseded", "by": by }), false),
         Outcome::Waiting { reason } => (format!("{label}: waiting: {reason}"), json!({ "result": "waiting", "reason": reason }), true),
-        Outcome::Pending { action: Action::UploadSmaller { files, previous } } => (
+        Outcome::Pending { action: Action::UploadSmaller { files, previous }, .. } => (
             format!(
                 "{label}: this computer's settings are much smaller than the last upload ({files} files, was {previous}): \
                  run `sync --yes` to upload them anyway, or `download-instead` to get the latest"
@@ -353,14 +362,68 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
             json!({ "result": "needs-approval", "action": "upload-smaller", "files": files, "previous": previous }),
             true,
         ),
-        Outcome::Pending { action } => {
+        Outcome::Pending { action, changes } => {
             let what = match action {
                 Action::Download { from } => format!("a download from {from}"),
                 _ => "an upload".to_string(),
             };
+            let what = if changes.is_empty() { what } else { format!("{what} ({})", changes.join(", ")) };
             (format!("{label}: {what} is waiting for approval: run again with --yes"), json!({ "result": "needs-approval", "action": what }), true)
         }
     }
+}
+
+/// `sync --dry-run`: what each client's sync would do, changing nothing.
+fn preview(app: &App, client: Option<&str>) -> Res<Value> {
+    let remote = app.storage()?;
+    let mut results = Vec::new();
+    for flavour in app.clients(client)? {
+        let label = flavour_label(&flavour);
+        let (text, value) = match app.engine(&*remote, &flavour)?.preview().with_context(|| format!("checking {label}"))? {
+            Outcome::Pending { action, changes } => {
+                let (what, result) = match &action {
+                    Action::Download { from } => (format!("would download from {from}"), "would-download"),
+                    Action::UploadSmaller { .. } => ("would ask first (its settings shrank a lot), then upload".to_string(), "would-ask"),
+                    Action::Upload => ("would upload".to_string(), "would-upload"),
+                };
+                (format!("{label}: {what}: {}", changes.join(", ")), json!({ "result": result, "changes": changes }))
+            }
+            other => {
+                let (text, value, _) = outcome(&label, &other);
+                (text, value)
+            }
+        };
+        app.say(&text);
+        let mut value = value;
+        value["client"] = json!(flavour);
+        results.push(value);
+    }
+    Ok(json!({ "results": results, "dryRun": true }))
+}
+
+/// "just now", "5 min ago", "3 h ago", "2 days ago".
+fn ago(time: i64) -> String {
+    let s = (hearthsync_core::pieces::now() - time).max(0);
+    match s {
+        0..60 => "just now".into(),
+        60..3600 => format!("{} min ago", s / 60),
+        3600..86400 => format!("{} h ago", s / 3600),
+        _ => format!("{} days ago", s / 86400),
+    }
+}
+
+/// `history`: the versions of a client that can be gone back to.
+fn history(app: &App, client: &str) -> Res<Value> {
+    let flavour = app.client(client)?;
+    let remote = app.storage()?;
+    let versions = app.engine(&*remote, &flavour)?.history()?;
+    if !app.json {
+        for v in &versions {
+            let kind = serde_json::to_value(v.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default();
+            println!("{:44} {:16} {:12} {:12} {}", v.id, kind, v.computer, ago(v.time), v.parts.join(", "));
+        }
+    }
+    Ok(json!({ "client": flavour, "versions": versions }))
 }
 
 fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
@@ -390,10 +453,15 @@ fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
     if not_yet { Err(Stop::NotYet(out.to_string())) } else { Ok(out) }
 }
 
-/// Backup, restore, remove-backup or remove for one client.
-fn job(app: &App, client: &str, what: &str, yes: bool) -> Res<Value> {
+/// Backup, restore, remove-backup or remove for one client; `version` picks what restore loads.
+fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) -> Res<Value> {
     if what != "backup" && !yes {
-        return Err(Stop::NotYet(format!("{what} deletes or overwrites files and can't be undone: run again with --yes")));
+        let why = match what {
+            "restore" => "overwrites this computer's files (the version it replaces is kept)",
+            "download-instead" => "overwrites this computer's files (its session is kept as a spare copy)",
+            _ => "deletes files and can't be undone",
+        };
+        return Err(Stop::NotYet(format!("{what} {why}: run again with --yes")));
     }
     let flavour = app.client(client)?;
     let label = flavour_label(&flavour);
@@ -404,10 +472,16 @@ fn job(app: &App, client: &str, what: &str, yes: bool) -> Res<Value> {
             app.engine(&*remote, &flavour)?.backup()?;
             format!("{label}: backed up this computer's files")
         }
-        "restore" => {
-            let from = app.engine(&*remote, &flavour)?.restore()?.machine.name;
-            format!("{label}: loaded the backup from {from}; your other computers get it next")
-        }
+        "restore" => match version {
+            Some(id) => {
+                let v = app.engine(&*remote, &flavour)?.restore_version(id)?;
+                format!("{label}: loaded the version from {} ({id}); your other computers get it next", v.computer)
+            }
+            None => {
+                let from = app.engine(&*remote, &flavour)?.restore()?.machine.name;
+                format!("{label}: loaded the backup from {from}; your other computers get it next")
+            }
+        },
         "remove-backup" => {
             app.engine(&*remote, &flavour)?.remove_backup()?;
             format!("{label}: removed the backup from {}", app.provider.name())
@@ -498,12 +572,14 @@ fn run(cli: Cli) -> Res<Value> {
     let mut app = App::open(json)?;
     match cli.command {
         Command::Status { client } => status(&app, client.as_deref()),
-        Command::Sync { client, yes } => sync(&app, client.as_deref(), yes),
-        Command::Backup { client } => job(&app, &client, "backup", true),
-        Command::Restore { client, yes } => job(&app, &client, "restore", yes),
-        Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes),
-        Command::DownloadInstead { client, yes } => job(&app, &client, "download-instead", yes),
-        Command::Remove { client, yes } => job(&app, &client, "remove", yes),
+        Command::Sync { client, dry_run: true, .. } => preview(&app, client.as_deref()),
+        Command::Sync { client, yes, .. } => sync(&app, client.as_deref(), yes),
+        Command::History { client } => history(&app, &client),
+        Command::Backup { client } => job(&app, &client, "backup", true, None),
+        Command::Restore { client, version, yes } => job(&app, &client, "restore", yes, version.as_deref()),
+        Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes, None),
+        Command::DownloadInstead { client, yes } => job(&app, &client, "download-instead", yes, None),
+        Command::Remove { client, yes } => job(&app, &client, "remove", yes, None),
         Command::Clients { change } => clients(&mut app, change),
         Command::Storage { change } => storage(&mut app, change),
         Command::SignIn => {

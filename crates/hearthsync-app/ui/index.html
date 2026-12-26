@@ -108,6 +108,7 @@
       <p class="last-upload"></p>
       <div class="detail-row">
         <p class="detail"></p>
+        <button class="small history-open" title="Earlier versions of this client you can go back to">History</button>
         <button class="small danger backup-remove" title="Delete everything uploaded for this client">Remove</button>
       </div>
       <div class="progress" hidden>
@@ -171,6 +172,23 @@
       <div class="modal-actions"><button id="backup-modal-later">Later</button></div>
     </div>
   </div>
+  <!-- History: every version of a client that can be gone back to. -->
+  <div id="history-modal" class="modal" hidden>
+    <div class="modal-box history-box" role="dialog" aria-modal="true" aria-labelledby="history-title">
+      <h2 id="history-title">History</h2>
+      <p id="history-text" class="modal-text"></p>
+      <div id="history-list" class="history-list"></div>
+      <div id="history-confirm" class="confirm danger" hidden>
+        <span id="history-confirm-text" class="confirm-text"></span>
+        <span class="confirm-buttons">
+          <button id="history-yes" class="small">Load this version</button>
+          <button id="history-no" class="small">Cancel</button>
+        </span>
+      </div>
+      <div class="modal-actions"><button id="history-close">Close</button></div>
+    </div>
+  </div>
+
   <!-- Asks before Remove deletes a client's uploaded files. -->
   <div id="remove-modal" class="modal" hidden>
     <div class="modal-box" role="alertdialog" aria-modal="true" aria-labelledby="remove-modal-title">

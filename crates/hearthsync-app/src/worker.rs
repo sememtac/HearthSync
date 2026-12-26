@@ -25,7 +25,7 @@ pub enum Msg {
 }
 
 /// A job the user asked for in the window, run on its flavour's next pass.
-#[derive(Clone, Copy, PartialEq)]
+#[derive(Clone, PartialEq)]
 pub enum Job {
     /// Back up this computer's files, replacing the backup in the storage.
     Backup,
@@ -37,6 +37,8 @@ pub enum Job {
     RemoveBackup,
     /// Drop this computer's session waiting to upload (kept as a spare copy) and download the latest instead.
     KeepRemote,
+    /// Go back to a version from the History window (`Engine::history`'s id).
+    RestoreVersion(String),
 }
 
 /// What the window and tray show for one flavour.
@@ -58,6 +60,8 @@ pub struct FlavourStatus {
     pub pending_download: Option<String>,
     /// The settings guard holds an upload: (files now, files in the last upload).
     pub pending_smaller: Option<(usize, usize)>,
+    /// What a held upload or download would change, as people read it.
+    pub pending_changes: Vec<String>,
     /// A check, upload or download in progress.
     pub progress: Option<Progress>,
     /// The client's backup on Drive: which computer made it and when (unix seconds).
@@ -329,6 +333,9 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         suggested.remove(&name);
                         ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
                     })),
+                    Job::RestoreVersion(id) => ("Couldn't load that version", engine.restore_version(&id).map(|v| {
+                        (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
+                    })),
                     Job::KeepRemote => ("Couldn't download the latest", engine.keep_remote().map(|_| {
                         ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
                     })),
@@ -432,6 +439,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         status.pending_upload = false;
                         status.pending_download = None;
                         status.pending_smaller = None;
+                        status.pending_changes = Vec::new();
                     }
                     status.text = match outcome {
                         Outcome::UpToDate => "Up to date".into(),
@@ -469,7 +477,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                             }
                             format!("Downloaded from {from}")
                         }
-                        Outcome::Pending { action } => {
+                        Outcome::Pending { action, changes } => {
+                            status.pending_changes = changes;
                             let (key, body, text) = match &action {
                                 Action::Upload => (
                                     "upload".to_string(),

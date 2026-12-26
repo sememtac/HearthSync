@@ -41,6 +41,43 @@ The Mac app isn't notarized by Apple, so macOS blocks it the first time:
 3. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to HearthSync.
 4. Open HearthSync again and confirm.
 
+## How syncing works
+
+Each game client (Retail, Classic Era, Forever, ...) syncs on its own, in pieces: its settings (`WTF/Account`)
+are one piece and every addon directory is another, so only what changed moves.
+
+**Whoever plays wins.** When WoW starts on a computer, that computer holds the client (its "claim"); when you
+quit, it uploads what changed, and your other computers download it while their game is closed. WoW allows one
+game session per account at a time, so two computers can't both be playing: start on a second computer and it
+takes over, and the first computer's session is kept as a spare copy. HearthSync watches the game itself, not
+the Battle.net app, which can be signed in on several computers at once.
+
+**Nothing is thrown away by accident.** Every kind of earlier state is kept, and all of them are in each
+client's **History**, where any one can be loaded back (loading one keeps the version it replaces, so that can be
+undone too):
+
+- before a download replaces files, this computer saves them (its last 10 downloads);
+- an upload that replaces another keeps it as an *earlier upload* (the last 5);
+- sessions that didn't become the latest are *spare copies* (the last 5): one cut off by a newer login, or one
+  overtaken by a quick hand-off;
+- a backup you make stays until you replace or remove it.
+
+**Quick hand-offs.** Quit on one computer and start WoW on the other within a minute, and the second computer may
+not have the first one's upload yet. Your session there still wins when you quit, but addons you didn't touch keep
+the other computer's newer versions, and the other session is kept as a spare copy.
+
+**Safety checks.**
+
+- Downloads are verified against their fingerprints before anything is put into the game.
+- If a computer's settings suddenly have far fewer files than the last upload (a reset UI, a fresh install),
+  HearthSync asks first: upload anyway, or download the latest instead.
+- An addon removed on one computer isn't removed from the others.
+- A computer that crashed while playing stops holding the others after a day.
+- `Config.wtf` (graphics and sound) never syncs.
+
+**Ask first.** With "Ask before downloading" or "Ask before uploading" on, HearthSync shows what would change and
+waits for your OK; `hearthsync-cli sync --dry-run` shows the same without changing anything.
+
 ## Command line
 
 `hearthsync-cli` comes with the app, for scripts and AI agents. It's next to `HearthSync.exe` in the install
@@ -51,8 +88,11 @@ records, so the two always agree; they take turns, never syncing at once.
     hearthsync-cli status                 # storage, sign-in, and each game client's state
     hearthsync-cli sync [client] [--yes]  # upload or download now, as the app would (WoW must be closed)
     hearthsync-cli backup <client>        # back up this computer's files
-    hearthsync-cli restore <client> --yes        # load the backup over this computer's files
+    hearthsync-cli sync --dry-run         # what a sync would upload or download; changes nothing
+    hearthsync-cli history <client>       # every version that can be gone back to
+    hearthsync-cli restore <client> [--version <id>] --yes  # load the backup, or a version from history
     hearthsync-cli remove-backup <client> --yes  # delete the backup
+    hearthsync-cli download-instead <client> --yes  # much smaller settings held? get the latest instead
     hearthsync-cli remove <client> --yes         # delete everything uploaded for the client
     hearthsync-cli clients [enable|disable <client>]
     hearthsync-cli storage [set <provider> [--dir <directory>]]
