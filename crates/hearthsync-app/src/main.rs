@@ -69,9 +69,13 @@ fn open_settings(app: &AppHandle) {
         .decorations(false)
         .inner_size(600.0, 720.0)
         .min_inner_size(480.0, 480.0)
-        // Windows: draw on the CPU. This plain window doesn't need the GPU, and WebView2's GPU helper alone took
-        // ~160 MB of the ~290 MB the open window used. (The first three flags are the ones Tauri sets by default.)
-        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu");
+        // Windows: draw on the CPU (WebView2's GPU helper alone took ~160 MB of the ~290 MB the open window used),
+        // run the network service inside the main WebView2 process (one process fewer, ~10 MB), and leave out the
+        // browser's background features this window has no use for (~7 MB). The --disable-features list is the
+        // one Tauri sets by default.
+        .additional_browser_args(
+            "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --enable-features=NetworkServiceInProcess2              --disable-gpu --disable-background-networking --disable-component-update --disable-extensions              --disable-sync --no-pings",
+        );
     // Set the icon explicitly (large and small): otherwise Windows' taskbar falls back to the icon it
     // cached for the exe's path, which can be an older version's.
     if let Some(icon) = app.default_window_icon().cloned() {
@@ -80,7 +84,37 @@ fn open_settings(app: &AppHandle) {
             Err(_) => return,
         }
     }
-    let _ = window.build();
+    let Ok(window) = window.build() else { return };
+    // Minimized or in the background, the window asks WebView2 to keep its memory low; a minimized window then
+    // gives back most of its working set (~260 MB of ~380 MB measured).
+    let background = window.clone();
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Focused(_) | tauri::WindowEvent::Resized(_)) {
+            let hidden = background.is_minimized().unwrap_or(false) || !background.is_focused().unwrap_or(true);
+            low_memory(&background, hidden);
+        }
+    });
+}
+
+/// Windows: asks WebView2 to use as little memory as it can (dropping caches, trimming its working set) or to
+/// go back to normal. Elsewhere it does nothing.
+fn low_memory(window: &tauri::WebviewWindow, low: bool) {
+    #[cfg(windows)]
+    let _ = window.with_webview(move |webview| {
+        use webview2_com::Microsoft::Web::WebView2::Win32::{
+            COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL, ICoreWebView2_19,
+        };
+        use windows_core::Interface;
+        let level = if low { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW } else { COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL };
+        // SAFETY: plain COM calls on the webview's own controller, on the thread Tauri runs this closure on.
+        unsafe {
+            if let Ok(core) = webview.controller().CoreWebView2().and_then(|c| c.cast::<ICoreWebView2_19>()) {
+                let _ = core.SetMemoryUsageTargetLevel(level);
+            }
+        }
+    });
+    #[cfg(not(windows))]
+    let _ = (window, low);
 }
 
 fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
