@@ -53,7 +53,11 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         std::thread::sleep(Duration::from_secs(30));
     }
     notify(app, &format!("Updating HearthSync to {}…", update.version));
-    let installed = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {}));
+    let installed = tauri::async_runtime::block_on(update.download(|_, _| {}, || {})).and_then(|bytes| {
+        // The installer replaces the settings window's program too, which mustn't be running then.
+        crate::window::close();
+        update.install(bytes)
+    });
     match installed {
         Ok(()) => app.restart(),
         Err(e) => notify(app, &format!("Update didn't install: {e}")),

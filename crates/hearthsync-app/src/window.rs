@@ -11,10 +11,10 @@ use std::process::{ChildStdin, Command, Stdio};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
-/// The window program while it runs.
+/// The window program while it runs. Its stdin closing (taken here) ends it.
 struct Link {
     pid: u32,
-    stdin: Mutex<ChildStdin>,
+    stdin: Mutex<Option<ChildStdin>>,
 }
 
 static LINK: Mutex<Option<Arc<Link>>> = Mutex::new(None);
@@ -22,8 +22,9 @@ static LINK: Mutex<Option<Arc<Link>>> = Mutex::new(None);
 impl Link {
     fn send(&self, message: &FromApp) {
         let Ok(line) = serde_json::to_string(message) else { return };
-        let mut stdin = self.stdin.lock().unwrap();
-        let _ = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
+            let _ = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+        }
     }
 }
 
@@ -59,7 +60,7 @@ pub fn open(app: &AppHandle) {
         }
     };
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
-    let link = Arc::new(Link { pid: child.id(), stdin: Mutex::new(stdin) });
+    let link = Arc::new(Link { pid: child.id(), stdin: Mutex::new(Some(stdin)) });
     allow_foreground(link.pid);
     *slot = Some(link.clone());
     let app = app.clone();
@@ -89,6 +90,19 @@ pub fn open(app: &AppHandle) {
             *slot = None;
         }
     });
+}
+
+/// Closes the window, if it's open, and waits (up to 5 seconds) for its program to end: an update's installer
+/// replaces that program.
+pub fn close() {
+    let Some(link) = LINK.lock().unwrap().clone() else { return };
+    link.stdin.lock().unwrap().take();
+    for _ in 0..50 {
+        if LINK.lock().unwrap().is_none() {
+            return;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
 }
 
 /// Tells the window something changed, if it's open.
