@@ -186,7 +186,28 @@ function renderCard(flavour) {
     node.querySelector(".detail").hidden = true;
   }
   const approve = node.querySelector(".approve");
-  if (s.pendingUpload || s.pendingDownload) {
+  if (s.pendingSmaller) {
+    // The settings guard: a reset UI or a fresh install shouldn't replace the settings everywhere unasked.
+    const [files, previous] = s.pendingSmaller;
+    approve.hidden = false;
+    rows(node.querySelector(".approve-text"), [
+      `This computer's settings are much smaller than the last upload (${files} files, was ${previous}).`,
+      "Upload them to every computer, or download the latest instead?",
+    ]);
+    const upload = node.querySelector(".approve-button");
+    const download = node.querySelector(".approve-other");
+    upload.textContent = "Upload anyway";
+    download.textContent = "Download instead";
+    download.hidden = false;
+    upload.addEventListener("click", () => {
+      upload.disabled = download.disabled = true;
+      invoke("approve", { flavour: flavour.name });
+    });
+    download.addEventListener("click", () => {
+      upload.disabled = download.disabled = true;
+      invoke("keep_remote", { flavour: flavour.name });
+    });
+  } else if (s.pendingUpload || s.pendingDownload) {
     approve.hidden = false;
     node.querySelector(".approve-text").textContent = s.pendingUpload
       ? "Ready to upload"

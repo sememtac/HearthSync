@@ -27,6 +27,23 @@ pub struct Claim {
     pub released: bool,
 }
 
+/// How long an unreleased claim counts as that computer still playing. Past it, the session is taken to have
+/// ended without HearthSync seeing it (a crash, a computer left off), and the others stop waiting for it; if
+/// that computer comes back, its session is still uploaded (or kept as a spare copy if another took over).
+pub const CLAIM_ABANDONED: i64 = 24 * 3600;
+
+impl Claim {
+    /// Whether this claim still means a computer is playing: not released, and not abandoned.
+    pub fn active(&self) -> bool {
+        !self.released && now() - self.session_start < CLAIM_ABANDONED
+    }
+}
+
+/// The settings guard: an upload whose settings have lost more than half the files of the last upload's (and
+/// that had at least this many) waits for the user. A reset UI or a fresh install would otherwise replace
+/// years of settings on every computer.
+const SHRINK_GUARD_MIN: usize = 20;
+
 /// One sync: which piece (by hash) each part of the install is at.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct SyncState {
@@ -36,6 +53,9 @@ pub struct SyncState {
     pub created_at: i64,
     pub pieces: BTreeMap<String, String>,
     pub hash: String,
+    /// How many files the settings piece holds (for the settings guard); absent in older syncs.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_files: Option<usize>,
 }
 
 /// The shared state of one flavour: who claimed it last, and the current sync.
@@ -162,6 +182,9 @@ impl Marker {
 pub enum Action {
     Upload,
     Download { from: String },
+    /// An upload whose settings are much smaller than the last upload's (see the settings guard): it goes
+    /// ahead only when the user says so, whatever the "ask before uploading" setting.
+    UploadSmaller { files: usize, previous: usize },
 }
 
 #[derive(Debug, PartialEq)]
@@ -306,14 +329,35 @@ impl<R: Remote> Engine<R> {
         Ok(todo.len())
     }
 
-    fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>) -> SyncState {
-        SyncState {
+    fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>, head: &Head) -> Result<SyncState> {
+        // The settings piece's file count: counted here when it's this computer's, else carried over.
+        let settings_files = match pieces.get(SETTINGS) {
+            Some(hash) if head.sync.as_ref().and_then(|s| s.pieces.get(SETTINGS)) == Some(hash) => {
+                head.sync.as_ref().and_then(|s| s.settings_files)
+            }
+            Some(_) => Some(pieces::files(&self.flavour_dir, SETTINGS)?.len()),
+            None => None,
+        };
+        Ok(SyncState {
             machine: self.me.clone(),
             session_start,
             created_at: now(),
             hash: pieces::sync_hash(&pieces),
             pieces,
+            settings_files,
+        })
+    }
+
+    /// The settings guard's question, if uploading this computer's settings would replace the head's with far
+    /// fewer files.
+    fn shrinking(&self, local: &BTreeMap<String, String>, head: &Head) -> Result<Option<Action>> {
+        let Some(sync) = &head.sync else { return Ok(None) };
+        let (Some(mine), Some(previous)) = (local.get(SETTINGS), sync.settings_files) else { return Ok(None) };
+        if !self.options.syncs(SETTINGS) || sync.pieces.get(SETTINGS) == Some(mine) || previous < SHRINK_GUARD_MIN {
+            return Ok(None);
         }
+        let files = pieces::files(&self.flavour_dir, SETTINGS)?.len();
+        Ok((files * 2 < previous).then_some(Action::UploadSmaller { files, previous }))
     }
 
     /// WoW started here: this machine becomes the authority.
@@ -323,7 +367,10 @@ impl<R: Remote> Engine<R> {
         let mut warnings = Vec::new();
         if let Some(sync) = &head.sync {
             if marker.remote_hash.as_deref() != Some(sync.hash.as_str()) && sync.machine.id != self.me.id {
-                warnings.push(format!("{}'s newer settings weren't downloaded first", sync.machine.name));
+                warnings.push(format!(
+                    "{}'s newer settings hadn't downloaded yet: when you quit, this session replaces them and theirs are kept as a spare copy",
+                    sync.machine.name
+                ));
             }
         }
         if let Some(c) = &head.claim {
@@ -341,6 +388,11 @@ impl<R: Remote> Engine<R> {
 
     /// WoW exited here: upload the session, as the head if this machine still holds the claim.
     pub fn exit(&self) -> Result<Outcome> {
+        self.exit_with(&|_| true)
+    }
+
+    /// `exit`, asking `allow` before the settings guard lets a much smaller upload replace the head.
+    fn exit_with(&self, allow: &dyn Fn(&Action) -> bool) -> Result<Outcome> {
         if game::wow_running(&self.flavour_dir) {
             bail!("WoW is still running");
         }
@@ -348,11 +400,16 @@ impl<R: Remote> Engine<R> {
         let Some(start) = marker.session_start else { bail!("no session to upload") };
         let mut head = self.remote.head(&self.flavour)?;
         let local = self.local()?;
+        let holder = head.claim.clone().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
+        if holder.is_none() {
+            if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a)) {
+                return Ok(Outcome::Pending { action });
+            }
+        }
         marker.note_deletions(&local, &self.options);
         let wanted = self.merged(&local, &marker, &head);
         let sent = self.upload_pieces(&wanted, &local)?;
-        let sync = self.sync_state(start, wanted);
-        let holder = head.claim.as_ref().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
+        let sync = self.sync_state(start, wanted, &head)?;
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
@@ -361,6 +418,16 @@ impl<R: Remote> Engine<R> {
             marker.synced = local;
             Outcome::Superseded { by }
         } else {
+            // Another computer's upload that never reached this one (WoW started here before it arrived): this
+            // session replaces it, but it's kept as a spare copy instead of being lost.
+            if let Some(theirs) = head
+                .sync
+                .as_ref()
+                .filter(|s| s.machine.id != self.me.id && marker.remote_hash.as_deref() != Some(s.hash.as_str()))
+            {
+                let name = format!("{}-{}", file_part(&theirs.machine.name), theirs.session_start);
+                self.remote.put_superseded(&self.flavour, &name, theirs)?;
+            }
             head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: true });
             marker.remote_hash = Some(sync.hash.clone());
             head.sync = Some(sync);
@@ -389,13 +456,13 @@ impl<R: Remote> Engine<R> {
         let pending = |action: Action| Ok(Outcome::Pending { action });
         let mut marker = self.marker()?;
         if marker.session_start.is_some() {
-            return if allow(&Action::Upload) { self.exit() } else { pending(Action::Upload) };
+            return if allow(&Action::Upload) { self.exit_with(&allow) } else { pending(Action::Upload) };
         }
         let head = self.remote.head(&self.flavour)?;
         let local = self.local()?;
         marker.note_deletions(&local, &self.options);
         let local_changed = local != marker.synced;
-        let open_elsewhere = head.claim.as_ref().filter(|c| !c.released && c.machine.id != self.me.id);
+        let open_elsewhere = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id);
         let waiting = |c: &Claim| Ok(Outcome::Waiting { reason: format!("{} is playing", c.machine.name) });
 
         let Some(remote) = &head.sync else {
@@ -405,7 +472,7 @@ impl<R: Remote> Engine<R> {
             if local.is_empty() {
                 return Ok(Outcome::UpToDate);
             }
-            return if allow(&Action::Upload) { self.upload_unseen_session() } else { pending(Action::Upload) };
+            return if allow(&Action::Upload) { self.upload_unseen_session(&allow) } else { pending(Action::Upload) };
         };
         let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
         let download = Action::Download { from: remote.machine.name.clone() };
@@ -413,7 +480,7 @@ impl<R: Remote> Engine<R> {
             (false, false) => Ok(Outcome::UpToDate),
             (true, false) => match open_elsewhere {
                 Some(c) => waiting(c),
-                None if allow(&Action::Upload) => self.upload_unseen_session(),
+                None if allow(&Action::Upload) => self.upload_unseen_session(&allow),
                 None => pending(Action::Upload),
             },
             (_, true) if !allow(&download) => pending(download),
@@ -424,7 +491,7 @@ impl<R: Remote> Engine<R> {
                 if !local.is_empty() {
                     let wanted = self.merged(&local, &marker, &head);
                     self.upload_pieces(&wanted, &local)?;
-                    let sync = self.sync_state(now(), wanted);
+                    let sync = self.sync_state(now(), wanted, &head)?;
                     self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), now()), &sync)?;
                 }
                 self.pull(&head, &local, &marker)
@@ -465,7 +532,7 @@ impl<R: Remote> Engine<R> {
             bail!("Nothing to back up on this computer");
         }
         self.upload_pieces(&local, &local)?;
-        let backup = self.sync_state(now(), local);
+        let backup = self.sync_state(now(), local, &Head::default())?;
         self.remote.put_backup(&self.flavour, &backup)?;
         Ok(backup)
     }
@@ -478,7 +545,7 @@ impl<R: Remote> Engine<R> {
         }
         let backup = self.remote.get_backup(&self.flavour)?.context("No backup to load")?;
         let head = self.remote.head(&self.flavour)?;
-        if let Some(c) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != self.me.id) {
+        if let Some(c) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id) {
             bail!("{} is playing; load the backup after it quits", c.machine.name);
         }
         let local = self.local()?;
@@ -496,23 +563,55 @@ impl<R: Remote> Engine<R> {
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
             self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
+            pieces::verify(&file, key, hash)?;
             fs::create_dir_all(&saved)?;
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
         self.prune_backups()?;
-        self.upload_unseen_session()?;
+        // Loading a backup is the user's own choice, so the settings guard doesn't ask again.
+        self.upload_unseen_session(&|_| true)?;
         Ok(backup)
     }
 
-    fn upload_unseen_session(&self) -> Result<Outcome> {
+    /// Drops this computer's session that's waiting to upload (the settings guard's "download instead"): it's
+    /// kept as a spare copy, this computer's claim is released, and the latest sync is pulled over it.
+    pub fn keep_remote(&self) -> Result<Outcome> {
+        if game::wow_running(&self.flavour_dir) {
+            bail!("Quit WoW first");
+        }
+        let mut marker = self.marker()?;
         let mut head = self.remote.head(&self.flavour)?;
+        let local = self.local()?;
+        let start = marker.session_start.unwrap_or_else(now);
+        let wanted = self.merged(&local, &marker, &head);
+        self.upload_pieces(&wanted, &local)?;
+        let spare = self.sync_state(start, wanted, &head)?;
+        self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), start), &spare)?;
+        if let Some(claim) = head.claim.as_mut().filter(|c| c.machine.id == self.me.id && !c.released) {
+            claim.released = true;
+            self.remote.put_head(&self.flavour, &head)?;
+        }
+        marker.session_start = None;
+        self.save_marker(&marker)?;
+        if head.sync.is_none() {
+            return Ok(Outcome::UpToDate);
+        }
+        self.pull(&head, &local, &marker)
+    }
+
+    fn upload_unseen_session(&self, allow: &dyn Fn(&Action) -> bool) -> Result<Outcome> {
+        let mut head = self.remote.head(&self.flavour)?;
+        // Ask before claiming, so a held upload doesn't leave the others thinking this computer plays.
+        if let Some(action) = self.shrinking(&self.local()?, &head)?.filter(|a| !allow(a)) {
+            return Ok(Outcome::Pending { action });
+        }
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });
         self.remote.put_head(&self.flavour, &head)?;
         let mut marker = self.marker()?;
         marker.session_start = Some(start);
         self.save_marker(&marker)?;
-        self.exit()
+        self.exit_with(allow)
     }
 
     fn pull(&self, head: &Head, local: &BTreeMap<String, String>, marker: &Marker) -> Result<Outcome> {
@@ -534,6 +633,7 @@ impl<R: Remote> Engine<R> {
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
             self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
+            pieces::verify(&file, key, hash)?;
             fs::create_dir_all(&backups)?;
             let backup = backups.join(format!("{}.zip", key.replace(':', "_")));
             pieces::apply(&file, &self.flavour_dir, key, &backup)?;

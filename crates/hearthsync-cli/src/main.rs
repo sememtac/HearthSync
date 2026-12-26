@@ -61,6 +61,13 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
+    /// When a much smaller upload is held (a reset UI?): keeps this computer's session as a spare copy and
+    /// downloads the latest settings instead (needs --yes).
+    DownloadInstead {
+        client: String,
+        #[arg(long)]
+        yes: bool,
+    },
     /// Deletes everything uploaded for a client, backup included (needs --yes). Files on computers stay.
     Remove {
         client: String,
@@ -266,7 +273,7 @@ fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storag
     if let Some(sync) = &head.sync {
         out["lastUpload"] = json!({ "computer": sync.machine.name, "thisComputer": &sync.machine.id == me, "time": sync.created_at });
     }
-    out["playingOn"] = json!(head.claim.as_ref().filter(|c| !c.released && &c.machine.id != me).map(|c| c.machine.name.clone()));
+    out["playingOn"] = json!(head.claim.as_ref().filter(|c| c.active() && &c.machine.id != me).map(|c| c.machine.name.clone()));
     if let Ok(Some(backup)) = engine.backup_info() {
         out["backup"] = json!({ "computer": backup.machine.name, "time": backup.created_at });
     }
@@ -338,10 +345,18 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
         Outcome::Claimed { .. } => (format!("{label}: playing here; uploads when WoW quits"), json!({ "result": "claimed" }), false),
         Outcome::Superseded { by } => (format!("{label}: {by} logged in; this session was kept as a spare copy"), json!({ "result": "superseded", "by": by }), false),
         Outcome::Waiting { reason } => (format!("{label}: waiting: {reason}"), json!({ "result": "waiting", "reason": reason }), true),
+        Outcome::Pending { action: Action::UploadSmaller { files, previous } } => (
+            format!(
+                "{label}: this computer's settings are much smaller than the last upload ({files} files, was {previous}): \
+                 run `sync --yes` to upload them anyway, or `download-instead` to get the latest"
+            ),
+            json!({ "result": "needs-approval", "action": "upload-smaller", "files": files, "previous": previous }),
+            true,
+        ),
         Outcome::Pending { action } => {
             let what = match action {
-                Action::Upload => "an upload".to_string(),
                 Action::Download { from } => format!("a download from {from}"),
+                _ => "an upload".to_string(),
             };
             (format!("{label}: {what} is waiting for approval: run again with --yes"), json!({ "result": "needs-approval", "action": what }), true)
         }
@@ -362,6 +377,8 @@ fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
         let allow = |action: &Action| match action {
             Action::Upload => yes || !app.config.ask_before_upload,
             Action::Download { .. } => yes || !app.config.ask_before_download,
+            // The settings guard: only an explicit --yes.
+            Action::UploadSmaller { .. } => yes,
         };
         let (text, mut value, waiting) = outcome(&label, &engine.idle_with(allow).with_context(|| format!("syncing {label}"))?);
         app.say(&text);
@@ -394,6 +411,10 @@ fn job(app: &App, client: &str, what: &str, yes: bool) -> Res<Value> {
         "remove-backup" => {
             app.engine(&*remote, &flavour)?.remove_backup()?;
             format!("{label}: removed the backup from {}", app.provider.name())
+        }
+        "download-instead" => {
+            app.engine(&*remote, &flavour)?.keep_remote()?;
+            format!("{label}: downloaded the latest settings; this computer's session was kept as a spare copy")
         }
         _ => {
             remote.delete_flavour(&flavour)?;
@@ -481,6 +502,7 @@ fn run(cli: Cli) -> Res<Value> {
         Command::Backup { client } => job(&app, &client, "backup", true),
         Command::Restore { client, yes } => job(&app, &client, "restore", yes),
         Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes),
+        Command::DownloadInstead { client, yes } => job(&app, &client, "download-instead", yes),
         Command::Remove { client, yes } => job(&app, &client, "remove", yes),
         Command::Clients { change } => clients(&mut app, change),
         Command::Storage { change } => storage(&mut app, change),

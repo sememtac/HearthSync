@@ -1,5 +1,5 @@
 use hearthsync_core::pieces;
-use hearthsync_core::sync::{Engine, FolderRemote, Machine, Options, Outcome, Remote};
+use hearthsync_core::sync::{Action, Engine, FolderRemote, Machine, Options, Outcome, Remote};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -457,4 +457,115 @@ fn a_machine_name_with_odd_characters_still_keeps_spare_copies() {
     assert!(matches!(odd.exit().unwrap(), Outcome::Superseded { .. }));
     let names: Vec<String> = FolderRemote(w.remote()).list_superseded("_forever_").unwrap().into_iter().map(|(n, _)| n).collect();
     assert!(names.iter().any(|n| n.starts_with("Andy_s_PC__1_2_-")), "{names:?}");
+}
+
+#[test]
+fn a_session_started_before_the_other_upload_arrived_keeps_it_as_a_spare_copy() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // The Mac plays and uploads; WoW starts on the PC before the PC has downloaded that.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    mac.exit().unwrap();
+    let Outcome::Claimed { warnings } = pc.launch().unwrap() else { panic!("not claimed") };
+    assert!(warnings.iter().any(|w| w.contains("Mac") && w.contains("spare copy")), "{warnings:?}");
+    write(&pc.flavour_dir, SV, "x = pc");
+    assert!(matches!(pc.exit().unwrap(), Outcome::Uploaded { .. }));
+
+    // The PC's session is the latest, and the Mac's is a spare copy with its pieces kept, not lost.
+    let remote = FolderRemote(w.remote());
+    let spares = remote.list_superseded("_forever_").unwrap();
+    let mac_copy = spares.iter().find(|(_, s)| s.machine.name == "Mac").expect("the Mac's session is kept");
+    assert!(remote.list_pieces("_forever_").unwrap().contains(&mac_copy.1.pieces["settings"]));
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = pc"));
+}
+
+#[test]
+fn a_downloaded_piece_that_doesnt_match_its_name_is_refused() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    // Swap the new settings piece for a valid zip with other contents, under the same name.
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    let hash = head.sync.unwrap().pieces["settings"].clone();
+    let other = w.tmp.path().join("other");
+    write(&other, SV, "x = tampered");
+    pieces::build(&other, "settings", &w.remote().join(format!("_forever_/pieces/{hash}.zip"))).unwrap();
+    let err = mac.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"), "nothing applied");
+}
+
+/// The PC with a full settings directory (30 files), synced to the Mac.
+fn rich_pair(w: &World) -> (Engine<FolderRemote>, Engine<FolderRemote>) {
+    let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
+    for i in 0..30 {
+        write(&pc.flavour_dir, &format!("WTF/Account/ME/SavedVariables/Addon{i}.lua"), "x = 1");
+    }
+    pc.idle().unwrap();
+    mac.idle().unwrap();
+    (pc, mac)
+}
+
+/// The Mac's UI reset (its WTF folder renamed away, WoW starting afresh), then played.
+fn reset_and_play(mac: &Engine<FolderRemote>) {
+    mac.launch().unwrap();
+    fs::remove_dir_all(mac.flavour_dir.join("WTF/Account")).unwrap();
+    write(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/Fresh.lua", "x = fresh");
+}
+
+#[test]
+fn much_smaller_settings_wait_for_the_user() {
+    let w = World::new();
+    let (pc, mac) = rich_pair(&w);
+    reset_and_play(&mac);
+    let ask = |a: &Action| !matches!(a, Action::UploadSmaller { .. });
+    let Outcome::Pending { action } = mac.idle_with(ask).unwrap() else { panic!("not held") };
+    assert_eq!(action, Action::UploadSmaller { files: 1, previous: 30 });
+    // Nothing replaced the PC's settings meanwhile.
+    pc.idle().unwrap();
+    assert!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").is_some());
+    // "Upload anyway": the reset reaches the other computers.
+    assert!(matches!(mac.idle_with(|_| true).unwrap(), Outcome::Uploaded { .. }));
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Fresh.lua").as_deref(), Some("x = fresh"));
+}
+
+#[test]
+fn download_instead_brings_the_settings_back_and_keeps_the_session() {
+    let w = World::new();
+    let (pc, mac) = rich_pair(&w);
+    reset_and_play(&mac);
+    let ask = |a: &Action| !matches!(a, Action::UploadSmaller { .. });
+    assert!(matches!(mac.idle_with(ask).unwrap(), Outcome::Pending { .. }));
+    assert!(matches!(mac.keep_remote().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").as_deref(), Some("x = 1"));
+    // The reset session is a spare copy, the Mac holds no claim, and it's in step again.
+    let spares = FolderRemote(w.remote()).list_superseded("_forever_").unwrap();
+    assert!(spares.iter().any(|(_, s)| s.machine.name == "Mac"));
+    assert!(FolderRemote(w.remote()).head("_forever_").unwrap().claim.is_none_or(|c| !c.active()));
+    // The settings are laid over the reset ones (an overlay deletes nothing), so nothing is held again.
+    assert!(!matches!(mac.idle_with(ask).unwrap(), Outcome::Pending { .. }));
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").as_deref(), Some("x = 1"));
+}
+
+#[test]
+fn a_claim_left_for_a_day_no_longer_holds_the_others() {
+    use hearthsync_core::sync::{CLAIM_ABANDONED, Claim};
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    // The PC "crashed" while playing, long ago: its claim was never released.
+    let remote = FolderRemote(w.remote());
+    let mut head = remote.head("_forever_").unwrap();
+    let long_ago = pieces::now() - CLAIM_ABANDONED - 60;
+    head.claim = Some(Claim { machine: pc.me.clone(), session_start: long_ago, released: false });
+    remote.put_head("_forever_", &head).unwrap();
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }), "the Mac doesn't wait for the PC");
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
 }

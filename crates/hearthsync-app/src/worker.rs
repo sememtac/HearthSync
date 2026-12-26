@@ -35,6 +35,8 @@ pub enum Job {
     Remove,
     /// Delete the backup (and the pieces only it used) from the storage.
     RemoveBackup,
+    /// Drop this computer's session waiting to upload (kept as a spare copy) and download the latest instead.
+    KeepRemote,
 }
 
 /// What the window and tray show for one flavour.
@@ -54,6 +56,8 @@ pub struct FlavourStatus {
     /// "upload", or the name of the computer whose settings are waiting to be downloaded.
     pub pending_upload: bool,
     pub pending_download: Option<String>,
+    /// The settings guard holds an upload: (files now, files in the last upload).
+    pub pending_smaller: Option<(usize, usize)>,
     /// A check, upload or download in progress.
     pub progress: Option<Progress>,
     /// The client's backup on Drive: which computer made it and when (unix seconds).
@@ -193,7 +197,7 @@ fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_h
         status.source_is_me = sync.machine.id == me.id;
         status.source_time = Some(sync.created_at);
     }
-    let open = head.claim.as_ref().filter(|c| !c.released);
+    let open = head.claim.as_ref().filter(|c| c.active());
     status.playing_here = running_here;
     status.playing_on = if running_here {
         Some(me.name.clone())
@@ -305,6 +309,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             let ok = approved.contains(&name);
             let allow = |action: &Action| match action {
                 Action::Upload => ok || !config.ask_before_upload,
+                // The settings guard: only the user's own OK, whatever the "ask before" settings.
+                Action::UploadSmaller { .. } => ok,
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
 
@@ -322,6 +328,9 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         // The storage is empty for this client again: the backup popup may come back.
                         suggested.remove(&name);
                         ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
+                    })),
+                    Job::KeepRemote => ("Couldn't download the latest", engine.keep_remote().map(|_| {
+                        ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
                     })),
                     Job::RemoveBackup => ("Couldn't remove the backup", engine.remove_backup().map(|()| {
                         ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
@@ -422,6 +431,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         announced_pending.remove(&name);
                         status.pending_upload = false;
                         status.pending_download = None;
+                        status.pending_smaller = None;
                     }
                     status.text = match outcome {
                         Outcome::UpToDate => "Up to date".into(),
@@ -471,11 +481,20 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                                     format!("{from} has newer settings. Open HearthSync to confirm."),
                                     format!("Newer settings from {from} waiting for your OK"),
                                 ),
+                                Action::UploadSmaller { files, previous } => (
+                                    "upload-smaller".to_string(),
+                                    format!("This computer's settings are much smaller than the last upload ({files} files, was {previous}). Open HearthSync to choose."),
+                                    format!("Settings shrank to {files} files (were {previous}): waiting for your choice"),
+                                ),
                             };
                             status.pending_upload = action == Action::Upload;
+                            status.pending_smaller = match &action {
+                                Action::UploadSmaller { files, previous } => Some((*files, *previous)),
+                                _ => None,
+                            };
                             status.pending_download = match action {
                                 Action::Download { from } => Some(from),
-                                Action::Upload => None,
+                                _ => None,
                             };
                             if announced_pending.get(&name) != Some(&key) {
                                 ui.notify(&title, &body);
@@ -520,7 +539,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             // A check that ran may have changed the head; a skipped one already read it.
             let head = if checked { engine.remote.head(&name).ok() } else { head };
             if let Some(head) = head {
-                if let Some(claim) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != config.machine.id) {
+                if let Some(claim) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != config.machine.id) {
                     if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)
                         && !now_running
                     {

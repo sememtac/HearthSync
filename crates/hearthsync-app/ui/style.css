@@ -477,3 +477,6 @@ button.danger:hover:not(:disabled) { color: #ff8f7f; }
 body { -webkit-user-select: none; user-select: none; }
 input, textarea { -webkit-user-select: text; user-select: text; }
 img { -webkit-user-drag: none; }
+
+/* Approval choices keep their labels on one line; the question wraps instead. */
+.approve button { white-space: nowrap; }

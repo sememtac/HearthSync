@@ -1,6 +1,7 @@
 //! A sync is made of pieces: one for the settings (WTF/Account) and one per addon folder. Each piece is a
 //! zip named by the hash of its files, so a piece that didn't change is never uploaded or downloaded again.
 
+use crate::errors::{ErrorKind, StorageError};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -144,6 +145,39 @@ pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<()> {
         zip.finish()?;
     }
     fs::rename(&part, out)?;
+    Ok(())
+}
+
+/// Checks a downloaded piece against the hash it's named by (the hash `HashCache::piece_hash` gives its files,
+/// over the files in the order they were packed) before anything is applied: a piece damaged on the way, or
+/// packed from files that changed meanwhile, is refused as damaged rather than put into the game.
+pub fn verify(piece: &Path, key: &str, hash: &str) -> Result<()> {
+    let bad = |why: String| StorageError::new(ErrorKind::Damaged, format!("piece {key} {why}; not applied"));
+    let mut zip = zip::ZipArchive::new(fs::File::open(piece)?).map_err(|e| bad(format!("isn't readable ({e})")))?;
+    let mut all = Sha256::new();
+    for i in 0..zip.len() {
+        let mut entry = zip.by_index(i).map_err(|e| bad(format!("isn't readable ({e})")))?;
+        if entry.is_dir() {
+            continue;
+        }
+        let name = entry.name().map_err(|e| bad(format!("isn't readable ({e})")))?.into_owned();
+        let mut file = Sha256::new();
+        let mut buf = vec![0u8; 1 << 16];
+        loop {
+            let n = entry.read(&mut buf).map_err(|e| bad(format!("isn't readable ({e})")))?;
+            if n == 0 {
+                break;
+            }
+            file.update(&buf[..n]);
+        }
+        all.update(name.as_bytes());
+        all.update([0]);
+        all.update(hex::encode(file.finalize()).as_bytes());
+        all.update([b'\n']);
+    }
+    if hex::encode(all.finalize()) != hash {
+        return Err(bad("doesn't match its name".into()).into());
+    }
     Ok(())
 }
 
