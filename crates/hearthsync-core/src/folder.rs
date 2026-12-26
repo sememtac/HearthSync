@@ -10,7 +10,8 @@
 //! write the same file, so every file is written beside its target and renamed into place in one step, and
 //! names that aren't HearthSync's own (conflict copies, temporary files) are ignored. Those programs sync
 //! with a delay, so two computers can briefly both think they hold the settings; online providers don't have
-//! that gap.
+//! that gap. The delay also means a head can arrive before its pieces: a piece that isn't there yet, or a
+//! file iCloud has moved off the Mac, is "busy" and the sync tries again later, quietly.
 
 use crate::errors::{ErrorKind, StorageError, damaged};
 use crate::storage::{Provider, Storage};
@@ -35,13 +36,45 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(serde_json::from_str(&text).map_err(|e| damaged(&path.display().to_string(), e))?)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
-        Err(e) => Err(e.into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            not_evicted(path)?;
+            Ok(None)
+        }
+        Err(e) => Err(read_error(path, e)),
     }
 }
 
-/// A piece's file name is its 64-character hash; anything else in the folder is someone else's.
+/// The stub macOS (before 14) leaves in place of a file iCloud moved off the Mac: ".name.icloud".
+fn icloud_stub(path: &Path) -> PathBuf {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    path.with_file_name(format!(".{name}.icloud"))
+}
+
+/// A missing file that iCloud only moved off the Mac isn't missing: asks for it back and fails as busy, so it's
+/// read again later instead of being taken as "nothing synced yet".
+fn not_evicted(path: &Path) -> Result<()> {
+    if !icloud_stub(path).exists() {
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    let _ = std::process::Command::new("brctl").arg("download").arg(path).status();
+    bail!(StorageError::new(ErrorKind::Busy, format!("{} is still coming down from iCloud", path.display())))
+}
+
+/// Reading a cloud-only file fails when its sync program can't fetch it (offline, not running); that's
+/// worth retrying, unlike a real read error. Windows reports those as its cloud-file errors (358 to 405).
+fn read_error(path: &Path, e: std::io::Error) -> anyhow::Error {
+    let kind = match e.raw_os_error() {
+        Some(358..=405) if cfg!(windows) => ErrorKind::Offline,
+        _ => ErrorKind::Other,
+    };
+    StorageError::new(kind, format!("reading {}: {e}", path.display())).into()
+}
+
+/// A piece's file name is its 64-character hash; anything else in the folder is someone else's. iCloud's
+/// stub for a piece moved off the Mac (".<hash>.zip.icloud") counts as the piece.
 fn piece_hash(name: &str) -> Option<&str> {
+    let name = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")).unwrap_or(name);
     let hash = name.strip_suffix(".zip")?;
     (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
 }
@@ -73,9 +106,11 @@ impl Remote for FolderRemote {
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let src = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
         if !src.exists() {
-            bail!(StorageError::new(ErrorKind::NotFound, format!("piece {hash} isn't in the folder (yet?)")));
+            not_evicted(&src)?;
+            // The head can arrive before its pieces: wait for the sync program rather than calling it lost.
+            bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the folder")));
         }
-        let n = fs::copy(src, dest)?;
+        let n = fs::copy(&src, dest).map_err(|e| read_error(&src, e))?;
         bytes(n, n);
         Ok(())
     }

@@ -330,3 +330,44 @@ fn a_damaged_head_is_reported_as_damaged() {
     let err = pc.idle().unwrap_err();
     assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
 }
+
+#[test]
+fn a_head_that_syncs_before_its_pieces_waits_for_them() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    // The sync program has delivered the new head but not yet the new settings piece.
+    let pieces_dir = w.remote().join("_forever_/pieces");
+    let held = w.tmp.path().join("held");
+    fs::create_dir_all(&held).unwrap();
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    let settings = &head.sync.unwrap().pieces["settings"];
+    fs::rename(pieces_dir.join(format!("{settings}.zip")), held.join("p.zip")).unwrap();
+    let err = mac.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Busy, "{err:#}");
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"));
+
+    fs::rename(held.join("p.zip"), pieces_dir.join(format!("{settings}.zip"))).unwrap();
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+}
+
+#[test]
+fn files_icloud_moved_off_the_mac_are_busy_not_missing() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let flavour = w.remote().join("_forever_");
+    let count = w.piece_count();
+    // Old macOS replaces evicted files with ".name.icloud" stubs.
+    let piece = FolderRemote(w.remote()).list_pieces("_forever_").unwrap().into_iter().next().unwrap();
+    fs::rename(flavour.join(format!("pieces/{piece}.zip")), flavour.join(format!("pieces/.{piece}.zip.icloud"))).unwrap();
+    assert_eq!(w.piece_count(), count, "the stub still counts as the piece");
+    fs::rename(flavour.join("head.json"), flavour.join(".head.json.icloud")).unwrap();
+    let err = mac.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Busy, "an evicted head isn't an empty one: {err:#}");
+    let err = pc.launch().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Busy, "{err:#}");
+}
