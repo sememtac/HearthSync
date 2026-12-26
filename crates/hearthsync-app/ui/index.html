@@ -104,7 +104,11 @@
         <label class="check"><input class="addons" type="checkbox"> Addons</label>
         <details class="addon-list">
           <summary><span>Choose addons (<span class="addon-count"></span>)</span></summary>
-          <input class="filter" type="search" placeholder="Search">
+          <div class="addon-tools">
+            <input class="filter" type="search" placeholder="Search">
+            <button class="small select-all" title="Ticks every addon shown: all, or those matching Search">Select all</button>
+            <button class="small select-none" title="Unticks every addon shown: all, or those matching Search">Select none</button>
+          </div>
           <div class="addon-items"></div>
         </details>
       </div>

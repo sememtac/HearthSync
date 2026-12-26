@@ -31,7 +31,12 @@ function renderFlavour(flavour) {
     icon.className = "addon-icon";
     icon.alt = "";
     icon.dataset.addon = name;
-    label.append(box, icon, name);
+    // Long names are cut short with an ellipsis; the full name shows on hover.
+    const text = document.createElement("span");
+    text.className = "addon-name";
+    text.textContent = name;
+    label.title = name;
+    label.append(box, icon, text);
     items.append(label);
   }
   // Two columns, filled top to bottom.
@@ -47,6 +52,16 @@ function renderFlavour(flavour) {
   };
   items.addEventListener("change", count);
   count();
+
+  // Act on the addons shown, so a Search narrows them first. Saved with Save, like ticking by hand.
+  const tickShown = (checked) => {
+    for (const label of items.children) {
+      if (!label.hidden) label.querySelector("input").checked = checked;
+    }
+    count();
+  };
+  node.querySelector(".select-all").addEventListener("click", () => tickShown(true));
+  node.querySelector(".select-none").addEventListener("click", () => tickShown(false));
 
   node.querySelector(".filter").addEventListener("input", (e) => {
     const text = e.target.value.toLowerCase();
@@ -72,7 +87,7 @@ const NO_ICON = "https://render.worldofwarcraft.com/us/icons/56/inv_misc_questio
 async function loadIcons(flavour, items) {
   let urls = {};
   try {
-    urls = await invoke("addon_icons", { flavour });
+    urls = (await invoke("addon_icons", { flavour })) || {};
   } catch {}
   for (const icon of items.querySelectorAll(".addon-icon")) {
     icon.addEventListener("error", () => {

@@ -21,7 +21,7 @@ pub struct Cache(Mutex<HashMap<PathBuf, (SystemTime, String)>>);
 fn toc_suffixes(flavour: &str) -> &'static [&'static str] {
     match flavour {
         "_retail_" | "_xptr_" | "_ptr_" | "_beta_" => &["Mainline"],
-        "_forever_" => &["Camelot", "Mainline"],
+        "_forever_" => &["Camelot", "Forever", "Mainline"],
         "_classic_" | "_classic_ptr_" => &["Mists", "Cata", "Classic"],
         "_classic_era_" | "_classic_era_ptr_" => &["Vanilla", "Classic"],
         "_anniversary_" => &["TBC", "BCC", "Classic"],
@@ -29,16 +29,33 @@ fn toc_suffixes(flavour: &str) -> &'static [&'static str] {
     }
 }
 
-fn icon_texture(addon_dir: &Path, folder: &str, flavour: &str) -> Option<String> {
-    let mut tocs: Vec<PathBuf> =
-        toc_suffixes(flavour).iter().map(|s| addon_dir.join(format!("{folder}_{s}.toc"))).collect();
-    tocs.push(addon_dir.join(format!("{folder}.toc")));
-    let toc = tocs.into_iter().find(|p| p.is_file())?;
+fn toc_icon(toc: &Path) -> Option<String> {
     let text = fs::read_to_string(toc).ok()?;
     text.lines().find_map(|line| {
         let (key, value) = line.trim_start_matches('\u{feff}').strip_prefix("##")?.split_once(':')?;
         key.trim().eq_ignore_ascii_case("IconTexture").then(|| value.trim().to_string()).filter(|v| !v.is_empty())
     })
+}
+
+/// The flavour's own TOC first (`<Folder>_<Suffix>.toc` or `<Folder>-<Suffix>.toc`), then the plain one;
+/// failing those, any TOC in the folder that names an icon.
+fn icon_texture(addon_dir: &Path, folder: &str, flavour: &str) -> Option<String> {
+    let mut tocs: Vec<PathBuf> = toc_suffixes(flavour)
+        .iter()
+        .flat_map(|s| [format!("{folder}_{s}.toc"), format!("{folder}-{s}.toc")])
+        .map(|name| addon_dir.join(name))
+        .collect();
+    tocs.push(addon_dir.join(format!("{folder}.toc")));
+    if let Some(icon) = tocs.iter().find(|p| p.is_file()).and_then(|toc| toc_icon(toc)) {
+        return Some(icon);
+    }
+    let mut others: Vec<PathBuf> = fs::read_dir(addon_dir)
+        .ok()?
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| p.extension().is_some_and(|x| x.eq_ignore_ascii_case("toc")))
+        .collect();
+    others.sort();
+    others.iter().find_map(|toc| toc_icon(toc))
 }
 
 /// The file behind a TOC texture path, trying WoW's extensions when the path has none.
