@@ -197,13 +197,14 @@ impl Provider for SyncedFolder {
     }
 
     fn name(&self) -> &'static str {
-        "Synced folder"
+        "Shared folder"
     }
 
     fn unavailable(&self) -> Option<String> {
         match &self.folder {
-            None => Some("choose the synced folder".into()),
-            Some(folder) if !folder.is_dir() => Some(format!("{} isn't there", folder.display())),
+            None => Some("choose a folder".into()),
+            // A network share that's offline or not mounted looks the same as a missing folder.
+            Some(folder) if !folder.is_dir() => Some(format!("can't reach {}", folder.display())),
             Some(_) => None,
         }
     }

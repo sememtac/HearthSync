@@ -359,7 +359,7 @@ function renderStorage() {
       tile.setAttribute("role", "radio");
       tile.setAttribute("aria-checked", String(p.id === chosen));
       tile.classList.toggle("selected", p.id === chosen);
-      tile.title = p.id === "folder" ? "Keep settings in any folder that syncs between your computers" : `Keep settings in ${p.name}`;
+      tile.title = p.id === "folder" ? "Keep settings in a folder all your computers can reach, like a network share" : `Keep settings in ${p.name}`;
       const icon = document.createElement("img");
       icon.alt = "";
       icon.src = PROVIDER_ICONS[p.id] || "";
@@ -378,16 +378,6 @@ function renderStorage() {
   const folder = chosen === "folder";
   show($("folder-pick"), folder);
   $("folder-path").textContent = state.folderPath || "No folder chosen";
-  $("folder-suggestions").replaceChildren(
-    ...(folder ? state.folderSuggestions.filter((s) => s.label !== ICLOUD.name) : []).map((s) => {
-      const button = document.createElement("button");
-      button.className = "small";
-      button.textContent = `Use ${s.label}`;
-      button.title = s.path;
-      button.addEventListener("click", () => setStorage("folder", s.path));
-      return button;
-    }),
-  );
 }
 
 async function setStorage(provider, folder) {
@@ -404,7 +394,7 @@ async function setStorage(provider, folder) {
 }
 
 $("folder-browse").addEventListener("click", async () => {
-  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Synced folder" });
+  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Shared folder" });
   if (path) setStorage("folder", path);
 });
 
@@ -481,13 +471,19 @@ function render() {
   $("version").textContent = `HearthSync ${state.version}`;
   renderStorage();
   const provider = storageName();
-  $("account-text").textContent = state.unavailable
-    ? `Can't use ${provider}: ${state.unavailable}.`
-    : !state.needsSignIn
-      ? `${chosenTile() === ICLOUD.id ? "iCloud" : "The program syncing this folder"} carries your settings to your other computers.`
-      : state.signedIn
-        ? "Signed in."
-        : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
+  // With no folder chosen yet, the picker's "No folder chosen" already says it.
+  const noFolder = state.providerId === "folder" && !state.folderPath;
+  $("account-text").textContent = noFolder
+    ? ""
+    : state.unavailable
+      ? `Can't use ${provider}: ${state.unavailable}.`
+      : !state.needsSignIn
+        ? chosenTile() === ICLOUD.id
+          ? "iCloud carries your settings to your other computers."
+          : "Your other computers use this same folder."
+        : state.signedIn
+          ? "Signed in."
+          : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
   $("sign-in").textContent = `Sign in to ${provider}`;
   document.querySelectorAll(".provider-name").forEach((el) => (el.textContent = provider));
   renderFolder();
@@ -637,4 +633,9 @@ document.querySelectorAll("section[data-section]").forEach((section) => {
     }
   });
   apply();
+});
+
+// No browser menu on right-click (Back, Refresh, Print...); text boxes keep theirs for copy and paste.
+document.addEventListener("contextmenu", (e) => {
+  if (!e.target.closest("input, textarea")) e.preventDefault();
 });
