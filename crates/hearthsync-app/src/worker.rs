@@ -3,7 +3,7 @@
 //! It keeps a per-flavour picture for the window and tray: which computer has the latest settings, who is
 //! playing, and what is waiting for the user's OK.
 
-use crate::config::{Config, flavour_label};
+use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Step};
@@ -271,6 +271,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 cancel_job(&mut job, &*ui);
                 continue;
             }
+        };
+        // The command line may be syncing: wait for it (a job waits too) rather than sync at the same time.
+        let Ok(Some(_syncing)) = hearthsync_config::try_lock(&shared.data_dir, hearthsync_config::SYNC_LOCK) else {
+            continue;
         };
 
         if force || location_read.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {

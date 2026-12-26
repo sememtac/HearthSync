@@ -40,10 +40,10 @@ pub struct Config {
     /// Install new HearthSync versions without asking.
     #[serde(default = "yes")]
     pub auto_update: bool,
-    /// The storage provider's id (see main.rs `make_provider`).
+    /// The storage provider's id (see `make_provider`).
     #[serde(default = "default_provider")]
     pub provider: String,
-    /// For the synced-folder provider: the folder another program syncs (HearthSync works inside it).
+    /// For the shared-directory provider: the directory every computer reaches (HearthSync works inside it).
     #[serde(default)]
     pub folder_path: Option<PathBuf>,
     /// The window sections the user folded away ("status", "storage", ...), kept across restarts.

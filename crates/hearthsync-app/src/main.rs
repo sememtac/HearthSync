@@ -2,20 +2,14 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-mod config;
 mod icons;
 mod updater;
 mod worker;
 
-use config::{Config, flavour_label};
+use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
 use hearthsync_core::sync::Options;
-use hearthsync_cloud::dropbox::Dropbox;
-use hearthsync_cloud::onedrive::OneDrive;
-use hearthsync_core::folder::{self, SyncedFolder};
-use hearthsync_core::storage::Provider;
-use hearthsync_drive::auth::Client;
-use hearthsync_drive::provider::GoogleDrive;
+use hearthsync_core::folder;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -27,29 +21,6 @@ use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilde
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
 use worker::{Job, Msg, Shared};
-
-/// The OAuth client: baked in by release builds (HEARTHSYNC_CLIENT_ID/SECRET at compile time), or read
-/// from the JSON file in HEARTHSYNC_CLIENT_FILE while developing.
-fn client() -> Option<Client> {
-    if let (Some(id), Some(secret)) = (option_env!("HEARTHSYNC_CLIENT_ID"), option_env!("HEARTHSYNC_CLIENT_SECRET")) {
-        return Some(Client { client_id: id.into(), client_secret: secret.into() });
-    }
-    Client::from_json_file(&PathBuf::from(std::env::var_os("HEARTHSYNC_CLIENT_FILE")?)).ok()
-}
-
-/// The storage providers, in the order the window lists them: (id, name).
-const PROVIDERS: [(&str, &str); 4] =
-    [("google-drive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox"), ("folder", "Shared Directory")];
-
-/// The storage provider named in the settings; Google Drive for an id this build doesn't know.
-fn make_provider(config: &Config) -> Arc<dyn Provider> {
-    match config.provider.as_str() {
-        "folder" => Arc::new(SyncedFolder::new(config.folder_path.clone())),
-        "onedrive" => Arc::new(OneDrive::new()),
-        "dropbox" => Arc::new(Dropbox::new()),
-        _ => Arc::new(GoogleDrive::new(client())),
-    }
-}
 
 struct Tray {
     status: MenuItem<tauri::Wry>,
@@ -400,29 +371,6 @@ fn set_paused(app: &AppHandle, paused: bool) {
     send(app);
 }
 
-/// Where the app keeps its data: HEARTHSYNC_DATA when set, remembered in a pointer file in the default
-/// folder so later starts find it however they're launched (an installer, an update restart, login).
-fn data_dir(default: PathBuf) -> PathBuf {
-    let pointer = default.join("data-location.txt");
-    match std::env::var_os("HEARTHSYNC_DATA") {
-        Some(dir) => {
-            let dir = PathBuf::from(dir);
-            if dir != default {
-                let _ = std::fs::create_dir_all(&default);
-                let _ = std::fs::write(&pointer, dir.to_string_lossy().as_bytes());
-            } else {
-                let _ = std::fs::remove_file(&pointer);
-            }
-            dir
-        }
-        None => std::fs::read_to_string(&pointer)
-            .ok()
-            .map(|s| PathBuf::from(s.trim()))
-            .filter(|p| !p.as_os_str().is_empty())
-            .unwrap_or(default),
-    }
-}
-
 fn main() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _, _| open_settings(app)))
@@ -436,12 +384,14 @@ fn main() {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
 
-            let data_dir = data_dir(app.path().app_data_dir()?);
+            let data_dir = hearthsync_config::remember_data_dir(&app.path().app_data_dir()?);
+            // Held while the app runs, so the command line knows not to change the settings under it.
+            app.manage(hearthsync_config::try_lock(&data_dir, hearthsync_config::APP_LOCK)?);
             // An unsigned macOS app can't keep a Keychain item across updates without a password prompt.
             if cfg!(target_os = "macos") {
                 hearthsync_net::credentials::use_files_in(data_dir.clone());
             }
-            let config_path = data_dir.join("config.json");
+            let config_path = hearthsync_config::config_path(&data_dir);
             let first_run = !config_path.exists();
             let mut config = Config::load(&config_path).unwrap_or_else(Config::new);
             if config.game_root.is_none() {

@@ -1,189 +1,532 @@
-//! Drives the sync core by hand, against Google Drive or a folder standing in for it.
+//! `hearthsync-cli`: HearthSync from the command line, for scripts and AI agents. It works on the app's own
+//! settings, sign-ins and sync records (the same data directory), so it and the app always agree; the two take
+//! turns through a lock, never syncing at once. Commands that change settings refuse while the app runs.
 //!
-//!     hearthsync --client <client_secret.json> sign-in
-//!     hearthsync --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status
-//!     hearthsync --remote <dir> --flavour-dir <..._forever_> --data <dir> --machine PC idle
-//!     hearthsync --provider onedrive|dropbox sign-in   (then the same commands with --provider)
+//! Every command takes --json for machine-readable output. Exit codes: 0 done, 1 failed, 2 nothing could be done
+//! yet (WoW running, another computer playing, an upload or download waiting for --yes), 3 not set up (no
+//! settings, signed out, unknown client), 4 busy (the app is syncing right now; try again shortly).
 
-use anyhow::{Context, Result};
+mod dev;
+
+use anyhow::Context;
 use clap::{Parser, Subcommand};
-use hearthsync_cloud::dropbox::Dropbox;
-use hearthsync_cloud::onedrive::OneDrive;
+use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
 use hearthsync_core::storage::Provider;
-use hearthsync_core::sync::{Engine, FolderRemote, Machine, Options, Remote};
-use hearthsync_drive::auth::{self, Client, Tokens};
-use hearthsync_drive::drive::DriveRemote;
+use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, Step};
+use serde_json::{Value, json};
+use std::io::IsTerminal;
 use std::path::PathBuf;
+use std::process::ExitCode;
+use std::sync::Arc;
 
 #[derive(Parser)]
-struct Args {
-    /// Another provider instead of Google Drive: onedrive or dropbox.
-    #[arg(long, conflicts_with_all = ["client", "remote"])]
-    provider: Option<String>,
-    /// The Google OAuth client file; syncs through Google Drive.
-    #[arg(long, conflicts_with = "remote")]
-    client: Option<PathBuf>,
-    /// A folder standing in for Google Drive.
-    #[arg(long)]
-    remote: Option<PathBuf>,
-    #[arg(long)]
-    flavour_dir: Option<PathBuf>,
-    #[arg(long)]
-    data: Option<PathBuf>,
-    #[arg(long)]
-    machine: Option<String>,
-    /// Don't sync WTF/Account (addon settings, enabled-addon lists).
-    #[arg(long)]
-    no_settings: bool,
-    /// Don't sync addon folders.
-    #[arg(long)]
-    no_addons: bool,
-    /// Addon folders to leave out, comma-separated.
-    #[arg(long, value_delimiter = ',')]
-    exclude: Vec<String>,
+#[command(name = "hearthsync-cli", version, about = "HearthSync from the command line: sync World of Warcraft \
+settings and addons through the app's storage. Works on the HearthSync app's own settings and sign-ins.")]
+struct Cli {
+    /// Print the result as JSON (on stdout); progress and messages stay off.
+    #[arg(long, global = true)]
+    json: bool,
     #[command(subcommand)]
     command: Command,
 }
 
-#[derive(Subcommand, PartialEq)]
+#[derive(Subcommand)]
 enum Command {
-    /// Sign in to Google in the browser.
+    /// Storage, sign-in and each game client's sync state. Changes nothing.
+    Status {
+        /// One game client (e.g. forever, retail, classic-era); all when left out.
+        client: Option<String>,
+    },
+    /// Syncs now: uploads this computer's changes or downloads newer ones, as the app would. WoW must be closed.
+    Sync {
+        /// One game client; every enabled one when left out.
+        client: Option<String>,
+        /// Go ahead with an upload or download that the "Ask before" settings would hold for approval.
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Backs up this computer's files of a client to the storage, replacing its backup.
+    Backup { client: String },
+    /// Loads a client's backup onto this computer, overwriting its settings and addons (needs --yes).
+    Restore {
+        client: String,
+        /// Confirms overwriting this computer's files (the window asks in a popup; here --yes does).
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Deletes a client's backup from the storage; synced files stay (needs --yes).
+    RemoveBackup {
+        client: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Deletes everything uploaded for a client, backup included (needs --yes). Files on computers stay.
+    Remove {
+        client: String,
+        #[arg(long)]
+        yes: bool,
+    },
+    /// Lists the game clients; or turns one on or off (only while the app isn't running).
+    Clients {
+        #[command(subcommand)]
+        change: Option<ClientChange>,
+    },
+    /// Shows the storage; or switches it (only while the app isn't running).
+    Storage {
+        #[command(subcommand)]
+        change: Option<StorageChange>,
+    },
+    /// Signs in to the chosen storage (opens the browser).
     SignIn,
-    /// Forget the stored Google sign-in.
+    /// Signs out of the chosen storage.
     SignOut,
-    /// What would be synced, and this machine's sync state. Changes nothing.
-    Status,
-    /// WoW started on this machine.
-    Launch,
-    /// WoW exited on this machine.
-    Exit,
-    /// WoW is closed: pull, or upload a session the app missed.
-    Idle,
-    /// Delete every file of a flavour (e.g. _classic_) from Google Drive. Local files are untouched.
-    /// Delete the whole HearthSync folder from Google Drive. Local files are untouched.
-    DeleteEverything {
-        /// Only list the files that would be deleted.
+    #[command(hide = true)]
+    Dev(dev::Args),
+}
+
+#[derive(Subcommand)]
+enum ClientChange {
+    /// Syncs this client on this computer.
+    Enable { client: String },
+    /// Stops syncing this client on this computer.
+    Disable { client: String },
+}
+
+#[derive(Subcommand)]
+enum StorageChange {
+    /// Switches to google-drive, onedrive, dropbox, or folder (with --dir: a shared directory or iCloud Drive).
+    Set {
+        provider: String,
+        /// For folder: the directory every computer reaches.
         #[arg(long)]
-        dry_run: bool,
-    },
-    Forget {
-        flavour: String,
-        /// Only list the files that would be deleted.
-        #[arg(long)]
-        dry_run: bool,
+        dir: Option<PathBuf>,
     },
 }
 
-fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
-    let flavour_dir = args.flavour_dir.context("--flavour-dir is required")?;
-    let machine = args.machine.context("--machine is required")?;
-    let flavour = flavour_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let options = Options { settings: !args.no_settings, addons: !args.no_addons, excluded_addons: args.exclude };
-    let engine = Engine {
-        remote,
-        flavour,
-        flavour_dir,
-        data_dir: args.data.context("--data is required")?,
-        me: Machine { id: format!("cli-{machine}"), name: machine },
-        options,
-        progress: None,
-        gc_grace: hearthsync_core::sync::GC_GRACE,
-    };
-    match args.command {
-        Command::Status => {
-            println!("flavour {}  WoW running: {}", engine.flavour, game::wow_running(&engine.flavour_dir));
-            println!("options {:?}", engine.options);
-            let local = engine.local()?;
-            let marker = engine.marker()?;
-            let head = engine.remote.head(&engine.flavour)?;
-            let remote = head.sync.as_ref().map(|s| s.pieces.clone()).unwrap_or_default();
-            println!("{} local pieces, {} in the head", local.len(), remote.len());
-            for (key, hash) in &local {
-                let state = match (remote.get(key), marker.synced.get(key)) {
-                    (Some(r), _) if r == hash => "same",
-                    (_, Some(s)) if s == hash => "remote changed",
-                    _ => "changed here",
-                };
-                println!("  {key:40} {}  {state}", &hash[..10]);
-            }
-            println!("claim {:?}", head.claim);
-        }
-        Command::Launch => println!("{:?}", engine.launch()?),
-        Command::Exit => println!("{:?}", engine.exit()?),
-        Command::Idle => println!("{:?}", engine.idle()?),
-        Command::SignIn | Command::SignOut | Command::Forget { .. } | Command::DeleteEverything { .. } => unreachable!(),
+/// Why a command stopped, as an exit code: see the module comment.
+enum Stop {
+    Failed(anyhow::Error),
+    NotYet(String),
+    NotSetUp(String),
+    Busy,
+}
+
+impl From<anyhow::Error> for Stop {
+    fn from(e: anyhow::Error) -> Stop {
+        Stop::Failed(e)
     }
-    Ok(())
 }
 
-fn main() -> Result<()> {
-    let args = Args::parse();
-    if let Some(id) = args.provider.clone() {
-        let provider: Box<dyn Provider> = match id.as_str() {
-            "onedrive" => Box::new(OneDrive::new()),
-            "dropbox" => Box::new(Dropbox::new()),
-            other => anyhow::bail!("unknown provider {other}"),
+type Res<T> = std::result::Result<T, Stop>;
+
+/// The app's state as the command line sees it.
+struct App {
+    data_dir: PathBuf,
+    config: Config,
+    provider: Arc<dyn Provider>,
+    json: bool,
+}
+
+impl App {
+    fn open(json: bool) -> Res<App> {
+        let default = hearthsync_config::default_data_dir().context("no data directory on this system")?;
+        let data_dir = hearthsync_config::find_data_dir(&default);
+        // Like the app: an unsigned macOS app keeps its sign-ins in files, not the Keychain.
+        if cfg!(target_os = "macos") {
+            hearthsync_net::credentials::use_files_in(data_dir.clone());
+        }
+        let path = hearthsync_config::config_path(&data_dir);
+        let text = match std::fs::read_to_string(&path) {
+            Ok(text) => text,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                return Err(Stop::NotSetUp("HearthSync isn't set up on this computer: open the app once first".into()));
+            }
+            Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", path.display())).into()),
         };
-        match &args.command {
-            Command::SignIn => {
-                provider.sign_in()?;
-                println!("signed in to {}", provider.name());
-                return Ok(());
-            }
-            Command::SignOut => return provider.sign_out(),
-            Command::Forget { flavour, .. } => {
-                provider.storage()?.delete_flavour(flavour)?;
-                println!("deleted {flavour} from {}", provider.name());
-                return Ok(());
-            }
-            _ => {}
-        }
-        let storage = provider.storage()?;
-        return run(args, &*storage);
+        let config: Config =
+            serde_json::from_str(&text).with_context(|| format!("can't read the settings in {}", path.display()))?;
+        let provider = make_provider(&config);
+        Ok(App { data_dir, config, provider, json })
     }
-    if args.command == Command::SignOut {
-        return auth::sign_out();
+
+    /// The storage, signed in and usable, or why not.
+    fn storage(&self) -> Res<Arc<dyn hearthsync_core::storage::Storage>> {
+        if let Some(reason) = self.provider.unavailable() {
+            return Err(Stop::NotSetUp(format!("can't use {}: {reason}", self.provider.name())));
+        }
+        if self.provider.needs_sign_in() && !self.provider.signed_in() {
+            return Err(Stop::NotSetUp(format!("not signed in to {}: run `hearthsync-cli sign-in`", self.provider.name())));
+        }
+        Ok(self.provider.storage()?)
     }
-    if let Some(path) = args.client.clone() {
-        let client = Client::from_json_file(&path)?;
-        if args.command == Command::SignIn {
-            auth::sign_in(&client)?;
-            println!("signed in");
-            return Ok(());
-        }
-        if let Command::DeleteEverything { dry_run } = &args.command {
-            let remote = DriveRemote::new(Tokens::new(client));
-            if *dry_run {
-                let files = remote.all_files()?;
-                let total: u64 = files.iter().map(|(_, s)| s).sum();
-                for (name, size) in files.iter().filter(|(n, _)| !n.contains("/pieces/")) {
-                    println!("{size:>10}  {name}");
-                }
-                let pieces = files.iter().filter(|(n, _)| n.contains("/pieces/")).count();
-                println!("(+ {pieces} pieces) {} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
-                return Ok(());
-            }
-            println!("deleted the HearthSync folder ({} files)", remote.delete_everything()?);
-            return Ok(());
-        }
-        if let Command::Forget { flavour, dry_run } = &args.command {
-            let remote = DriveRemote::new(Tokens::new(client));
-            if *dry_run {
-                let files = remote.flavour_files(flavour)?;
-                for (name, size) in &files {
-                    println!("{size:>10}  {name}");
-                }
-                let total: u64 = files.iter().map(|(_, s)| s).sum();
-                println!("{} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
-                return Ok(());
-            }
-            let deleted = remote.forget(flavour)?;
-            println!("deleted {deleted} files of {flavour} from Google Drive");
-            return Ok(());
-        }
-        return run(args, DriveRemote::new(Tokens::new(client)));
+
+    /// Takes the sync lock, or reports that the app is syncing.
+    fn lock(&self) -> Res<hearthsync_config::Lock> {
+        hearthsync_config::try_lock(&self.data_dir, hearthsync_config::SYNC_LOCK)?.ok_or(Stop::Busy)
     }
-    let remote = args.remote.clone().context("give --client (Google Drive) or --remote (a folder)")?;
-    run(args, FolderRemote(remote))
+
+    /// Settings changes need the app closed: it keeps the settings in memory and would write over them.
+    fn settings_free(&self) -> Res<()> {
+        if hearthsync_config::app_running(&self.data_dir) {
+            return Err(Stop::NotYet("the HearthSync app is running: change this in its window, or quit it first".into()));
+        }
+        Ok(())
+    }
+
+    fn save(&self) -> Res<()> {
+        Ok(self.config.save(&hearthsync_config::config_path(&self.data_dir))?)
+    }
+
+    /// A client named as people say it ("forever", "Classic Era", "classic-era") or as its directory
+    /// ("_classic_era_").
+    fn client(&self, name: &str) -> Res<String> {
+        let wanted = name.trim().to_lowercase().replace(['-', ' '], "_");
+        let wanted = wanted.trim_matches('_');
+        self.config
+            .flavours
+            .keys()
+            .find(|f| f.trim_matches('_') == wanted)
+            .cloned()
+            .ok_or_else(|| Stop::NotSetUp(format!("no game client \"{name}\": see `hearthsync-cli clients`")))
+    }
+
+    /// The clients a command applies to: the one named, or every enabled one.
+    fn clients(&self, name: Option<&str>) -> Res<Vec<String>> {
+        match name {
+            Some(name) => Ok(vec![self.client(name)?]),
+            None => Ok(self.config.flavours.iter().filter(|(_, f)| f.enabled).map(|(n, _)| n.clone()).collect()),
+        }
+    }
+
+    /// The sync engine for a client, on the given storage.
+    fn engine<'a>(&self, remote: &'a dyn hearthsync_core::storage::Storage, flavour: &str) -> Res<Engine<&'a dyn hearthsync_core::storage::Storage>> {
+        let flavour_dir = self
+            .config
+            .flavour_dir(flavour)
+            .ok_or_else(|| Stop::NotSetUp(format!("{}: its game directory isn't there", flavour_label(flavour))))?;
+        let options = self.config.flavours.get(flavour).map(|f| f.options.clone()).unwrap_or_default();
+        let label = flavour_label(flavour);
+        // Progress only for someone watching a terminal: scripts and agents get the result alone.
+        let quiet = self.json || !std::io::stderr().is_terminal();
+        Ok(Engine {
+            remote,
+            flavour: flavour.to_string(),
+            flavour_dir,
+            data_dir: self.data_dir.clone(),
+            me: self.config.machine.clone(),
+            options,
+            progress: (!quiet).then(|| -> hearthsync_core::sync::ProgressFn { Arc::new(move |p: &Progress| progress(&label, p)) }),
+            gc_grace: GC_GRACE,
+        })
+    }
+
+    fn say(&self, text: &str) {
+        if !self.json {
+            println!("{text}");
+        }
+    }
+}
+
+/// A transfer's progress on stderr, for people watching.
+fn progress(label: &str, p: &Progress) {
+    if p.step == Step::Checking {
+        return;
+    }
+    let verb = if p.step == Step::Uploading { "uploading" } else { "downloading" };
+    eprint!("\r{label}: {verb} {} of {} ({})    ", p.piece, p.pieces, p.name);
+    if p.total > 0 && p.bytes >= p.total {
+        eprintln!();
+    }
+}
+
+/// One client's state from its head and this computer's record of the last sync.
+fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storage>, flavour: &str) -> Value {
+    let f = &app.config.flavours[flavour];
+    let mut out = json!({
+        "client": flavour,
+        "label": flavour_label(flavour),
+        "enabled": f.enabled,
+        "found": app.config.flavour_dir(flavour).is_some(),
+    });
+    let (Some(remote), Some(dir)) = (remote, app.config.flavour_dir(flavour)) else { return out };
+    out["wowRunning"] = json!(game::wow_running(&dir));
+    let engine = match app.engine(remote, flavour) {
+        Ok(engine) => engine,
+        Err(_) => return out,
+    };
+    let head: Head = match remote.head(flavour) {
+        Ok(head) => head,
+        Err(e) => {
+            out["error"] = json!(format!("{e:#}"));
+            return out;
+        }
+    };
+    let me = &app.config.machine.id;
+    if let Some(sync) = &head.sync {
+        out["lastUpload"] = json!({ "computer": sync.machine.name, "thisComputer": &sync.machine.id == me, "time": sync.created_at });
+    }
+    out["playingOn"] = json!(head.claim.as_ref().filter(|c| !c.released && &c.machine.id != me).map(|c| c.machine.name.clone()));
+    if let Ok(Some(backup)) = engine.backup_info() {
+        out["backup"] = json!({ "computer": backup.machine.name, "time": backup.created_at });
+    }
+    let marker = engine.marker().ok();
+    out["state"] = json!(match (&head.sync, marker) {
+        (None, _) => "nothing-uploaded",
+        (_, Some(m)) if m.session_start.is_some() => "upload-waiting",
+        (Some(s), Some(m)) if m.remote_hash.as_deref() != Some(s.hash.as_str()) => "newer-available",
+        (Some(_), Some(_)) => "synced",
+        (Some(_), None) => "unknown",
+    });
+    out
+}
+
+fn status(app: &App, client: Option<&str>) -> Res<Value> {
+    let flavours = match client {
+        Some(name) => vec![app.client(name)?],
+        None => app.config.flavours.keys().cloned().collect(),
+    };
+    let storage = app.storage();
+    let ready = storage.as_ref().ok().cloned();
+    let clients: Vec<Value> = flavours.iter().map(|f| client_status(app, ready.as_deref(), f)).collect();
+    let location = ready.as_ref().and_then(|s| s.location().ok());
+    let out = json!({
+        "version": env!("CARGO_PKG_VERSION"),
+        "computer": app.config.machine.name,
+        "appRunning": hearthsync_config::app_running(&app.data_dir),
+        "paused": app.config.paused,
+        "setUp": app.config.reviewed,
+        "storage": {
+            "provider": app.provider.id(),
+            "name": app.provider.name(),
+            "signedIn": !app.provider.needs_sign_in() || app.provider.signed_in(),
+            "ready": ready.is_some(),
+            "problem": storage.err().map(|s| match s { Stop::NotSetUp(m) | Stop::NotYet(m) => m, Stop::Failed(e) => format!("{e:#}"), Stop::Busy => "busy".into() }),
+            "location": location,
+        },
+        "clients": clients,
+    });
+    if !app.json {
+        let s = &out["storage"];
+        println!("HearthSync {} on {}", out["version"].as_str().unwrap_or(""), app.config.machine.name);
+        println!("Storage: {}{}", app.provider.name(), s["location"].as_str().map(|l| format!(" ({l})")).unwrap_or_default());
+        if let Some(problem) = s["problem"].as_str() {
+            println!("  {problem}");
+        }
+        for c in &clients {
+            let state = if c["enabled"] == json!(false) {
+                "off".to_string()
+            } else if c["found"] == json!(false) {
+                "game directory not found".to_string()
+            } else {
+                c["state"].as_str().map(|s| s.replace('-', " ")).unwrap_or_else(|| "not checked (storage not ready)".into())
+            };
+            let last = c["lastUpload"]["computer"].as_str().map(|n| format!(", last upload from {n}")).unwrap_or_default();
+            let playing = c["playingOn"].as_str().map(|n| format!(", {n} is playing")).unwrap_or_default();
+            println!("{:12} {state}{last}{playing}", c["label"].as_str().unwrap_or(""));
+        }
+    }
+    Ok(out)
+}
+
+/// An outcome for people and as JSON; and whether it counts as "nothing could be done yet".
+fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
+    match o {
+        Outcome::UpToDate => (format!("{label}: up to date"), json!({ "result": "up-to-date" }), false),
+        Outcome::Uploaded { pieces } => (format!("{label}: uploaded ({pieces} changed)"), json!({ "result": "uploaded", "pieces": pieces }), false),
+        Outcome::Pulled { from, pieces } => (format!("{label}: downloaded from {from} ({pieces} changed)"), json!({ "result": "downloaded", "from": from, "pieces": pieces }), false),
+        Outcome::Claimed { .. } => (format!("{label}: playing here; uploads when WoW quits"), json!({ "result": "claimed" }), false),
+        Outcome::Superseded { by } => (format!("{label}: {by} logged in; this session was kept as a spare copy"), json!({ "result": "superseded", "by": by }), false),
+        Outcome::Waiting { reason } => (format!("{label}: waiting: {reason}"), json!({ "result": "waiting", "reason": reason }), true),
+        Outcome::Pending { action } => {
+            let what = match action {
+                Action::Upload => "an upload".to_string(),
+                Action::Download { from } => format!("a download from {from}"),
+            };
+            (format!("{label}: {what} is waiting for approval: run again with --yes"), json!({ "result": "needs-approval", "action": what }), true)
+        }
+    }
+}
+
+fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
+    if !app.config.reviewed {
+        return Err(Stop::NotSetUp("choose what to sync in the HearthSync window first".into()));
+    }
+    let remote = app.storage()?;
+    let _lock = app.lock()?;
+    let mut results = Vec::new();
+    let mut not_yet = false;
+    for flavour in app.clients(client)? {
+        let label = flavour_label(&flavour);
+        let engine = app.engine(&*remote, &flavour)?;
+        let allow = |action: &Action| match action {
+            Action::Upload => yes || !app.config.ask_before_upload,
+            Action::Download { .. } => yes || !app.config.ask_before_download,
+        };
+        let (text, mut value, waiting) = outcome(&label, &engine.idle_with(allow).with_context(|| format!("syncing {label}"))?);
+        app.say(&text);
+        not_yet |= waiting;
+        value["client"] = json!(flavour);
+        results.push(value);
+    }
+    let out = json!({ "results": results });
+    if not_yet { Err(Stop::NotYet(out.to_string())) } else { Ok(out) }
+}
+
+/// Backup, restore, remove-backup or remove for one client.
+fn job(app: &App, client: &str, what: &str, yes: bool) -> Res<Value> {
+    if what != "backup" && !yes {
+        return Err(Stop::NotYet(format!("{what} deletes or overwrites files and can't be undone: run again with --yes")));
+    }
+    let flavour = app.client(client)?;
+    let label = flavour_label(&flavour);
+    let remote = app.storage()?;
+    let _lock = app.lock()?;
+    let text = match what {
+        "backup" => {
+            app.engine(&*remote, &flavour)?.backup()?;
+            format!("{label}: backed up this computer's files")
+        }
+        "restore" => {
+            let from = app.engine(&*remote, &flavour)?.restore()?.machine.name;
+            format!("{label}: loaded the backup from {from}; your other computers get it next")
+        }
+        "remove-backup" => {
+            app.engine(&*remote, &flavour)?.remove_backup()?;
+            format!("{label}: removed the backup from {}", app.provider.name())
+        }
+        _ => {
+            remote.delete_flavour(&flavour)?;
+            format!("{label}: removed everything uploaded from {}", app.provider.name())
+        }
+    };
+    app.say(&text);
+    Ok(json!({ "client": flavour, "result": what, "message": text }))
+}
+
+fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
+    if let Some(change) = change {
+        app.settings_free()?;
+        let (name, on) = match change {
+            ClientChange::Enable { client } => (client, true),
+            ClientChange::Disable { client } => (client, false),
+        };
+        let flavour = app.client(&name)?;
+        app.config.flavours.get_mut(&flavour).expect("known client").enabled = on;
+        app.save()?;
+        app.say(&format!("{}: {}", flavour_label(&flavour), if on { "on" } else { "off" }));
+    }
+    let list: Vec<Value> = app
+        .config
+        .flavours
+        .iter()
+        .map(|(name, f)| {
+            json!({ "client": name, "label": flavour_label(name), "enabled": f.enabled, "found": app.config.flavour_dir(name).is_some(),
+                    "settings": f.options.settings, "addons": f.options.addons, "excludedAddons": f.options.excluded_addons })
+        })
+        .collect();
+    if !app.json {
+        for c in &list {
+            let found = if c["found"] == json!(true) { "" } else { " (game directory not found)" };
+            println!("{:12} {}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
+        }
+    }
+    Ok(json!({ "clients": list }))
+}
+
+fn storage(app: &mut App, change: Option<StorageChange>) -> Res<Value> {
+    if let Some(StorageChange::Set { provider, dir }) = change {
+        app.settings_free()?;
+        if !PROVIDERS.iter().any(|(id, _)| *id == provider) {
+            let ids: Vec<&str> = PROVIDERS.iter().map(|(id, _)| *id).collect();
+            return Err(Stop::NotSetUp(format!("unknown storage \"{provider}\": use one of {}", ids.join(", "))));
+        }
+        if provider == "folder" {
+            let dir = dir.ok_or_else(|| Stop::NotSetUp("folder needs --dir <directory>".into()))?;
+            if !dir.is_dir() {
+                return Err(Stop::NotSetUp(format!("{} isn't a directory", dir.display())));
+            }
+            app.config.folder_path = Some(dir);
+        }
+        app.config.provider = provider;
+        app.save()?;
+        app.provider = make_provider(&app.config);
+        app.say(&format!("Storage: {}", app.provider.name()));
+    }
+    let location = app.storage().ok().and_then(|s| s.location().ok());
+    let out = json!({
+        "provider": app.provider.id(),
+        "name": app.provider.name(),
+        "directory": app.config.folder_path,
+        "signedIn": !app.provider.needs_sign_in() || app.provider.signed_in(),
+        "location": location,
+        "choices": PROVIDERS.iter().map(|(id, name)| json!({ "provider": id, "name": name })).collect::<Vec<_>>(),
+    });
+    if !app.json {
+        println!("{}{}", app.provider.name(), location.map(|l| format!(" ({l})")).unwrap_or_default());
+    }
+    Ok(out)
+}
+
+fn run(cli: Cli) -> Res<Value> {
+    let json = cli.json;
+    if let Command::Dev(args) = cli.command {
+        dev::main(args)?;
+        return Ok(Value::Null);
+    }
+    let mut app = App::open(json)?;
+    match cli.command {
+        Command::Status { client } => status(&app, client.as_deref()),
+        Command::Sync { client, yes } => sync(&app, client.as_deref(), yes),
+        Command::Backup { client } => job(&app, &client, "backup", true),
+        Command::Restore { client, yes } => job(&app, &client, "restore", yes),
+        Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes),
+        Command::Remove { client, yes } => job(&app, &client, "remove", yes),
+        Command::Clients { change } => clients(&mut app, change),
+        Command::Storage { change } => storage(&mut app, change),
+        Command::SignIn => {
+            if !app.provider.needs_sign_in() {
+                return Err(Stop::NotSetUp(format!("{} needs no sign-in", app.provider.name())));
+            }
+            app.provider.sign_in()?;
+            app.say(&format!("Signed in to {}", app.provider.name()));
+            Ok(json!({ "signedIn": true, "provider": app.provider.id() }))
+        }
+        Command::SignOut => {
+            app.provider.sign_out()?;
+            app.say(&format!("Signed out of {}", app.provider.name()));
+            Ok(json!({ "signedIn": false, "provider": app.provider.id() }))
+        }
+        Command::Dev(_) => unreachable!(),
+    }
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    let json = cli.json;
+    let (code, error, kind) = match run(cli) {
+        Ok(Value::Null) => return ExitCode::SUCCESS,
+        Ok(value) => {
+            if json {
+                println!("{value}");
+            }
+            return ExitCode::SUCCESS;
+        }
+        Err(Stop::Failed(e)) => (1, format!("{e:#}"), "failed"),
+        Err(Stop::NotYet(m)) => (2, m, "not-yet"),
+        Err(Stop::NotSetUp(m)) => (3, m, "not-set-up"),
+        Err(Stop::Busy) => (4, "the HearthSync app is syncing right now; try again shortly".to_string(), "busy"),
+    };
+    // A sync that had to wait already carries its results as JSON.
+    let detail: Value = serde_json::from_str(&error).unwrap_or(Value::Null);
+    if json {
+        let mut out = json!({ "error": kind, "message": if detail.is_null() { json!(error) } else { Value::Null } });
+        if !detail.is_null() {
+            out = json!({ "error": kind, "results": detail["results"] });
+        }
+        println!("{out}");
+    } else if detail.is_null() {
+        eprintln!("hearthsync-cli: {error}");
+    }
+    ExitCode::from(code)
 }

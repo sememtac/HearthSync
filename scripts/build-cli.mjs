@@ -23,8 +23,11 @@ const build = (t) => {
 };
 
 if (triple === "universal-apple-darwin") {
-  // One binary for both Mac architectures, as the universal app needs.
-  const parts = ["aarch64-apple-darwin", "x86_64-apple-darwin"].map(build);
+  // One binary for both Mac architectures, as the universal app needs; Tauri also builds each architecture
+  // on its own first, and wants that architecture's copy for it.
+  const arches = ["aarch64-apple-darwin", "x86_64-apple-darwin"];
+  const parts = arches.map(build);
+  arches.forEach((arch, i) => copyFileSync(parts[i], join(outDir, `hearthsync-cli-${arch}`)));
   run("lipo", ["-create", "-output", out, ...parts]);
 } else {
   copyFileSync(build(triple), out);

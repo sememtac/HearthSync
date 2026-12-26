@@ -41,6 +41,32 @@ The Mac app isn't notarized by Apple, so macOS blocks it the first time:
 3. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to HearthSync.
 4. Open HearthSync again and confirm.
 
+## Command line
+
+`hearthsync-cli` comes with the app, for scripts and AI agents. It's next to `HearthSync.exe` in the install
+directory on Windows, and at `/Applications/HearthSync.app/Contents/MacOS/hearthsync-cli` on macOS (not on the
+PATH; call it by its full path or add it yourself). It works on the app's own settings, sign-ins and sync
+records, so the two always agree; they take turns, never syncing at once.
+
+    hearthsync-cli status                 # storage, sign-in, and each game client's state
+    hearthsync-cli sync [client] [--yes]  # upload or download now, as the app would (WoW must be closed)
+    hearthsync-cli backup <client>        # back up this computer's files
+    hearthsync-cli restore <client> --yes        # load the backup over this computer's files
+    hearthsync-cli remove-backup <client> --yes  # delete the backup
+    hearthsync-cli remove <client> --yes         # delete everything uploaded for the client
+    hearthsync-cli clients [enable|disable <client>]
+    hearthsync-cli storage [set <provider> [--dir <directory>]]
+    hearthsync-cli sign-in | sign-out
+
+Clients are named as in the window (`forever`, `retail`, `classic-era`). Every command takes `--json` and then
+prints one JSON object on stdout. Commands that delete or overwrite need `--yes` (the window asks in a popup);
+`--yes` on `sync` also approves what the "Ask before" settings would hold. Changing the storage or the clients
+works only while the app isn't running (it keeps its settings in memory); change them in its window otherwise.
+
+Exit codes: 0 done; 1 failed; 2 nothing could be done yet (WoW running, another computer playing, approval
+needed, or the app is running for a settings change); 3 not set up (no settings, signed out, unknown client);
+4 busy (the app is syncing right now; try again shortly).
+
 ## Development
 
     cargo test -p hearthsync-core
@@ -52,10 +78,10 @@ starts find it however they're launched.
 
     cargo run -p hearthsync-app
 
-The test CLI drives the same engine by hand:
+The CLI's hidden `dev` command drives the same engine by hand, with its own data and game directories:
 
-    cargo run -p hearthsync-cli -- --client <client_secret.json> sign-in
-    cargo run -p hearthsync-cli -- --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status
+    cargo run -p hearthsync-cli -- dev --client <client_secret.json> sign-in
+    cargo run -p hearthsync-cli -- dev --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status
 
 ## License
 

@@ -1685,8 +1685,8 @@ version = "0.4.0"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
- "getrandom 0.4.4",
  "hearthsync-cloud",
+ "hearthsync-config",
  "hearthsync-core",
  "hearthsync-drive",
  "hearthsync-net",
@@ -1712,8 +1712,11 @@ dependencies = [
  "anyhow",
  "clap",
  "hearthsync-cloud",
+ "hearthsync-config",
  "hearthsync-core",
  "hearthsync-drive",
+ "hearthsync-net",
+ "serde_json",
 ]
 
 [[package]]
@@ -1726,6 +1729,22 @@ dependencies = [
  "serde",
  "serde_json",
  "ureq",
+]
+
+[[package]]
+name = "hearthsync-config"
+version = "0.4.0"
+dependencies = [
+ "anyhow",
+ "dirs 6.0.0",
+ "getrandom 0.4.4",
+ "hearthsync-cloud",
+ "hearthsync-core",
+ "hearthsync-drive",
+ "hearthsync-net",
+ "serde",
+ "serde_json",
+ "sysinfo",
 ]
 
 [[package]]

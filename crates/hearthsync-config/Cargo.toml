@@ -1,0 +1,18 @@
+[package]
+name = "hearthsync-config"
+version = "0.4.0"
+edition = "2024"
+license = "MIT"
+description = "HearthSync's settings, storage providers and data directory, shared by the app and the command line"
+
+[dependencies]
+anyhow = "1.0.105"
+dirs = "6.0.0"
+getrandom = "0.4.4"
+hearthsync-cloud = { version = "0.1.0", path = "../hearthsync-cloud" }
+hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
+hearthsync-drive = { version = "0.1.0", path = "../hearthsync-drive" }
+hearthsync-net = { version = "0.1.0", path = "../hearthsync-net" }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+sysinfo = "0.40.5"
