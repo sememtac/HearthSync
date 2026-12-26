@@ -68,13 +68,21 @@ fn open_settings(app: &AppHandle) {
         let _ = window.set_focus();
         return;
     }
-    let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
+    let mut window = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("HearthSync")
         .theme(Some(tauri::Theme::Dark))
         .decorations(false)
         .inner_size(600.0, 720.0)
-        .min_inner_size(480.0, 480.0)
-        .build();
+        .min_inner_size(480.0, 480.0);
+    // Set the icon explicitly (large and small): otherwise Windows' taskbar falls back to the icon it
+    // cached for the exe's path, which can be an older version's.
+    if let Some(icon) = app.default_window_icon().cloned() {
+        match window.icon(icon) {
+            Ok(with_icon) => window = with_icon,
+            Err(_) => return,
+        }
+    }
+    let _ = window.build();
 }
 
 fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
