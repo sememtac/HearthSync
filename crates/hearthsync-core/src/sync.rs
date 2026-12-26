@@ -81,6 +81,25 @@ pub struct Version {
     pub time: i64,
     /// What it holds, as people read it ("settings", addon names).
     pub parts: Vec<String>,
+    /// Whether it holds the settings (some computers sync addons only).
+    pub settings: bool,
+    /// How many addons it holds.
+    pub addons: usize,
+}
+
+impl Version {
+    fn new<'a>(id: String, kind: VersionKind, computer: String, time: i64, keys: impl Iterator<Item = &'a String>) -> Version {
+        let keys: Vec<&String> = keys.collect();
+        Version {
+            id,
+            kind,
+            computer,
+            time,
+            parts: keys.iter().map(|k| piece_name(k)).collect(),
+            settings: keys.iter().any(|k| k.as_str() == SETTINGS),
+            addons: keys.iter().filter(|k| pieces::addon_name(k).is_some()).count(),
+        }
+    }
 }
 
 #[derive(Serialize, Clone, Copy, Debug, PartialEq)]
@@ -698,31 +717,35 @@ impl<R: Remote> Engine<R> {
         Ok(backup)
     }
 
-    /// Every version of this client that can be gone back to, newest first: the latest sync, earlier uploads,
-    /// spare copies, the backup, and this computer's files from before each recent download.
+    /// Every version of this client that can be gone back to: the latest sync first (what every computer has or
+    /// is getting), then the rest newest first: earlier uploads, spare copies, the backup, and this computer's
+    /// files from before each recent download.
     pub fn history(&self) -> Result<Vec<Version>> {
-        let parts = |pieces: &BTreeMap<String, String>| pieces.keys().map(|k| piece_name(k)).collect::<Vec<_>>();
         let mut out = Vec::new();
         if let Some(latest) = self.remote.head(&self.flavour)?.sync {
-            out.push(Version { id: "latest".into(), kind: VersionKind::Latest, computer: latest.machine.name.clone(), time: latest.created_at, parts: parts(&latest.pieces) });
+            out.push(Version::new("latest".into(), VersionKind::Latest, latest.machine.name, latest.created_at, latest.pieces.keys()));
         }
         if let Some(backup) = self.remote.get_backup(&self.flavour)? {
-            out.push(Version { id: "backup".into(), kind: VersionKind::Backup, computer: backup.machine.name.clone(), time: backup.created_at, parts: parts(&backup.pieces) });
+            out.push(Version::new("backup".into(), VersionKind::Backup, backup.machine.name, backup.created_at, backup.pieces.keys()));
         }
         for (name, copy) in self.remote.list_superseded(&self.flavour)? {
             let kind = if name.starts_with(EARLIER_PREFIX) { VersionKind::EarlierUpload } else { VersionKind::SpareCopy };
-            out.push(Version { id: format!("copy:{name}"), kind, computer: copy.machine.name.clone(), time: copy.created_at, parts: parts(&copy.pieces) });
+            out.push(Version::new(format!("copy:{name}"), kind, copy.machine.name, copy.created_at, copy.pieces.keys()));
         }
         for (dir, time) in self.snapshots()? {
-            let mut parts: Vec<String> = fs::read_dir(&dir)?
+            let mut keys: Vec<String> = fs::read_dir(&dir)?
                 .filter_map(|e| e.ok())
-                .filter_map(|e| snapshot_key(&e.file_name().to_string_lossy()).map(|k| piece_name(&k)))
+                .filter_map(|e| snapshot_key(&e.file_name().to_string_lossy()))
                 .collect();
-            parts.sort();
+            if keys.is_empty() {
+                continue;
+            }
+            keys.sort();
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push(Version { id: format!("local:{name}"), kind: VersionKind::BeforeDownload, computer: self.me.name.clone(), time, parts });
+            out.push(Version::new(format!("local:{name}"), VersionKind::BeforeDownload, self.me.name.clone(), time, keys.iter()));
         }
-        out.sort_by_key(|v| std::cmp::Reverse(v.time));
+        // The latest first whatever its time (a download's snapshot is taken after it), then newest first.
+        out.sort_by_key(|v| (v.kind != VersionKind::Latest, std::cmp::Reverse(v.time)));
         Ok(out)
     }
 
@@ -794,6 +817,7 @@ impl<R: Remote> Engine<R> {
             fs::create_dir_all(&saved)?;
             pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
         }
+        let _ = fs::remove_dir(&saved);
         self.prune_backups()?;
         self.upload_unseen_session(&|_| true)?;
         Ok(())
@@ -821,6 +845,7 @@ impl<R: Remote> Engine<R> {
             fs::create_dir_all(&saved)?;
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
+        let _ = fs::remove_dir(&saved);
         self.prune_backups()?;
         // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
         self.upload_unseen_session(&|_| true)?;
@@ -888,6 +913,8 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&file, &self.flavour_dir, key, &backup)?;
         }
         let applied = todo.len();
+        // Nothing was here to save (a fresh computer): no empty snapshot.
+        let _ = fs::remove_dir(&backups);
         self.prune_backups()?;
 
         // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",

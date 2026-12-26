@@ -696,3 +696,22 @@ fn copy_dir(from: &Path, to: &Path) {
         }
     }
 }
+
+#[test]
+fn history_puts_the_latest_first_and_counts_what_each_version_holds() {
+    use hearthsync_core::sync::VersionKind;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    mac.idle().unwrap(); // the download leaves a before-download snapshot (settings only) on the Mac
+    // Make that snapshot the newest thing of all (a slow download, a clock ahead): the latest still comes first.
+    let backups = mac.data_dir.join("backups");
+    let snapshot = fs::read_dir(&backups).unwrap().next().unwrap().unwrap().path();
+    fs::rename(&snapshot, backups.join(format!("_forever_-{}", pieces::now() + 1000))).unwrap();
+    let history = mac.history().unwrap();
+    assert_eq!(history[0].kind, VersionKind::Latest);
+    assert_eq!(history[1].kind, VersionKind::BeforeDownload);
+    assert!(history[0].settings && history[0].addons == 1, "{:?}", history[0]);
+    assert!(history[1].settings && history[1].addons == 0, "{:?}", history[1]);
+}

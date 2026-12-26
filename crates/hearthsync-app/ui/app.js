@@ -211,7 +211,7 @@ function renderCard(flavour) {
     approve.hidden = false;
     rows(node.querySelector(".approve-text"), [
       s.pendingUpload ? "Ready to upload" : `${s.pendingDownload} has newer settings`,
-      s.pendingChanges?.length ? `Changes: ${partsSummary(s.pendingChanges)}` : "",
+      s.pendingChanges?.length ? `Changes: ${changesSummary(s.pendingChanges)}` : "",
     ]);
     const button = node.querySelector(".approve-button");
     button.textContent = s.pendingUpload ? "Upload" : "Download";
@@ -723,10 +723,20 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && removing) closeRemove();
 });
 
-// "Settings, WeakAuras, Details and 4 more": the parts a version holds or a change touches.
-function partsSummary(parts) {
-  const names = parts.map((p) => (p === "settings" ? "Settings" : p));
-  return names.length > 4 ? `${names.slice(0, 3).join(", ")} and ${names.length - 3} more` : names.join(", ");
+// What a version holds, by count: "Settings and 53 addons", "53 addons, no settings" (some computers sync addons
+// without their settings), "Settings, no addons".
+function contentsSummary(settings, addons) {
+  const count = `${addons} addon${addons === 1 ? "" : "s"}`;
+  if (settings) return addons ? `Settings and ${count}` : "Settings, no addons";
+  return addons ? `${count}, no settings` : "Nothing";
+}
+
+// What a held upload or download changes, by count: "settings and 3 addons", "3 addons", "settings".
+function changesSummary(names) {
+  const settings = names.includes("settings");
+  const addons = names.length - (settings ? 1 : 0);
+  const count = `${addons} addon${addons === 1 ? "" : "s"}`;
+  return [settings ? "settings" : "", addons ? count : ""].filter(Boolean).join(" and ");
 }
 
 // History: every version of a client that can be gone back to, newest first, each loadable after a confirm.
@@ -766,7 +776,10 @@ function historyRow(version) {
   row.className = "modal-row history-row";
   const info = document.createElement("div");
   info.className = "history-info";
-  rows(info, [`${VERSION_KINDS[version.kind] || version.kind}: ${version.computer}, ${longDate(version.time)}`, partsSummary(version.parts)]);
+  rows(info, [
+    `${VERSION_KINDS[version.kind] || version.kind}: ${version.computer}, ${longDate(version.time)}`,
+    contentsSummary(version.settings, version.addons),
+  ]);
   row.append(info);
   if (version.kind !== "latest") {
     const load = document.createElement("button");

@@ -420,7 +420,13 @@ fn history(app: &App, client: &str) -> Res<Value> {
     if !app.json {
         for v in &versions {
             let kind = serde_json::to_value(v.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default();
-            println!("{:44} {:16} {:12} {:12} {}", v.id, kind, v.computer, ago(v.time), v.parts.join(", "));
+            let addons = format!("{} addon{}", v.addons, if v.addons == 1 { "" } else { "s" });
+            let holds = match (v.settings, v.addons) {
+                (true, 0) => "settings, no addons".to_string(),
+                (true, _) => format!("settings and {addons}"),
+                (false, _) => format!("{addons}, no settings"),
+            };
+            println!("{:44} {:16} {:12} {:12} {holds}", v.id, kind, v.computer, ago(v.time));
         }
     }
     Ok(json!({ "client": flavour, "versions": versions }))
