@@ -6,11 +6,11 @@ mod icons;
 mod updater;
 mod worker;
 
+use hearthsync_config::window::{FlavourView, ProviderInfo, SettingsChoice, WindowState};
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Engine, GC_GRACE, Options};
+use hearthsync_core::sync::{Engine, GC_GRACE};
 use hearthsync_core::folder;
-use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use std::sync::mpsc::{Sender, channel};
@@ -133,51 +133,46 @@ fn send(app: &AppHandle) {
 }
 
 #[tauri::command]
-fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
+fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> WindowState {
     let config = shared.config.lock().unwrap().clone();
-    let flavours: Vec<Value> = config
+    let flavours = config
         .flavours
         .iter()
-        .map(|(name, f)| {
-            let addons = config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default();
-            let status = shared.flavours.lock().unwrap().get(name).cloned();
-            json!({
-                "status": status,
-                "name": name,
-                "label": flavour_label(name),
-                "found": config.flavour_dir(name).is_some(),
-                "enabled": f.enabled,
-                "options": f.options,
-                "addons": addons,
-            })
+        .map(|(name, f)| FlavourView {
+            status: shared.flavours.lock().unwrap().get(name).cloned(),
+            name: name.clone(),
+            label: flavour_label(name),
+            found: config.flavour_dir(name).is_some(),
+            enabled: f.enabled,
+            options: f.options.clone(),
+            addons: config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default(),
         })
         .collect();
     let provider = shared.provider();
     let storage = provider.storage().ok();
-    let providers: Vec<Value> = PROVIDERS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
-    json!({
-        "providerId": provider.id(),
-        "providers": providers,
-        "folderPath": config.folder_path,
-        "icloudPath": folder::icloud_dir(),
-        "providerName": provider.name(),
-        "needsSignIn": provider.needs_sign_in(),
-        "unavailable": provider.unavailable(),
-        "signedIn": provider.signed_in(),
-        "location": shared.location.lock().unwrap().clone().unwrap_or_default(),
-        "canRename": storage.as_ref().is_some_and(|s| s.can_rename()),
-        "machineName": config.machine.name,
-        "gameRoot": config.game_root,
-        "flavours": flavours,
-        "paused": config.paused,
-        "askBeforeDownload": config.ask_before_download,
-        "askBeforeUpload": config.ask_before_upload,
-        "autoUpdate": config.auto_update,
-        "foldedSections": config.folded_sections,
-        "version": app.package_info().version.to_string(),
-        "autostart": app.autolaunch().is_enabled().unwrap_or(false),
-        "status": shared.status.lock().unwrap().clone(),
-    })
+    WindowState {
+        provider_id: provider.id().to_string(),
+        providers: PROVIDERS.iter().map(|(id, name)| ProviderInfo { id: id.to_string(), name: name.to_string() }).collect(),
+        folder_path: config.folder_path.clone(),
+        icloud_path: folder::icloud_dir(),
+        provider_name: provider.name().to_string(),
+        needs_sign_in: provider.needs_sign_in(),
+        unavailable: provider.unavailable(),
+        signed_in: provider.signed_in(),
+        location: shared.location.lock().unwrap().clone().unwrap_or_default(),
+        can_rename: storage.as_ref().is_some_and(|s| s.can_rename()),
+        machine_name: config.machine.name.clone(),
+        game_root: config.game_root.clone(),
+        flavours,
+        paused: config.paused,
+        ask_before_download: config.ask_before_download,
+        ask_before_upload: config.ask_before_upload,
+        auto_update: config.auto_update,
+        folded_sections: config.folded_sections.clone(),
+        version: app.package_info().version.to_string(),
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        status: shared.status.lock().unwrap().clone(),
+    }
 }
 
 /// Icon URLs for a flavour's addons, keyed by folder.
@@ -198,25 +193,6 @@ async fn client_icons(app: AppHandle) -> Result<Value, String> {
     tauri::async_runtime::spawn_blocking(move || json!(app.state::<icons::Cache>().for_clients(&flavours)))
         .await
         .map_err(|e| e.to_string())
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct FlavourChoice {
-    name: String,
-    enabled: bool,
-    options: Options,
-}
-
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct SettingsChoice {
-    machine_name: String,
-    flavours: Vec<FlavourChoice>,
-    autostart: bool,
-    ask_before_download: bool,
-    ask_before_upload: bool,
-    auto_update: bool,
 }
 
 #[tauri::command]

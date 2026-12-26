@@ -70,7 +70,7 @@ impl SyncState {
 }
 
 /// One version of a client's files that can be gone back to.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Version {
     /// What `Engine::restore_version` takes: "latest", "backup", "copy:<name>" or "local:<directory>".
     pub id: String,
@@ -102,7 +102,7 @@ impl Version {
     }
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum VersionKind {
     /// The current sync: what every computer has or is getting.
@@ -264,7 +264,7 @@ pub enum Outcome {
     Pending { action: Action, changes: Vec<String> },
 }
 
-#[derive(Serialize, Clone, Copy, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 pub enum Step {
     Checking,
     Uploading,
@@ -272,7 +272,7 @@ pub enum Step {
 }
 
 /// How far a long step has got: piece `piece` of `pieces`, and bytes within that piece.
-#[derive(Serialize, Clone, Debug, PartialEq)]
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Progress {
     pub step: Step,
     pub piece: usize,

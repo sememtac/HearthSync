@@ -3,12 +3,12 @@
 //! It keeps a per-flavour picture for the window and tray: which computer has the latest settings, who is
 //! playing, and what is waiting for the user's OK.
 
+use hearthsync_config::window::FlavourStatus;
 use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Step};
 use hearthsync_core::storage::{Provider, Storage};
-use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError};
@@ -39,36 +39,6 @@ pub enum Job {
     KeepRemote,
     /// Go back to a version from the History window (`Engine::history`'s id).
     RestoreVersion(String),
-}
-
-/// What the window and tray show for one flavour.
-#[derive(Serialize, Clone, Default, Debug)]
-#[serde(rename_all = "camelCase")]
-pub struct FlavourStatus {
-    pub label: String,
-    /// The last thing that happened, in a few words.
-    pub text: String,
-    /// The computer whose settings are the latest on Drive, and when it uploaded them (unix seconds).
-    pub source: Option<String>,
-    pub source_is_me: bool,
-    pub source_time: Option<i64>,
-    /// The computer playing right now, if any.
-    pub playing_on: Option<String>,
-    pub playing_here: bool,
-    /// "upload", or the name of the computer whose settings are waiting to be downloaded.
-    pub pending_upload: bool,
-    pub pending_download: Option<String>,
-    /// The settings guard holds an upload: (files now, files in the last upload).
-    pub pending_smaller: Option<(usize, usize)>,
-    /// What a held upload or download would change, as people read it.
-    pub pending_changes: Vec<String>,
-    /// A check, upload or download in progress.
-    pub progress: Option<Progress>,
-    /// The client's backup on Drive: which computer made it and when (unix seconds).
-    pub backup_machine: Option<String>,
-    pub backup_time: Option<i64>,
-    /// Nothing is on Drive for this client yet: the window suggests a backup before the first upload.
-    pub suggest_backup: bool,
 }
 
 impl Shared {

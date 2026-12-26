@@ -2,6 +2,7 @@
 //! built from them, where the data directory is, and the locks that keep the two from syncing at once.
 
 mod config;
+pub mod window;
 
 pub use config::{Config, FlavourConfig, flavour_label};
 
