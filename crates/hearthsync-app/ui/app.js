@@ -312,17 +312,36 @@ It will overwrite this computer's ${flavour.label} settings and addons.
 }
 
 // The storage picker: which provider, and for a synced folder, which folder.
+// Each provider's icon, used only to identify the service (Google, Dropbox and Microsoft allow that unmodified).
+const PROVIDER_ICONS = {
+  "google-drive": "img/providers/google-drive.png",
+  onedrive: "img/providers/onedrive.png",
+  dropbox: "img/providers/dropbox.png",
+  folder: "img/providers/folder.svg",
+};
+
 function renderStorage() {
-  const select = $("provider-select");
-  select.replaceChildren(
+  $("provider-tiles").replaceChildren(
     ...state.providers.map((p) => {
-      const option = document.createElement("option");
-      option.value = p.id;
-      option.textContent = p.name;
-      return option;
+      const tile = document.createElement("button");
+      tile.className = "provider-tile";
+      tile.setAttribute("role", "radio");
+      tile.setAttribute("aria-checked", String(p.id === state.providerId));
+      tile.classList.toggle("selected", p.id === state.providerId);
+      tile.title = p.id === "folder" ? "Keep settings in a synced folder (iCloud Drive, Dropbox, OneDrive…)" : `Keep settings in ${p.name}`;
+      const icon = document.createElement("img");
+      icon.alt = "";
+      icon.src = PROVIDER_ICONS[p.id] || "";
+      icon.addEventListener("error", () => (icon.hidden = true));
+      const name = document.createElement("span");
+      name.textContent = p.name;
+      tile.append(icon, name);
+      tile.addEventListener("click", () => {
+        if (p.id !== state.providerId) setStorage(p.id);
+      });
+      return tile;
     }),
   );
-  select.value = state.providerId;
   const folder = state.providerId === "folder";
   show($("folder-pick"), folder);
   $("folder-path").textContent = state.folderPath || "No folder chosen";
@@ -351,7 +370,6 @@ async function setStorage(provider, folder) {
   }
 }
 
-$("provider-select").addEventListener("change", (e) => setStorage(e.target.value));
 $("folder-browse").addEventListener("click", async () => {
   const path = await window.__TAURI__.dialog.open({ directory: true, title: "Synced folder" });
   if (path) setStorage("folder", path);
