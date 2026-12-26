@@ -1,0 +1,265 @@
+//! What the settings window can ask the app to do: the commands of its `Request`s, each run on its own thread.
+
+use crate::worker::{Job, Msg, Shared};
+use crate::{icons, window};
+use hearthsync_config::window::{FlavourView, ProviderInfo, Push, SettingsChoice, WindowState};
+use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
+use hearthsync_core::folder;
+use hearthsync_core::game;
+use hearthsync_core::sync::{Engine, GC_GRACE};
+use serde_json::{Value, json};
+use std::path::PathBuf;
+use std::sync::mpsc::Sender;
+use std::sync::{Arc, Mutex};
+use tauri::{AppHandle, Manager};
+use tauri_plugin_autostart::ManagerExt;
+
+/// Runs a command for the window: its result, or a message the window shows.
+pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Result<Value, String> {
+    let text = |key: &str| args.get(key).and_then(Value::as_str).map(str::to_string).ok_or_else(|| format!("{cmd}: no {key}"));
+    let flavour = || text("flavour");
+    let done = |()| Value::Null;
+    match cmd {
+        "get_state" => Ok(json!(get_state(app, shared))),
+        "addon_icons" => addon_icons(shared, &flavour()?).map(|icons| json!(icons)),
+        "client_icons" => Ok(json!(client_icons(app, shared))),
+        "save_settings" => {
+            let settings = serde_json::from_value(args.get("settings").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+            save_settings(app, shared, settings).map(done)
+        }
+        "set_game_root" => set_game_root(shared, &text("path")?).map(done),
+        "sign_in" => {
+            shared.provider().sign_in().map_err(|e| format!("{e:#}"))?;
+            sync_now(app);
+            Ok(Value::Null)
+        }
+        "sign_out" => shared.provider().sign_out().map(done).map_err(|e| e.to_string()),
+        "sync_now" => Ok(done(sync_now(app))),
+        "approve" => Ok(done(send_msg(app, Msg::Approve(flavour()?)))),
+        "rename_location" => rename_location(shared, &text("name")?).map(Value::String),
+        "open_location" => open_location(shared).map(done),
+        "set_storage" => {
+            let folder = args.get("folder").and_then(Value::as_str).map(PathBuf::from);
+            set_storage(app, shared, &text("provider")?, folder).map(done)
+        }
+        "make_backup" => Ok(done(send_msg(app, Msg::Job(Job::Backup, flavour()?)))),
+        "load_backup" => Ok(done(send_msg(app, Msg::Job(Job::Restore, flavour()?)))),
+        "skip_backup_suggestion" => skip_backup_suggestion(app, shared, &flavour()?).map(done),
+        "set_folded_sections" => {
+            let sections: Vec<String> = serde_json::from_value(args.get("sections").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
+            let mut config = shared.config.lock().unwrap().clone();
+            config.folded_sections = sections;
+            save_config(shared, &config).map(done)
+        }
+        "open_page" => open_page(&text("page")?).map(done),
+        "remove_uploads" => remove_uploads(app, shared, &flavour()?).map(done),
+        "remove_backup" => Ok(done(send_msg(app, Msg::Job(Job::RemoveBackup, flavour()?)))),
+        "keep_remote" => Ok(done(send_msg(app, Msg::Job(Job::KeepRemote, flavour()?)))),
+        "history" => history(shared, flavour()?),
+        "restore_version" => Ok(done(send_msg(app, Msg::Job(Job::RestoreVersion(text("id")?), flavour()?)))),
+        _ => Err(format!("Unknown command {cmd}")),
+    }
+}
+
+pub fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
+    config.save(&shared.config_path).map_err(|e| e.to_string())?;
+    *shared.config.lock().unwrap() = config.clone();
+    Ok(())
+}
+
+/// Hands a message to the sync worker.
+pub fn send_msg(app: &AppHandle, msg: Msg) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(msg);
+}
+
+pub fn sync_now(app: &AppHandle) {
+    send_msg(app, Msg::SyncNow);
+}
+
+fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
+    let config = shared.config.lock().unwrap().clone();
+    let flavours = config
+        .flavours
+        .iter()
+        .map(|(name, f)| FlavourView {
+            status: shared.flavours.lock().unwrap().get(name).cloned(),
+            name: name.clone(),
+            label: flavour_label(name),
+            found: config.flavour_dir(name).is_some(),
+            enabled: f.enabled,
+            options: f.options.clone(),
+            addons: config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default(),
+        })
+        .collect();
+    let provider = shared.provider();
+    let storage = provider.storage().ok();
+    WindowState {
+        provider_id: provider.id().to_string(),
+        providers: PROVIDERS.iter().map(|(id, name)| ProviderInfo { id: id.to_string(), name: name.to_string() }).collect(),
+        folder_path: config.folder_path.clone(),
+        icloud_path: folder::icloud_dir(),
+        provider_name: provider.name().to_string(),
+        needs_sign_in: provider.needs_sign_in(),
+        unavailable: provider.unavailable(),
+        signed_in: provider.signed_in(),
+        location: shared.location.lock().unwrap().clone().unwrap_or_default(),
+        can_rename: storage.as_ref().is_some_and(|s| s.can_rename()),
+        machine_name: config.machine.name.clone(),
+        game_root: config.game_root.clone(),
+        flavours,
+        paused: config.paused,
+        ask_before_download: config.ask_before_download,
+        ask_before_upload: config.ask_before_upload,
+        auto_update: config.auto_update,
+        folded_sections: config.folded_sections.clone(),
+        version: app.package_info().version.to_string(),
+        autostart: app.autolaunch().is_enabled().unwrap_or(false),
+        status: shared.status.lock().unwrap().clone(),
+    }
+}
+
+/// Every addon's icon, as a data URL: its own art, a game icon (fetched once and kept), or the question mark.
+fn addon_icons(shared: &Shared, flavour: &str) -> Result<std::collections::BTreeMap<String, String>, String> {
+    let dir = shared.config.lock().unwrap().flavour_dir(flavour).ok_or("no such flavour")?;
+    Ok(icons::CACHE.for_window(&dir, flavour, &shared.data_dir.join("icons")))
+}
+
+/// The game clients' icons, keyed by flavour, from each client's own program.
+fn client_icons(_app: &AppHandle, shared: &Shared) -> std::collections::BTreeMap<String, String> {
+    let config = shared.config.lock().unwrap().clone();
+    let flavours: Vec<(String, PathBuf)> = config.flavours.keys().filter_map(|name| Some((name.clone(), config.flavour_dir(name)?))).collect();
+    icons::CACHE.for_clients(&flavours)
+}
+
+fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    config.reviewed = true;
+    config.ask_before_download = settings.ask_before_download;
+    config.ask_before_upload = settings.ask_before_upload;
+    config.auto_update = settings.auto_update;
+    if !settings.machine_name.trim().is_empty() {
+        config.machine.name = settings.machine_name.trim().to_string();
+    }
+    for choice in settings.flavours {
+        if let Some(f) = config.flavours.get_mut(&choice.name) {
+            f.enabled = choice.enabled;
+            f.options = choice.options;
+        }
+    }
+    save_config(shared, &config)?;
+    let autolaunch = app.autolaunch();
+    let _ = if settings.autostart { autolaunch.enable() } else { autolaunch.disable() };
+    sync_now(app);
+    Ok(())
+}
+
+fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    let root = PathBuf::from(path);
+    if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
+        return Err("No game directories (_retail_, _classic_, …) in that directory.".into());
+    }
+    config.game_root = Some(root);
+    config.refresh_flavours();
+    save_config(shared, &config)
+}
+
+/// Renames the storage directory; every computer keeps finding it.
+fn rename_location(shared: &Shared, name: &str) -> Result<String, String> {
+    let rename = || {
+        let storage = shared.provider().storage()?;
+        storage.rename_location(name)?;
+        let current = storage.location()?;
+        *shared.location.lock().unwrap() = Some(current.clone());
+        Ok::<_, anyhow::Error>(current)
+    };
+    let current = rename().map_err(|e| format!("{e:#}"))?;
+    window::push(Push::State);
+    Ok(current)
+}
+
+/// Opens the storage directory (in the browser for an online provider).
+fn open_location(shared: &Shared) -> Result<(), String> {
+    let open = || {
+        let url = shared.provider().storage()?.location_url()?.ok_or_else(|| anyhow::anyhow!("This storage has no directory to open"))?;
+        open::that(url)?;
+        Ok::<_, anyhow::Error>(())
+    };
+    open().map_err(|e| format!("{e:#}"))
+}
+
+/// Switches the storage: the provider's id, and for a shared directory, the directory. Files don't move; the new
+/// storage starts empty until this computer (or another) uploads.
+fn set_storage(app: &AppHandle, shared: &Shared, provider: &str, folder: Option<PathBuf>) -> Result<(), String> {
+    if !PROVIDERS.iter().any(|(id, _)| *id == provider) {
+        return Err(format!("Unknown storage {provider}"));
+    }
+    let mut config = shared.config.lock().unwrap().clone();
+    if provider == "folder" {
+        if let Some(folder) = folder {
+            if !folder.is_dir() {
+                return Err(format!("{} isn't a directory", folder.display()));
+            }
+            config.folder_path = Some(folder);
+        }
+    }
+    config.provider = provider.to_string();
+    save_config(shared, &config)?;
+    *shared.provider.write().unwrap() = make_provider(&config);
+    *shared.location.lock().unwrap() = None;
+    shared.flavours.lock().unwrap().clear();
+    sync_now(app);
+    Ok(())
+}
+
+/// Opens one of HearthSync's own pages in the browser; the window names a page, never a URL.
+fn open_page(page: &str) -> Result<(), String> {
+    let url = match page {
+        "site" => "https://sememtac.github.io/HearthSync/",
+        "privacy" => "https://sememtac.github.io/HearthSync/privacy.html",
+        _ => return Err(format!("Unknown page {page}")),
+    };
+    open::that(url).map_err(|e| e.to_string())
+}
+
+/// Syncs a client without the suggested first backup.
+fn skip_backup_suggestion(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    if let Some(f) = config.flavours.get_mut(flavour) {
+        f.skip_backup_suggestion = true;
+    }
+    save_config(shared, &config)?;
+    sync_now(app);
+    Ok(())
+}
+
+/// Deletes everything uploaded for a flavour from the storage (the window has already confirmed). Its backup
+/// suggestion comes back, so this computer doesn't upload again before the user decides.
+fn remove_uploads(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    if let Some(f) = config.flavours.get_mut(flavour) {
+        f.skip_backup_suggestion = false;
+    }
+    save_config(shared, &config)?;
+    send_msg(app, Msg::Job(Job::Remove, flavour.to_string()));
+    Ok(())
+}
+
+/// Every version of a client that can be gone back to, newest first, for the History popup.
+fn history(shared: &Shared, flavour: String) -> Result<Value, String> {
+    let config = shared.config.lock().unwrap().clone();
+    let storage = shared.provider().storage().map_err(|e| format!("{e:#}"))?;
+    let flavour_dir = config.flavour_dir(&flavour).ok_or_else(|| "its game directory isn't there".to_string())?;
+    let options = config.flavours.get(&flavour).map(|f| f.options.clone()).unwrap_or_default();
+    let engine = Engine {
+        remote: &*storage,
+        flavour,
+        flavour_dir,
+        data_dir: shared.data_dir.clone(),
+        me: config.machine.clone(),
+        options,
+        progress: None,
+        gc_grace: GC_GRACE,
+    };
+    engine.history().map(|versions| json!(versions)).map_err(|e| format!("{e:#}"))
+}

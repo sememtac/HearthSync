@@ -1,11 +1,14 @@
-//! Replay mode's script, so the window can be put through its states and photographed without the app
-//! (`HEARTHSYNC_WINDOW_TEST=<dir>`, `<dir>/script.txt`, one step per line, `#` comments):
+//! A test script, so the window can be put through its states and photographed: in replay mode
+//! (`HEARTHSYNC_WINDOW_TEST=<dir>`, without the app), or with the app (`HEARTHSYNC_WINDOW_SCRIPT=<dir>`). The
+//! script is `<dir>/script.txt`, one step per line, `#` comments:
 //!
 //! - `wait <ms>`; `shot <name>` saves the window as `<dir>/<name>.png`; `close`.
 //! - `state <file>` shows `<dir>/<file>.json` as the app's state.
 //! - What the user does: `fold <section>`, `pick <tile>`, `history <flavour>`, `pick-version <n>`,
 //!   `confirm <flavour> make|load`, `remove <flavour> all|backup`, `addons <flavour>`, `filter <flavour> <text>`,
-//!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`.
+//!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`, `sync`, `backup <flavour>`, `confirm-yes`,
+//!   `approve <flavour>`.
+//! - `wait-status <text>` waits (up to a minute) for the header's status line to contain the text.
 
 use crate::{App, Confirm, MAIN, Message, SECTIONS, ipc, sleep};
 use hearthsync_config::window::WindowState;
@@ -21,7 +24,7 @@ pub struct Script {
 
 impl Script {
     pub fn load() -> Option<Script> {
-        let dir = ipc::replay_dir()?;
+        let dir = ipc::replay_dir().or_else(|| std::env::var_os("HEARTHSYNC_WINDOW_SCRIPT").map(PathBuf::from))?;
         let text = std::fs::read_to_string(dir.join("script.txt")).ok()?;
         let steps = text.lines().map(str::trim).filter(|l| !l.is_empty() && !l.starts_with('#')).map(String::from).collect();
         Some(Script { dir, steps })
@@ -31,6 +34,9 @@ impl Script {
 pub fn run(app: &mut App, step: usize) -> Task<Message> {
     let Some(script) = &app.script else { return Task::none() };
     let Some(line) = script.steps.get(step).cloned() else { return Task::none() };
+    if app.waited == 0 {
+        eprintln!("script step {step}: {line}");
+    }
     let dir = script.dir.clone();
     let next = Task::done(Message::Script(step + 1));
     let (verb, rest) = line.split_once(' ').unwrap_or((line.as_str(), ""));
@@ -71,6 +77,19 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "hover-portrait" => then(app, Message::PortraitHover(true)),
         "save" => then(app, Message::Save),
         "escape" => then(app, Message::Escape),
+        "sync" => then(app, Message::SyncNow),
+        "backup" => then(app, Message::Ask(rest, Confirm::Make)),
+        "confirm-yes" => then(app, Message::ConfirmYes),
+        "approve" => then(app, Message::Approve(rest)),
+        "wait-status" => {
+            if app.status.contains(&rest) || app.waited > 120 {
+                app.waited = 0;
+                next
+            } else {
+                app.waited += 1;
+                Task::perform(sleep(Duration::from_millis(500)), move |_| Message::Script(step))
+            }
+        }
         "scroll" => operation::scroll_to(MAIN, scrollable::AbsoluteOffset { x: None, y: Some(rest.parse().unwrap_or(0.0)) }).chain(next),
         _ => {
             eprintln!("hearthsync-window: unknown script step {line:?}");
@@ -81,6 +100,7 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
 
 /// Saves a screenshot the script asked for, then goes on.
 pub fn save(app: &mut App, name: &str, next: usize, shot: window::Screenshot) -> Task<Message> {
+    eprintln!("script: screenshot {name} came ({}x{})", shot.size.width, shot.size.height);
     if let Some(script) = &app.script {
         let path = script.dir.join(format!("{name}.png"));
         if let Err(e) = image::save_buffer(&path, &shot.rgba, shot.size.width, shot.size.height, image::ExtendedColorType::Rgba8) {

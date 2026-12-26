@@ -227,6 +227,8 @@ pub struct App {
     pub portrait_hover: bool,
     bench: Option<Bench>,
     script: Option<replay::Script>,
+    /// How many times the script has waited on its current step.
+    pub waited: u32,
 }
 
 /// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up, for 300 frames, writes the
@@ -376,6 +378,7 @@ impl App {
             portrait_hover: false,
             bench,
             script,
+            waited: 0,
         };
         (app, load())
     }

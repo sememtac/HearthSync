@@ -1,21 +1,25 @@
 //! Icons for the window. Addons: each addon's `## IconTexture` TOC line; an addon's own art (TGA, PNG, JPEG in
 //! its folder) is read and sent as a small PNG data URL, while a game icon (Interface\Icons\...) lives in the
-//! game's data files, so the window loads it by name from Blizzard's icon server instead. Clients: the icon of
+//! game's data files, so it comes by name from Blizzard's icon server, fetched once and kept. Clients: the icon of
 //! each flavour's own program, from the exe on Windows or the app bundle on macOS.
 
 use base64::Engine;
 use image::DynamicImage;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Cursor;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 use std::time::SystemTime;
 
 const SIZE: u32 = 32;
 /// Client icons show a little larger, beside the client's name.
 const CLIENT_SIZE: u32 = 48;
 const GAME_ICONS: &str = "https://render.worldofwarcraft.com/us/icons/56";
+/// Addons without an icon get the game's question mark, as in WoW's own addon list.
+const NO_ICON: &str = "https://render.worldofwarcraft.com/us/icons/56/inv_misc_questionmark.jpg";
+
+pub static CACHE: LazyLock<Cache> = LazyLock::new(Cache::default);
 
 /// Decoded icons by file, so reopening the list doesn't decode them again.
 #[derive(Default)]
@@ -181,6 +185,40 @@ impl Cache {
             .collect()
     }
 
+    /// Every addon's icon as a data URL: its own art, its game icon, else the question mark. Game icons are fetched
+    /// from Blizzard's icon server, a few at a time, and kept in `kept`; one that can't be had (offline) falls back
+    /// to the question mark, and an addon is left out when that can't be had either.
+    pub fn for_window(&self, flavour_dir: &Path, flavour: &str, kept: &Path) -> BTreeMap<String, String> {
+        let icons = self.for_flavour(flavour_dir, flavour);
+        let folders = hearthsync_core::game::addon_folders(flavour_dir).unwrap_or_default();
+        let mut remote: BTreeSet<&str> = icons.values().map(String::as_str).filter(|u| u.starts_with("https://")).collect();
+        remote.insert(NO_ICON);
+        let remote: Vec<&str> = remote.into_iter().collect();
+        let mut fetched: HashMap<&str, String> = HashMap::new();
+        for batch in remote.chunks(8) {
+            std::thread::scope(|s| {
+                let jobs: Vec<_> = batch.iter().map(|url| (*url, s.spawn(move || game_icon(kept, url)))).collect();
+                for (url, job) in jobs {
+                    if let Ok(Some(data)) = job.join() {
+                        fetched.insert(url, data);
+                    }
+                }
+            });
+        }
+        folders
+            .into_iter()
+            .filter_map(|folder| {
+                let data = match icons.get(&folder) {
+                    Some(url) if url.starts_with("data:") => Some(url.clone()),
+                    Some(url) => fetched.get(url.as_str()).cloned(),
+                    None => None,
+                }
+                .or_else(|| fetched.get(NO_ICON).cloned())?;
+                Some((folder, data))
+            })
+            .collect()
+    }
+
     /// Image URL per addon folder; addons without a usable icon are left out.
     pub fn for_flavour(&self, flavour_dir: &Path, flavour: &str) -> BTreeMap<String, String> {
         let addons_dir = flavour_dir.join("Interface").join("AddOns");
@@ -201,4 +239,24 @@ impl Cache {
             })
             .collect()
     }
+}
+
+/// A game icon from Blizzard's icon server, as a data URL, kept in `kept` after the first fetch.
+fn game_icon(kept: &Path, url: &str) -> Option<String> {
+    // The file name the URL ends with ("inv_box_01.jpg"), never a path.
+    let name = url.rsplit('/').next().filter(|n| !n.is_empty() && !n.contains(['\\', ':']) && *n != "..")?;
+    let file = kept.join(name);
+    let bytes = match fs::read(&file) {
+        Ok(bytes) => bytes,
+        Err(_) => {
+            let response = hearthsync_net::http::agent().get(url).call().ok()?;
+            if response.status() != 200 {
+                return None;
+            }
+            let bytes = response.into_body().read_to_vec().ok()?;
+            let _ = fs::create_dir_all(kept).and_then(|_| fs::write(&file, &bytes));
+            bytes
+        }
+    };
+    Some(format!("data:image/jpeg;base64,{}", base64::engine::general_purpose::STANDARD.encode(bytes)))
 }
