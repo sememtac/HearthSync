@@ -17,4 +17,12 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p hearthsync-core
-      - run: cargo build -p hearthsync-cli -p hearthsync-app
+      - run: cargo build -p hearthsync-cli
+      # The app's build script wants the CLI it ships (externalBin) on disk. `cargo tauri build` makes the real
+      # one (scripts/build-cli.mjs); for a plain build the debug CLI will do.
+      - shell: bash
+        run: |
+          ext=$([[ $RUNNER_OS == Windows ]] && echo .exe || true)
+          mkdir -p crates/hearthsync-app/binaries
+          cp "target/debug/hearthsync-cli$ext" "crates/hearthsync-app/binaries/hearthsync-cli-$(rustc -vV | sed -n 's/^host: //p')$ext"
+      - run: cargo build -p hearthsync-app
