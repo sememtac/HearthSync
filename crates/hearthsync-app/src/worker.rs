@@ -309,7 +309,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 continue;
             }
 
-            // A client with nothing on Drive yet (a new user): suggest a backup before the first upload. A
+            // A client with nothing in the storage yet (a new user): suggest a backup before the first upload. A
             // session played meanwhile still uploads when WoW quits, since that path isn't held.
             let skip = config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
             if !skip && !now_running && !was_running && due {
@@ -321,12 +321,15 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     status.label = label.clone();
                     status.progress = None;
                     status.suggest_backup = true;
-                    status.text = "Nothing on Drive yet".into();
+                    // "on Dropbox", or "in the folder" for a synced folder (iCloud Drive included).
+                    let place =
+                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in the folder".into() };
+                    status.text = format!("Nothing {place} yet");
                     set_status(format!("{label}: back up first (recommended)"));
                     shared.flavours.lock().unwrap().insert(name.clone(), status);
                     ui.changed();
                     if suggested.insert(name.clone()) {
-                        ui.notify(&title, "Nothing on Drive yet. Back up this computer's files first?");
+                        ui.notify(&title, &format!("Nothing {place} yet. Back up this computer's files first?"));
                         ui.attention();
                     }
                     continue;
