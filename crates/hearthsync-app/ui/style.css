@@ -175,8 +175,9 @@ section.collapsed > :not(h2) { display: none; }
 p { margin: 0 0 8px; }
 .hint { color: var(--muted); font-size: 13px; }
 .version { margin: 10px 6px 0; font-size: 12px; }
-.version a { color: var(--muted); }
-.version a:hover { color: var(--gold); }
+.version-link { margin: 2px 6px 0; font-size: 12px; }
+.version-link a { color: var(--muted); }
+.version-link a:hover { color: var(--gold); }
 .account-text:has(+ .folder-row:not([hidden])) { margin-bottom: 2px; }
 .folder-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .folder-row .hint { margin: 0; }

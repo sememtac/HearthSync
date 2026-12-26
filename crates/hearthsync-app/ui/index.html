@@ -38,8 +38,7 @@
             <code id="folder-path">No directory chosen</code>
             <button id="folder-browse" class="small">Choose…</button>
           </div>
-          <p class="hint">Pick a directory all your computers can reach, like a network share or NAS, and the same
-            one on each. If a sync program carries it, let it finish after quitting WoW.</p>
+          <p class="hint">Pick a directory all your computers can reach, such as network share or NAS.</p>
         </div>
         <p id="storage-hint" class="hint" hidden>Switching storage doesn't move your files: new storage starts empty,
           initial backup is offered.</p>
@@ -91,7 +90,8 @@
         <label class="check"><input id="ask-download" type="checkbox"> Ask before downloading</label>
         <label class="check"><input id="ask-upload" type="checkbox"> Ask before uploading</label>
         <label class="check"><input id="auto-update" type="checkbox"> Install updates automatically</label>
-        <p class="hint version"><span id="version"></span> · <a href="#" id="privacy-link">Privacy policy</a></p>
+        <p id="version" class="hint version"></p>
+        <p class="hint version-link"><a href="#" id="privacy-link">Privacy policy</a></p>
       </div>
     </section>
   </main>
