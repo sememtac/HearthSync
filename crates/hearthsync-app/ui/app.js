@@ -481,7 +481,6 @@ function render() {
   $("version").textContent = `HearthSync ${state.version}`;
   renderStorage();
   const provider = storageName();
-  $("account-heading").textContent = provider;
   $("account-text").textContent = state.unavailable
     ? `Can't use ${provider}: ${state.unavailable}.`
     : !state.needsSignIn
@@ -557,7 +556,7 @@ $("sign-out").addEventListener("click", async () => {
 });
 
 $("browse").addEventListener("click", async () => {
-  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Game folder" });
+  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Game directory" });
   if (!path) return;
   show($("root-error"), false);
   try {
