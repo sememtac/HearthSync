@@ -1,0 +1,302 @@
+//! Widgets iced doesn't have.
+
+use crate::Message;
+use crate::theme::BLACK;
+use iced::advanced::widget::{Operation, Tree, Widget, tree};
+use iced::advanced::{Clipboard, Layout, Renderer as _, Shell, layout, mouse, overlay, renderer};
+use iced::{Border, Color, Element, Event, Length, Rectangle, Size, Vector};
+use std::cell::Cell;
+
+/// Text with the window's 1px black drop shadow: draws its text twice, black 1px down and right, then in its
+/// colour (or, without one, the colour of what holds it: a button's label follows its hover). The shadow takes no
+/// room, as CSS's `text-shadow` doesn't. One paragraph instead of two copies in a `stack`, which also cost a layer
+/// per label (slightly slower frames).
+pub struct Shadowed<'a> {
+    text: Element<'a, Message>,
+    color: Option<Color>,
+}
+
+impl<'a> Shadowed<'a> {
+    pub fn new(text: impl Into<Element<'a, Message>>, color: Option<Color>) -> Self {
+        Shadowed { text: text.into(), color }
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Shadowed<'_> {
+    fn size(&self) -> Size<Length> {
+        self.text.as_widget().size()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.text)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.text));
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let text = self.text.as_widget_mut().layout(&mut tree.children[0], renderer, limits);
+        layout::Node::with_children(text.size(), vec![text])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let text = layout.children().next().expect("the text's layout");
+        let draw = |renderer: &mut iced::Renderer, text_color| {
+            self.text.as_widget().draw(&tree.children[0], renderer, theme, &renderer::Style { text_color }, text, cursor, viewport);
+        };
+        let color = self.color.unwrap_or(style.text_color);
+        // The shadow fades with its text (a disabled client's dimmed rows).
+        renderer.with_translation(Vector::new(1.0, 1.0), |renderer| draw(renderer, Color { a: color.a, ..BLACK }));
+        draw(renderer, color);
+    }
+}
+
+impl<'a> From<Shadowed<'a>> for Element<'a, Message> {
+    fn from(shadowed: Shadowed<'a>) -> Self {
+        Element::new(shadowed)
+    }
+}
+
+/// Makes every redraw repaint the whole window in one pass. The CPU renderer repaints each changed spot on its own,
+/// and when the window scrolls every row moves: dozens of spots a frame, each one redrawing the full-window frame
+/// image (8 fps in the prototype). This draws an empty layer centred on the window's corner, a different size every
+/// frame; the renderer merges changed spots starting from the one nearest that corner, so they all merge into it.
+pub struct Repaint;
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Repaint {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<Cell<bool>>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(Cell::new(false))
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, _limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(Size::ZERO)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        _layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        let odd = tree.state.downcast_ref::<Cell<bool>>();
+        odd.set(!odd.get());
+        let reach = if odd.get() { 10_000.0 } else { 10_001.0 };
+        renderer.with_layer(Rectangle { x: -reach, y: -reach, width: 2.0 * reach, height: 2.0 * reach }, |_| {});
+    }
+}
+
+/// Images at fixed places in the window, drawn pixel for pixel in one layer: the painted frame's pieces.
+pub struct Decor {
+    pieces: Vec<(iced::advanced::image::Handle, Rectangle)>,
+}
+
+impl Decor {
+    pub fn new(pieces: Vec<(iced::advanced::image::Handle, Rectangle)>) -> Self {
+        Decor { pieces }
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fill, Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(limits.max())
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        use iced::advanced::image::{FilterMethod, Image, Renderer as _};
+        let origin = layout.position();
+        for (handle, bounds) in &self.pieces {
+            let mut image = Image::new(handle.clone());
+            image.filter_method = FilterMethod::Nearest;
+            image.snap = true;
+            renderer.draw_image(image, *bounds + Vector::new(origin.x, origin.y), *viewport);
+        }
+    }
+}
+
+impl From<Decor> for Element<'_, Message> {
+    fn from(decor: Decor) -> Self {
+        Element::new(decor)
+    }
+}
+
+/// Its content at least `min` wide, centred (the stylesheet's `min-width` on buttons).
+pub struct MinWidth<'a> {
+    content: Element<'a, Message>,
+    min: f32,
+}
+
+impl<'a> MinWidth<'a> {
+    pub fn new(content: impl Into<Element<'a, Message>>, min: f32) -> Self {
+        MinWidth { content: content.into(), min }
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for MinWidth<'_> {
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Shrink, Length::Shrink)
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        let content = self.content.as_widget_mut().layout(&mut tree.children[0], renderer, &limits.loose());
+        let size = content.size();
+        let width = size.width.max(self.min).min(limits.max().width);
+        let content = content.move_to(iced::Point::new(((width - size.width) / 2.0).max(0.0), 0.0));
+        layout::Node::with_children(Size::new(width, size.height), vec![content])
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let content = layout.children().next().expect("the content's layout");
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, content, cursor, viewport);
+    }
+}
+
+impl<'a> From<MinWidth<'a>> for Element<'a, Message> {
+    fn from(w: MinWidth<'a>) -> Self {
+        Element::new(w)
+    }
+}
+
+/// A 1px black ring just outside its content, taking no room (CSS's `box-shadow: 0 0 0 1px #000` around frames and
+/// buttons); everything else goes straight to the content.
+pub struct Ringed<'a> {
+    content: Element<'a, Message>,
+    radius: f32,
+}
+
+impl<'a> Ringed<'a> {
+    pub fn new(content: impl Into<Element<'a, Message>>, radius: f32) -> Self {
+        Ringed { content: content.into(), radius }
+    }
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for Ringed<'_> {
+    fn size(&self) -> Size<Length> {
+        self.content.as_widget().size()
+    }
+
+    fn size_hint(&self) -> Size<Length> {
+        self.content.as_widget().size_hint()
+    }
+
+    fn children(&self) -> Vec<Tree> {
+        vec![Tree::new(&self.content)]
+    }
+
+    fn diff(&self, tree: &mut Tree) {
+        tree.diff_children(std::slice::from_ref(&self.content));
+    }
+
+    fn layout(&mut self, tree: &mut Tree, renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        self.content.as_widget_mut().layout(&mut tree.children[0], renderer, limits)
+    }
+
+    fn draw(
+        &self,
+        tree: &Tree,
+        renderer: &mut iced::Renderer,
+        theme: &iced::Theme,
+        style: &renderer::Style,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        viewport: &Rectangle,
+    ) {
+        let b = layout.bounds();
+        let ring = Rectangle { x: b.x - 1.0, y: b.y - 1.0, width: b.width + 2.0, height: b.height + 2.0 };
+        renderer.fill_quad(
+            renderer::Quad { bounds: ring, border: Border { color: BLACK, width: 1.0, radius: (self.radius + 1.0).into() }, ..Default::default() },
+            Color::TRANSPARENT,
+        );
+        self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
+    }
+
+    fn operate(&mut self, tree: &mut Tree, layout: Layout<'_>, renderer: &iced::Renderer, operation: &mut dyn Operation) {
+        self.content.as_widget_mut().operate(&mut tree.children[0], layout, renderer, operation);
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        renderer: &iced::Renderer,
+        clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        viewport: &Rectangle,
+    ) {
+        self.content.as_widget_mut().update(&mut tree.children[0], event, layout, cursor, renderer, clipboard, shell, viewport);
+    }
+
+    fn mouse_interaction(&self, tree: &Tree, layout: Layout<'_>, cursor: mouse::Cursor, viewport: &Rectangle, renderer: &iced::Renderer) -> mouse::Interaction {
+        self.content.as_widget().mouse_interaction(&tree.children[0], layout, cursor, viewport, renderer)
+    }
+
+    fn overlay<'b>(
+        &'b mut self,
+        tree: &'b mut Tree,
+        layout: Layout<'b>,
+        renderer: &iced::Renderer,
+        viewport: &Rectangle,
+        translation: Vector,
+    ) -> Option<overlay::Element<'b, Message, iced::Theme, iced::Renderer>> {
+        self.content.as_widget_mut().overlay(&mut tree.children[0], layout, renderer, viewport, translation)
+    }
+}
+
+impl<'a> From<Ringed<'a>> for Element<'a, Message> {
+    fn from(w: Ringed<'a>) -> Self {
+        Element::new(w)
+    }
+}

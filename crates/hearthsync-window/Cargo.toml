@@ -1,0 +1,22 @@
+[package]
+name = "hearthsync-window"
+version = "0.5.0"
+edition = "2024"
+license = "MIT"
+description = "HearthSync's settings window, drawn natively; the tray app starts it"
+
+[[bin]]
+name = "hearthsync-window"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.23.1"
+hearthsync-config = { version = "0.5.0", path = "../hearthsync-config" }
+hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
+iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "crisp", "image", "svg", "advanced", "smol"] }
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = { version = "0.18.0", default-features = false }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+time = { version = "0.3.55", default-features = false, features = ["std", "local-offset"] }
+tiny-skia = { version = "0.11.4", default-features = false, features = ["std", "simd", "png-format"] }

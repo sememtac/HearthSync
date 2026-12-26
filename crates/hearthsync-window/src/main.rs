@@ -1,0 +1,872 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+//! HearthSync's settings window, drawn natively (iced, on the CPU). The tray app starts it and talks to it over
+//! stdin and stdout (`ipc`); it shows what the app reports and asks the app to do what the user chooses.
+
+mod clients;
+mod frame;
+mod ipc;
+mod modals;
+mod replay;
+mod settings;
+mod status;
+mod storage;
+mod theme;
+mod when;
+mod widgets;
+
+use hearthsync_config::window::{FlavourChoice, Push, SettingsChoice, WindowState};
+use hearthsync_core::sync::{Options, Version};
+use iced::widget::{column, container, image, mouse_area, operation, scrollable, space, stack};
+use iced::{Element, Length, Padding, Size, Subscription, Task, window};
+use serde_json::{Value, json};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+use theme::Look;
+
+pub const MAIN: &str = "main";
+/// The sections, in window order, by the names their folds are saved under.
+pub const SECTIONS: [&str; 5] = ["status", "storage", "game", "clients", "config"];
+
+fn main() -> iced::Result {
+    let icon = window::icon::from_file_data(include_bytes!("../../hearthsync-app/icons/128x128.png"), None).ok();
+    iced::application(App::new, App::update, App::view)
+        .subscription(App::subscription)
+        .title("HearthSync")
+        .font(include_bytes!("../assets/fonts/Marcellus-Regular.ttf").as_slice())
+        .default_font(theme::MARCELLUS)
+        .window(window::Settings {
+            size: Size::new(600.0, 720.0),
+            min_size: Some(Size::new(480.0, 480.0)),
+            decorations: false,
+            icon,
+            #[cfg(target_os = "windows")]
+            platform_specific: window::settings::PlatformSpecific {
+                // The thin system border, shadow and rounded corners the old window had.
+                undecorated_shadow: true,
+                corner_preference: window::settings::platform::CornerPreference::Round,
+                ..Default::default()
+            },
+            ..Default::default()
+        })
+        .run()
+}
+
+/// Buttons the user pressed, kept disabled until the app's next picture (it redraws the cards anew).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Click {
+    Approve,
+    KeepRemote,
+    Backup,
+    Skip,
+}
+
+/// The inline confirmation open on a card.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Confirm {
+    /// Replace the existing backup.
+    Make,
+    /// Load the backup onto this computer.
+    Load,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Field {
+    Autostart,
+    AskDownload,
+    AskUpload,
+    AutoUpdate,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum FlavourField {
+    Enabled,
+    Settings,
+    Addons,
+}
+
+/// Unsaved choices in the window; Save sends them.
+#[derive(Debug, Clone, Default)]
+pub struct Edits {
+    pub machine_name: String,
+    pub autostart: bool,
+    pub ask_download: bool,
+    pub ask_upload: bool,
+    pub auto_update: bool,
+    pub flavours: Vec<FlavourEdit>,
+}
+
+#[derive(Debug, Clone)]
+pub struct FlavourEdit {
+    pub name: String,
+    pub enabled: bool,
+    pub settings: bool,
+    pub addons: bool,
+    pub excluded: BTreeSet<String>,
+    /// The addon chooser: open, and its Search text.
+    pub open: bool,
+    pub filter: String,
+}
+
+impl Edits {
+    fn from(state: &WindowState) -> Self {
+        Edits {
+            machine_name: state.machine_name.clone(),
+            autostart: state.autostart,
+            ask_download: state.ask_before_download,
+            ask_upload: state.ask_before_upload,
+            auto_update: state.auto_update,
+            flavours: state
+                .flavours
+                .iter()
+                .map(|f| FlavourEdit {
+                    name: f.name.clone(),
+                    enabled: f.enabled,
+                    settings: f.options.settings,
+                    addons: f.options.addons,
+                    excluded: f.options.excluded_addons.iter().cloned().collect(),
+                    open: false,
+                    filter: String::new(),
+                })
+                .collect(),
+        }
+    }
+
+    fn choice(&self) -> SettingsChoice {
+        SettingsChoice {
+            machine_name: self.machine_name.clone(),
+            autostart: self.autostart,
+            ask_before_download: self.ask_download,
+            ask_before_upload: self.ask_upload,
+            auto_update: self.auto_update,
+            flavours: self
+                .flavours
+                .iter()
+                .map(|f| FlavourChoice {
+                    name: f.name.clone(),
+                    enabled: f.enabled,
+                    options: Options { settings: f.settings, addons: f.addons, excluded_addons: f.excluded.iter().cloned().collect() },
+                })
+                .collect(),
+        }
+    }
+
+    pub fn flavour(&self, name: &str) -> Option<&FlavourEdit> {
+        self.flavours.iter().find(|f| f.name == name)
+    }
+
+    fn flavour_mut(&mut self, name: &str) -> Option<&mut FlavourEdit> {
+        self.flavours.iter_mut().find(|f| f.name == name)
+    }
+}
+
+/// The History popup.
+#[derive(Debug, Clone)]
+pub struct History {
+    pub flavour: String,
+    pub label: String,
+    pub versions: Option<Result<Vec<Version>, String>>,
+    pub pick: Option<usize>,
+}
+
+/// The popup asking before Remove (everything uploaded) or Remove backup.
+#[derive(Debug, Clone)]
+pub struct Removing {
+    pub flavour: String,
+    pub label: String,
+    pub all: bool,
+}
+
+/// The painted frame, shared with the paint task.
+#[derive(Clone)]
+pub struct Painted(pub Arc<frame::Frame>, u64);
+
+impl std::fmt::Debug for Painted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Painted({})", self.1)
+    }
+}
+
+pub struct App {
+    pub state: Option<WindowState>,
+    pub load_error: Option<String>,
+    pub status: String,
+    pub edits: Edits,
+    pub folded: BTreeSet<String>,
+    folds_restored: bool,
+    pub client_icons: HashMap<String, image::Handle>,
+    /// Per flavour, per addon folder.
+    pub addon_icons: HashMap<String, HashMap<String, image::Handle>>,
+    icons_asked: HashSet<String>,
+    pub storage_error: Option<String>,
+    pub storage_hint: bool,
+    pub account_error: Option<String>,
+    pub signing_in: bool,
+    /// The storage directory's new name while it's being renamed.
+    pub folder_edit: Option<String>,
+    pub folder_saving: bool,
+    pub folder_error: Option<String>,
+    pub root_error: Option<String>,
+    pub confirming: Option<(String, Confirm)>,
+    pub clicked: HashSet<(String, Click)>,
+    /// "Later" in the backup popup: hidden until the window opens again.
+    pub backup_later: bool,
+    pub history: Option<History>,
+    pub removing: Option<Removing>,
+    pub saved: bool,
+    saved_count: u64,
+    /// Unix seconds, for "3 min ago".
+    pub now: i64,
+    window: Option<window::Id>,
+    size: Size,
+    scale: f32,
+    painting: u64,
+    pub frame: Option<Arc<frame::Frame>>,
+    pub portrait_hover: bool,
+    bench: Option<Bench>,
+    script: Option<replay::Script>,
+}
+
+/// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up, for 300 frames, writes the
+/// average frame time to <file> and quits.
+struct Bench {
+    out: String,
+    frames: u32,
+    start: Option<Instant>,
+}
+
+#[derive(Debug, Clone)]
+pub enum Message {
+    Loaded(Result<WindowState, String>),
+    Refreshed(Result<WindowState, String>),
+    App(ipc::Event),
+    ClientIcons(Result<BTreeMap<String, String>, String>),
+    AddonIcons(String, Result<BTreeMap<String, String>, String>),
+    /// A command's answer nothing waits for.
+    Done(Result<Value, String>),
+    Tick,
+    Opened(window::Id, Size),
+    Resized(Size),
+    Scale(f32),
+    Painted(Painted),
+    Drag,
+    Close,
+    PortraitHover(bool),
+    OpenPage(&'static str),
+    Escape,
+    Fold(&'static str),
+    Pick(String),
+    BrowseFolder,
+    FolderChosen(Option<PathBuf>),
+    StorageSet(Result<Value, String>),
+    SignIn,
+    SignedIn(Result<Value, String>),
+    SignOut,
+    Reload(Result<Value, String>),
+    RenameStart,
+    RenameInput(String),
+    RenameSave,
+    Renamed(Result<String, String>),
+    RenameCancel,
+    OpenLocation,
+    LocationOpened(Result<Value, String>),
+    BrowseGame,
+    GameChosen(Option<PathBuf>),
+    GameSet(Result<Value, String>),
+    MachineName(String),
+    Toggle(Field),
+    FlavourToggle(String, FlavourField),
+    AddonToggle(String, String),
+    AddonFilter(String, String),
+    AddonList(String),
+    AddonsAll(String, bool),
+    Save,
+    Saved(Result<Value, String>),
+    HideSaved(u64),
+    SyncNow,
+    Approve(String),
+    KeepRemote(String),
+    MakeBackup(String),
+    SkipBackup(String),
+    BackupLater,
+    Ask(String, Confirm),
+    ConfirmYes,
+    ConfirmNo,
+    AskRemove(String, bool),
+    RemoveYes,
+    RemoveNo,
+    OpenHistory(String),
+    HistoryLoaded(String, Result<Vec<Version>, String>),
+    HistoryPick(usize),
+    HistoryYes,
+    HistoryNo,
+    HistoryClose,
+    Frame(Instant),
+    Script(usize),
+    Shot(String, usize, window::Screenshot),
+}
+
+/// Resolves after `d` without holding up the window.
+pub async fn sleep(d: Duration) {
+    let (tx, rx) = iced::futures::channel::oneshot::channel();
+    std::thread::spawn(move || {
+        std::thread::sleep(d);
+        let _ = tx.send(());
+    });
+    let _ = rx.await;
+}
+
+fn load() -> Task<Message> {
+    Task::perform(ipc::call::<WindowState>("get_state", Value::Null), Message::Loaded)
+}
+
+fn send(cmd: &'static str, args: Value) -> Task<Message> {
+    Task::perform(ipc::request(cmd, args), Message::Done)
+}
+
+fn flavour_arg(name: &str) -> Value {
+    json!({ "flavour": name })
+}
+
+/// An icon from the app: a data URL's image (addon art, a game program's icon).
+fn data_url_image(url: &str) -> Option<image::Handle> {
+    use base64::Engine;
+    let data = url.strip_prefix("data:")?.split_once(";base64,")?.1;
+    let bytes = base64::engine::general_purpose::STANDARD.decode(data).ok()?;
+    Some(image::Handle::from_bytes(bytes))
+}
+
+impl App {
+    fn new() -> (Self, Task<Message>) {
+        let bench = std::env::var("HEARTHSYNC_WINDOW_BENCH").ok().map(|out| Bench { out, frames: 0, start: None });
+        let script = replay::Script::load();
+        let app = App {
+            state: None,
+            load_error: None,
+            status: "Loading…".into(),
+            edits: Edits::default(),
+            folded: BTreeSet::new(),
+            folds_restored: false,
+            client_icons: HashMap::new(),
+            addon_icons: HashMap::new(),
+            icons_asked: HashSet::new(),
+            storage_error: None,
+            storage_hint: false,
+            account_error: None,
+            signing_in: false,
+            folder_edit: None,
+            folder_saving: false,
+            folder_error: None,
+            root_error: None,
+            confirming: None,
+            clicked: HashSet::new(),
+            backup_later: false,
+            history: None,
+            removing: None,
+            saved: false,
+            saved_count: 0,
+            now: when::now(),
+            window: None,
+            size: Size::new(600.0, 720.0),
+            scale: 1.0,
+            painting: 0,
+            frame: None,
+            portrait_hover: false,
+            bench,
+            script,
+        };
+        (app, load())
+    }
+
+    /// The label of a flavour, by name.
+    pub fn label(&self, name: &str) -> String {
+        self.state
+            .as_ref()
+            .and_then(|s| s.flavours.iter().find(|f| f.name == name))
+            .map(|f| f.label.clone())
+            .unwrap_or_else(|| name.to_string())
+    }
+
+    /// The tile shown as chosen: iCloud Drive when the shared directory is the iCloud Drive directory.
+    pub fn chosen_tile(&self) -> String {
+        let Some(state) = &self.state else { return String::new() };
+        let in_icloud = match (&state.icloud_path, &state.folder_path) {
+            (Some(icloud), Some(folder)) => icloud.to_string_lossy().to_lowercase() == folder.to_string_lossy().to_lowercase(),
+            _ => false,
+        };
+        if state.provider_id == "folder" && in_icloud { "icloud".into() } else { state.provider_id.clone() }
+    }
+
+    /// The storage's name as people know it ("iCloud Drive" rather than "Shared Directory" for its directory).
+    pub fn storage_name(&self) -> String {
+        if self.chosen_tile() == "icloud" {
+            return "iCloud Drive".into();
+        }
+        self.state.as_ref().map(|s| s.provider_name.clone()).unwrap_or_default()
+    }
+
+    fn set_storage(&mut self, provider: &str, folder: Option<PathBuf>) -> Task<Message> {
+        self.storage_error = None;
+        Task::perform(ipc::request("set_storage", json!({ "provider": provider, "folder": folder })), Message::StorageSet)
+    }
+
+    fn paint(&mut self) -> Task<Message> {
+        self.painting += 1;
+        let (size, scale, id) = (self.size, self.scale, self.painting);
+        Task::perform(async move { Painted(Arc::new(frame::paint(size, scale)), id) }, Message::Painted)
+    }
+
+    fn fetch_icons(&mut self) -> Task<Message> {
+        let Some(state) = &self.state else { return Task::none() };
+        let mut tasks = Vec::new();
+        if self.icons_asked.insert("*clients".into()) {
+            tasks.push(Task::perform(ipc::call::<BTreeMap<String, String>>("client_icons", Value::Null), Message::ClientIcons));
+        }
+        for f in state.flavours.iter().filter(|f| f.found) {
+            if self.icons_asked.insert(f.name.clone()) {
+                let name = f.name.clone();
+                tasks.push(Task::perform(ipc::call::<BTreeMap<String, String>>("addon_icons", flavour_arg(&name)), move |r| {
+                    Message::AddonIcons(name.clone(), r)
+                }));
+            }
+        }
+        Task::batch(tasks)
+    }
+
+    fn update(&mut self, message: Message) -> Task<Message> {
+        match message {
+            Message::Loaded(Ok(state)) => {
+                self.status = state.status.clone();
+                if !self.folds_restored {
+                    self.folds_restored = true;
+                    self.folded = state.folded_sections.iter().cloned().collect();
+                }
+                self.edits = Edits::from(&state);
+                self.clicked.clear();
+                self.load_error = None;
+                self.state = Some(state);
+                return self.fetch_icons();
+            }
+            Message::Loaded(Err(e)) => self.load_error = Some(e),
+            Message::Refreshed(Ok(fresh)) => {
+                // Only the cards, the status line and the storage directory's name: unsaved edits stay.
+                if let Some(state) = &mut self.state {
+                    for f in &mut state.flavours {
+                        if let Some(g) = fresh.flavours.iter().find(|g| g.name == f.name) {
+                            f.status = g.status.clone();
+                        }
+                    }
+                    state.status = fresh.status.clone();
+                    state.location = fresh.location;
+                    self.status = fresh.status;
+                    self.clicked.clear();
+                }
+            }
+            Message::Refreshed(Err(_)) => {}
+            Message::App(ipc::Event::Push(Push::Status(text))) => self.status = text,
+            Message::App(ipc::Event::Push(Push::State)) => {
+                return Task::perform(ipc::call::<WindowState>("get_state", Value::Null), Message::Refreshed);
+            }
+            Message::App(ipc::Event::Push(Push::Focus)) => {
+                if let Some(id) = self.window {
+                    return window::gain_focus(id);
+                }
+            }
+            Message::App(ipc::Event::Gone) => return iced::exit(),
+            Message::ClientIcons(Ok(urls)) => {
+                self.client_icons = urls.iter().filter_map(|(k, v)| Some((k.clone(), data_url_image(v)?))).collect();
+            }
+            Message::AddonIcons(flavour, Ok(urls)) => {
+                let icons = urls.iter().filter_map(|(k, v)| Some((k.clone(), data_url_image(v)?))).collect();
+                self.addon_icons.insert(flavour, icons);
+            }
+            Message::ClientIcons(Err(_)) | Message::AddonIcons(_, Err(_)) | Message::Done(_) => {}
+            Message::Tick => self.now = when::now(),
+            Message::Opened(id, size) => {
+                self.window = Some(id);
+                self.size = size;
+                let start = self.script.as_ref().map(|_| Task::done(Message::Script(0))).unwrap_or_else(Task::none);
+                return Task::batch([window::scale_factor(id).map(Message::Scale), start]);
+            }
+            Message::Resized(size) => {
+                if size != self.size && size.width > 0.0 && size.height > 0.0 {
+                    self.size = size;
+                    return self.paint();
+                }
+            }
+            Message::Scale(scale) => {
+                theme::set_scale(scale);
+                if scale != self.scale || self.frame.is_none() {
+                    self.scale = scale;
+                    return self.paint();
+                }
+            }
+            Message::Painted(Painted(frame, id)) => {
+                if id == self.painting {
+                    self.frame = Some(frame);
+                }
+            }
+            Message::Drag => {
+                if let Some(id) = self.window {
+                    return window::drag(id);
+                }
+            }
+            Message::Close => {
+                if let Some(id) = self.window {
+                    return window::close(id);
+                }
+            }
+            Message::PortraitHover(on) => self.portrait_hover = on,
+            Message::OpenPage(page) => return send("open_page", json!({ "page": page })),
+            Message::Escape => {
+                if self.removing.is_some() {
+                    self.removing = None;
+                } else if self.history.is_some() {
+                    self.history = None;
+                } else if self.folder_edit.is_some() {
+                    self.folder_edit = None;
+                }
+            }
+            Message::Fold(section) => {
+                if !self.folded.remove(section) {
+                    self.folded.insert(section.to_string());
+                }
+                let folded: Vec<&str> = SECTIONS.iter().copied().filter(|s| self.folded.contains(*s)).collect();
+                return send("set_folded_sections", json!({ "sections": folded }));
+            }
+            Message::Pick(id) => {
+                if id == self.chosen_tile() {
+                    return Task::none();
+                }
+                if id == "icloud" {
+                    let path = self.state.as_ref().and_then(|s| s.icloud_path.clone());
+                    return match path {
+                        Some(path) => self.set_storage("folder", Some(path)),
+                        None => {
+                            self.storage_error = Some(if cfg!(target_os = "macos") {
+                                "iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud, then choose it again."
+                            } else {
+                                "iCloud Drive isn't on this computer. Install iCloud for Windows from the Microsoft Store, sign in and turn on iCloud Drive, then choose it again."
+                            }
+                            .into());
+                            Task::none()
+                        }
+                    };
+                }
+                return self.set_storage(&id, None);
+            }
+            Message::BrowseFolder => return Task::perform(pick_directory("Shared directory"), Message::FolderChosen),
+            Message::FolderChosen(Some(path)) => return self.set_storage("folder", Some(path)),
+            Message::FolderChosen(None) | Message::GameChosen(None) => {}
+            Message::StorageSet(Ok(_)) => {
+                self.storage_hint = true;
+                return load();
+            }
+            Message::StorageSet(Err(e)) => self.storage_error = Some(e),
+            Message::SignIn => {
+                self.signing_in = true;
+                self.account_error = None;
+                return Task::perform(ipc::request("sign_in", Value::Null), Message::SignedIn);
+            }
+            Message::SignedIn(result) => {
+                self.signing_in = false;
+                self.account_error = result.err();
+                return load();
+            }
+            Message::SignOut => return Task::perform(ipc::request("sign_out", Value::Null), Message::Reload),
+            Message::Reload(_) => return load(),
+            Message::RenameStart => {
+                self.folder_edit = Some(self.state.as_ref().map(|s| s.location.clone()).unwrap_or_default());
+                self.folder_error = None;
+                return Task::batch([operation::focus(storage::FOLDER_NAME), operation::select_all(storage::FOLDER_NAME)]);
+            }
+            Message::RenameInput(name) => self.folder_edit = Some(name),
+            Message::RenameSave => {
+                if let Some(name) = self.folder_edit.clone() {
+                    self.folder_saving = true;
+                    return Task::perform(ipc::call::<String>("rename_location", json!({ "name": name })), Message::Renamed);
+                }
+            }
+            Message::Renamed(result) => {
+                self.folder_saving = false;
+                match result {
+                    Ok(location) => {
+                        if let Some(state) = &mut self.state {
+                            state.location = location;
+                        }
+                        self.folder_edit = None;
+                        self.folder_error = None;
+                    }
+                    Err(e) => self.folder_error = Some(e),
+                }
+            }
+            Message::RenameCancel => {
+                self.folder_edit = None;
+                self.folder_error = None;
+            }
+            Message::OpenLocation => {
+                self.folder_error = None;
+                return Task::perform(ipc::request("open_location", Value::Null), Message::LocationOpened);
+            }
+            Message::LocationOpened(result) => self.folder_error = result.err(),
+            Message::BrowseGame => return Task::perform(pick_directory("Game directory"), Message::GameChosen),
+            Message::GameChosen(Some(path)) => {
+                self.root_error = None;
+                return Task::perform(ipc::request("set_game_root", json!({ "path": path })), Message::GameSet);
+            }
+            Message::GameSet(Ok(_)) => return load(),
+            Message::GameSet(Err(e)) => self.root_error = Some(e),
+            Message::MachineName(name) => self.edits.machine_name = name,
+            Message::Toggle(field) => {
+                let e = &mut self.edits;
+                let value = match field {
+                    Field::Autostart => &mut e.autostart,
+                    Field::AskDownload => &mut e.ask_download,
+                    Field::AskUpload => &mut e.ask_upload,
+                    Field::AutoUpdate => &mut e.auto_update,
+                };
+                *value = !*value;
+            }
+            Message::FlavourToggle(name, field) => {
+                if let Some(f) = self.edits.flavour_mut(&name) {
+                    let value = match field {
+                        FlavourField::Enabled => &mut f.enabled,
+                        FlavourField::Settings => &mut f.settings,
+                        FlavourField::Addons => &mut f.addons,
+                    };
+                    *value = !*value;
+                }
+            }
+            Message::AddonToggle(name, addon) => {
+                if let Some(f) = self.edits.flavour_mut(&name) {
+                    if !f.excluded.remove(&addon) {
+                        f.excluded.insert(addon);
+                    }
+                }
+            }
+            Message::AddonFilter(name, text) => {
+                if let Some(f) = self.edits.flavour_mut(&name) {
+                    f.filter = text;
+                }
+            }
+            Message::AddonList(name) => {
+                if let Some(f) = self.edits.flavour_mut(&name) {
+                    f.open = !f.open;
+                }
+            }
+            Message::AddonsAll(name, on) => {
+                // The addons shown: all, or those matching Search. Saved with Save, like ticking by hand.
+                let shown: Vec<String> = self
+                    .state
+                    .as_ref()
+                    .and_then(|s| s.flavours.iter().find(|f| f.name == name))
+                    .map(|f| f.addons.clone())
+                    .unwrap_or_default();
+                if let Some(f) = self.edits.flavour_mut(&name) {
+                    let filter = f.filter.to_lowercase();
+                    for addon in shown.into_iter().filter(|a| a.to_lowercase().contains(&filter)) {
+                        if on {
+                            f.excluded.remove(&addon);
+                        } else {
+                            f.excluded.insert(addon);
+                        }
+                    }
+                }
+            }
+            Message::Save => {
+                let settings = serde_json::to_value(self.edits.choice()).unwrap_or(Value::Null);
+                return Task::perform(ipc::request("save_settings", json!({ "settings": settings })), Message::Saved);
+            }
+            Message::Saved(Ok(_)) => {
+                self.saved = true;
+                self.saved_count += 1;
+                let count = self.saved_count;
+                return Task::perform(sleep(Duration::from_secs(2)), move |_| Message::HideSaved(count));
+            }
+            Message::Saved(Err(_)) => {}
+            Message::HideSaved(count) => {
+                if count == self.saved_count {
+                    self.saved = false;
+                }
+            }
+            Message::SyncNow => return send("sync_now", Value::Null),
+            Message::Approve(name) => {
+                self.clicked.insert((name.clone(), Click::Approve));
+                return send("approve", flavour_arg(&name));
+            }
+            Message::KeepRemote(name) => {
+                self.clicked.insert((name.clone(), Click::KeepRemote));
+                return send("keep_remote", flavour_arg(&name));
+            }
+            Message::MakeBackup(name) => {
+                self.clicked.insert((name.clone(), Click::Backup));
+                return send("make_backup", flavour_arg(&name));
+            }
+            Message::SkipBackup(name) => {
+                self.clicked.insert((name.clone(), Click::Skip));
+                return send("skip_backup_suggestion", flavour_arg(&name));
+            }
+            Message::BackupLater => self.backup_later = true,
+            Message::Ask(name, what) => {
+                let has_backup = self.status_of(&name).is_some_and(|s| s.backup_time.is_some());
+                if what == Confirm::Make && !has_backup {
+                    return send("make_backup", flavour_arg(&name));
+                }
+                self.confirming = Some((name, what));
+            }
+            Message::ConfirmYes => {
+                if let Some((name, what)) = self.confirming.take() {
+                    return send(if what == Confirm::Make { "make_backup" } else { "load_backup" }, flavour_arg(&name));
+                }
+            }
+            Message::ConfirmNo => self.confirming = None,
+            Message::AskRemove(name, all) => self.removing = Some(Removing { label: self.label(&name), flavour: name, all }),
+            Message::RemoveYes => {
+                if let Some(r) = self.removing.take() {
+                    return send(if r.all { "remove_uploads" } else { "remove_backup" }, flavour_arg(&r.flavour));
+                }
+            }
+            Message::RemoveNo => self.removing = None,
+            Message::OpenHistory(name) => {
+                self.history = Some(History { label: self.label(&name), flavour: name.clone(), versions: None, pick: None });
+                return Task::perform(ipc::call::<Vec<Version>>("history", flavour_arg(&name)), move |r| {
+                    Message::HistoryLoaded(name.clone(), r)
+                });
+            }
+            Message::HistoryLoaded(name, versions) => {
+                if let Some(history) = self.history.as_mut().filter(|h| h.flavour == name) {
+                    history.versions = Some(versions);
+                }
+            }
+            Message::HistoryPick(i) => {
+                if let Some(history) = &mut self.history {
+                    history.pick = Some(i);
+                }
+            }
+            Message::HistoryNo => {
+                if let Some(history) = &mut self.history {
+                    history.pick = None;
+                }
+            }
+            Message::HistoryYes => {
+                if let Some(history) = self.history.take() {
+                    let version = history.pick.and_then(|i| history.versions.and_then(|v| v.ok()).and_then(|v| v.get(i).cloned()));
+                    if let Some(version) = version {
+                        return send("restore_version", json!({ "flavour": history.flavour, "id": version.id }));
+                    }
+                }
+            }
+            Message::HistoryClose => self.history = None,
+            Message::Frame(at) => {
+                let Some(bench) = &mut self.bench else { return Task::none() };
+                let start = *bench.start.get_or_insert(at);
+                bench.frames += 1;
+                if bench.frames == 300 {
+                    let ms = at.duration_since(start).as_secs_f64() * 1000.0 / 299.0;
+                    let _ = std::fs::write(&bench.out, format!("{ms:.2} ms per frame ({:.0} fps)\n", 1000.0 / ms));
+                    return iced::exit();
+                }
+                let y = if bench.frames % 2 == 1 { 40.0 } else { -40.0 };
+                return operation::scroll_by(MAIN, scrollable::AbsoluteOffset { x: 0.0, y });
+            }
+            Message::Script(step) => return replay::run(self, step),
+            Message::Shot(name, next, shot) => return replay::save(self, &name, next, shot),
+        }
+        Task::none()
+    }
+
+    pub fn status_of(&self, name: &str) -> Option<&hearthsync_config::window::FlavourStatus> {
+        self.state.as_ref()?.flavours.iter().find(|f| f.name == name)?.status.as_ref()
+    }
+
+    fn subscription(&self) -> Subscription<Message> {
+        let mut subs = vec![
+            Subscription::run(ipc::subscription_stream).map(Message::App),
+            window::events().filter_map(|(id, event)| match event {
+                window::Event::Opened { size, .. } => Some(Message::Opened(id, size)),
+                window::Event::Resized(size) => Some(Message::Resized(size)),
+                window::Event::Rescaled(scale) => Some(Message::Scale(scale)),
+                _ => None,
+            }),
+            // Keep "3 min ago" current.
+            iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick),
+            iced::keyboard::listen().filter_map(|event| match event {
+                iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. } => {
+                    Some(Message::Escape)
+                }
+                _ => None,
+            }),
+        ];
+        if self.bench.is_some() {
+            subs.push(window::frames().map(Message::Frame));
+        }
+        Subscription::batch(subs)
+    }
+
+    fn view(&self) -> Element<'_, Message> {
+        let titlebar = stack![
+            mouse_area(container(theme::text("HearthSync", Look::new(13.0, theme::GOLD))).center_x(Length::Fill).center_y(frame::TITLE - 2.0))
+                .on_press(Message::Drag),
+            container(close_button()).align_right(Length::Fill).padding(Padding { top: 4.0, right: 6.0, ..Padding::ZERO }),
+        ];
+        let headband = mouse_area(
+            container(status::header(self))
+                .padding(Padding { top: 4.0, right: 14.0, bottom: 6.0, left: 84.0 })
+                .center_y(frame::HEADBAND)
+                .width(Length::Fill),
+        )
+        .on_press(Message::Drag);
+        let body: Element<'_, Message> = match (&self.state, &self.load_error) {
+            (Some(_), _) => column![
+                status::section(self),
+                storage::section(self),
+                storage::game_section(self),
+                clients::section(self),
+                settings::section(self),
+            ]
+            .into(),
+            (None, Some(e)) => theme::text(e, Look::new(14.0, theme::ERROR)),
+            (None, None) => space().into(),
+        };
+        let main = scrollable(container(body).padding(Padding { top: 10.0, right: 5.0, bottom: 14.0, left: 14.0 }))
+            .direction(theme::scroll_direction())
+            .id(MAIN)
+            .height(Length::Fill)
+            .style(|_, _| theme::scrollbar());
+        let content = column![
+            container(titlebar).height(frame::TITLE),
+            container(headband).height(frame::HEADBAND),
+            container(main).padding(Padding { right: 5.0, ..Padding::ZERO }).height(Length::Fill),
+            settings::footer(self),
+        ];
+        let base: Element<'_, Message> = match &self.frame {
+            Some(frame) => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, frame.size))]).into(),
+            None => container(space()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+                background: Some(iced::Background::Color(theme::BODY)),
+                ..Default::default()
+            })
+            .into(),
+        };
+        let top: Element<'_, Message> = match &self.frame {
+            Some(frame) => widgets::Decor::new(frame.top.clone()).into(),
+            None => space().into(),
+        };
+        let mut layers = vec![base, content.into(), top, status::portrait(self), Element::new(widgets::Repaint)];
+        if let Some(modal) = modals::view(self) {
+            layers.push(modal);
+        }
+        iced::widget::Stack::with_children(layers).into()
+    }
+}
+
+/// The red close box (the window draws its own title strip).
+fn close_button<'a>() -> Element<'a, Message> {
+    theme::tip(theme::close_box(Message::Close), "Close")
+}
+
+/// The system's directory picker.
+async fn pick_directory(title: &'static str) -> Option<PathBuf> {
+    rfd::AsyncFileDialog::new().set_title(title).pick_folder().await.map(|h| h.path().to_path_buf())
+}

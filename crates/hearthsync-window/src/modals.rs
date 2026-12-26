@@ -1,0 +1,169 @@
+//! Popups over the darkened window: the backup recommendation, History, and the question before Remove.
+
+use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button};
+use crate::{App, Message, when};
+use hearthsync_core::sync::VersionKind;
+use iced::widget::{Column, center, column, container, opaque, row, scrollable, space};
+use iced::{Alignment, Background, Element, Length, Padding};
+
+pub fn view(app: &App) -> Option<Element<'_, Message>> {
+    let content = if let Some(removing) = &app.removing {
+        remove(app, removing)
+    } else if let Some(history) = &app.history {
+        history_box(app, history)
+    } else {
+        backup(app)?
+    };
+    let shade = container(center(content).padding(20)).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
+        background: Some(Background::Color(theme::rgba(0x000000, 0.7))),
+        ..Default::default()
+    });
+    Some(opaque(shade))
+}
+
+/// A row in a popup's list, ruled off from the one above.
+fn list_row<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message> {
+    let rule = container(space().height(1)).width(Length::Fill).style(|_| container::Style {
+        background: Some(Background::Color(BRONZE_DARK)),
+        ..Default::default()
+    });
+    column![rule, container(content).padding(Padding { top: 6.0, bottom: 6.0, ..Padding::ZERO })].into()
+}
+
+fn actions<'a>(buttons: Vec<Element<'a, Message>>) -> Element<'a, Message> {
+    let mut line = row![space().width(Length::Fill)].spacing(8);
+    for b in buttons {
+        line = line.push(b);
+    }
+    container(line).padding(Padding { top: 12.0, ..Padding::ZERO }).into()
+}
+
+/// Every client with nothing on the storage yet, each with Back up and Skip. "Later" hides it until the window
+/// opens again; the cards keep the recommendation meanwhile.
+fn backup(app: &App) -> Option<Element<'_, Message>> {
+    if app.backup_later {
+        return None;
+    }
+    let state = app.state.as_ref()?;
+    let list: Vec<_> = state
+        .flavours
+        .iter()
+        .filter(|f| f.enabled && f.status.as_ref().is_some_and(|s| s.suggest_backup && s.progress.is_none()))
+        .collect();
+    if list.is_empty() {
+        return None;
+    }
+    let rows = Column::with_children(list.into_iter().map(|f| {
+        let pressed = app.clicked.contains(&(f.name.clone(), crate::Click::Backup)) || app.clicked.contains(&(f.name.clone(), crate::Click::Skip));
+        list_row(
+            row![
+                container(text(&f.label, Look::new(14.0, WHITE))).width(Length::Fill),
+                wow_button("Back up", Size::Regular, false, (!pressed).then(|| Message::MakeBackup(f.name.clone()))),
+                wow_button("Skip", Size::Regular, false, (!pressed).then(|| Message::SkipBackup(f.name.clone()))),
+            ]
+            .spacing(8)
+            .align_y(Alignment::Center),
+        )
+    }));
+    let body = column![
+        theme::modal_title("Back up first?"),
+        space().height(8),
+        text(
+            format!("Nothing is on {} yet for the games below. We recommend backing up this computer's files first.", app.storage_name()),
+            Look::new(14.0, MUTED),
+        ),
+        space().height(12),
+        rows,
+        actions(vec![wow_button("Later", Size::Regular, false, Some(Message::BackupLater))]),
+    ];
+    Some(theme::modal_box(body, 440.0))
+}
+
+fn kind_name(kind: VersionKind) -> &'static str {
+    match kind {
+        VersionKind::Latest => "Latest",
+        VersionKind::EarlierUpload => "Earlier upload",
+        VersionKind::SpareCopy => "Spare copy",
+        VersionKind::Backup => "Backup",
+        VersionKind::BeforeDownload => "This computer before a download",
+    }
+}
+
+/// Every version of a client that can be gone back to, newest first, each loadable after a confirmation.
+fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Message> {
+    let explain = match &history.versions {
+        None => "Loading…".to_string(),
+        Some(Err(e)) => e.clone(),
+        Some(Ok(v)) if v.is_empty() => "Nothing to go back to yet.".into(),
+        Some(Ok(_)) => "Load any of these onto this computer; your other computers follow. The version it replaces is kept, so this can be undone.".into(),
+    };
+    let mut body = column![theme::modal_title(&format!("{} history", history.label)), space().height(8), text(explain, Look::new(14.0, MUTED)), space().height(12)];
+    if let Some(Ok(versions)) = &history.versions {
+        let list = Column::with_children(versions.iter().enumerate().map(|(i, v)| {
+            // What a version holds, as two rows: "Settings" or "No Settings" (some computers sync addons without
+            // their settings), then "53 addons".
+            let info = column![
+                text(format!("{}: {}, {}", kind_name(v.kind), v.computer, when::long_date(v.time)), Look::new(14.0, WHITE)),
+                rows(
+                    &[
+                        (if v.settings { "Settings" } else { "No Settings" }).to_string(),
+                        format!("{} addon{}", v.addons, if v.addons == 1 { "" } else { "s" }),
+                    ],
+                    Look::new(13.0, MUTED),
+                ),
+            ];
+            let mut line = row![container(info).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
+            if v.kind != VersionKind::Latest {
+                line = line.push(wow_button("Load", Size::Small, false, Some(Message::HistoryPick(i))));
+            }
+            list_row(line)
+        }));
+        body = body.push(container(scrollable(list).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
+        if let Some(v) = history.pick.and_then(|i| versions.get(i)) {
+            let question = format!(
+                "Load the {} from {} ({})? It replaces this computer's {} settings and addons (they're saved first), and your other computers get it next.",
+                kind_name(v.kind).to_lowercase(),
+                v.computer,
+                when::long_date(v.time),
+                history.label
+            );
+            let confirm = column![
+                text(question, Look::new(14.0, WHITE)),
+                row![
+                    space().width(Length::Fill),
+                    wow_button("Load this version", Size::Small, false, Some(Message::HistoryYes)),
+                    wow_button("Cancel", Size::Small, false, Some(Message::HistoryNo)),
+                ]
+                .spacing(6),
+            ]
+            .spacing(6);
+            body = body.push(space().height(8)).push(theme::question_box(confirm, true, Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }));
+        }
+    }
+    let _ = app;
+    body = body.push(actions(vec![wow_button("Close", Size::Regular, false, Some(Message::HistoryClose))]));
+    theme::modal_box(body, 560.0)
+}
+
+fn remove<'a>(app: &'a App, removing: &'a crate::Removing) -> Element<'a, Message> {
+    let storage = app.storage_name();
+    let (title, yes, explain) = if removing.all {
+        (
+            "Remove uploaded files?",
+            "Remove",
+            format!(
+                "This deletes everything HearthSync uploaded for {} from {storage}, including the backup. Files on your computers stay, and your other computers running HearthSync upload theirs again. HearthSync can't undo this.",
+                removing.label
+            ),
+        )
+    } else {
+        ("Remove backup?", "Remove backup", format!("This deletes the {} backup from {storage}. Synced files stay. HearthSync can't undo this.", removing.label))
+    };
+    let body = column![
+        theme::modal_title(title),
+        space().height(8),
+        text(explain, Look::new(14.0, MUTED)),
+        actions(vec![wow_button("Cancel", Size::Regular, false, Some(Message::RemoveNo)), wow_button(yes, Size::Regular, true, Some(Message::RemoveYes))]),
+    ];
+    theme::modal_box(body, 440.0)
+}
