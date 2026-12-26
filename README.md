@@ -118,6 +118,16 @@ starts find it however they're launched.
 
     cargo run -p hearthsync-app
 
+The settings window is its own program (`crates/hearthsync-window`, drawn with iced on the CPU): the app starts it
+from beside its own executable when it's wanted and talks to it over stdin and stdout. The app's build wants the
+programs it ships in `crates/hearthsync-app/binaries/` (`node scripts/build-sidecars.mjs` builds them there, and
+`cargo tauri build` runs it), so a first run is:
+
+    node scripts/build-sidecars.mjs && cargo build -p hearthsync-window && cargo run -p hearthsync-app
+
+`HEARTHSYNC_WINDOW_TEST=<dir>` runs the window alone, answering its requests from `<dir>/<command>.json` and
+playing `<dir>/script.txt` (see `crates/hearthsync-window/src/replay.rs`), which can take screenshots.
+
 The CLI's hidden `dev` command drives the same engine by hand, with its own data and game directories:
 
     cargo run -p hearthsync-cli -- dev --client <client_secret.json> sign-in
@@ -126,7 +136,7 @@ The CLI's hidden `dev` command drives the same engine by hand, with its own data
 ## License
 
 MIT, see [LICENSE](LICENSE). Includes the Marcellus font by Astigmatic, under the SIL Open Font License 1.1
-([crates/hearthsync-app/ui/fonts/Marcellus-OFL.txt](crates/hearthsync-app/ui/fonts/Marcellus-OFL.txt)).
+([crates/hearthsync-window/assets/fonts/Marcellus-OFL.txt](crates/hearthsync-window/assets/fonts/Marcellus-OFL.txt)).
 
 The storage icons are the services' own, used unmodified (Google Drive's resized). HearthSync is a fan project,
 not made or endorsed by Blizzard Entertainment; World of Warcraft is a trademark of Blizzard Entertainment, Inc.

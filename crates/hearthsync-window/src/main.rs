@@ -819,6 +819,12 @@ impl App {
                 iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. } => {
                     Some(Message::Escape)
                 }
+                // Cmd+W closes a window on the Mac.
+                iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. }
+                    if cfg!(target_os = "macos") && modifiers.command() && c.as_str() == "w" =>
+                {
+                    Some(Message::Close)
+                }
                 _ => None,
             }),
         ];
