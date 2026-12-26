@@ -20,7 +20,7 @@
 
   <main class="doc">
     <h1>Privacy policy</h1>
-    <p class="doc-date">Effective 25 December 2026</p>
+    <p class="doc-date">Effective 26 December 2026</p>
 
     <p>HearthSync is a free, open-source desktop app for Windows and macOS that keeps World of Warcraft settings and
       addons in step between your computers. This page explains what it does and doesn't do with your data. The
@@ -29,36 +29,47 @@
 
     <h2>What HearthSync handles</h2>
     <ul>
-      <li><b>Your World of Warcraft settings:</b> the game's <code>WTF/Account</code> folder, which holds your addons'
-        saved settings, each character's list of enabled addons, and the game's own caches stored there.
-        <code>Config.wtf</code> (graphics and sound) is never read for syncing.</li>
-      <li><b>Your addon folders</b>, unless you turn addons off or leave some out in the app's settings.</li>
-      <li><b>A small status file</b> per game client: the name you give each computer, when it last uploaded or
-        started playing, and fingerprints (hashes) of the files, so computers can tell what changed.</li>
+      <li><b>Your World of Warcraft settings:</b> the game's <code>WTF/Account</code> directory, which holds your
+        addons' saved settings, each character's list of enabled addons, and the game's own caches stored there.
+        <code>Config.wtf</code> (graphics and sound) is never synced.</li>
+      <li><b>Your addon directories</b>, unless you turn addons off or leave some out in the app.</li>
+      <li><b>A small status file</b> per game client: the name you give each computer, which computer is playing,
+        when it last uploaded, and fingerprints (hashes) of the files, so computers can tell what changed.</li>
+      <li><b>Earlier copies:</b> when a newer login elsewhere cuts a session short, that session is kept as a spare
+        copy (the five newest are kept).</li>
       <li><b>Backups</b> you make on request, in the same storage.</li>
     </ul>
 
     <h2>Where it goes</h2>
-    <p>Only to the storage you choose in the app, signed in with your own account:</p>
+    <p>Only to the storage you choose in the app:</p>
     <ul>
-      <li><b>Google Drive:</b> a "HearthSync" folder in your Drive. HearthSync asks only for the
+      <li><b>Google Drive:</b> a "HearthSync" directory in your Drive. HearthSync asks only for the
         <code>drive.file</code> permission, so it can see and change only the files it created, nothing else in your
         Drive.</li>
-      <li><b>OneDrive:</b> the <code>Apps/HearthSync</code> folder, with the app-folder permission
+      <li><b>OneDrive:</b> the <code>Apps/HearthSync</code> directory, with the app-folder permission
         (<code>Files.ReadWrite.AppFolder</code>), so it can't see the rest of your OneDrive.</li>
-      <li><b>Dropbox:</b> the <code>Apps/HearthSync</code> folder, with app-folder access, so it can't see the rest
-        of your Dropbox.</li>
-      <li><b>iCloud Drive, or another synced folder</b> on your computer. HearthSync writes there; the
-        program that syncs that folder handles it from then on.</li>
+      <li><b>Dropbox:</b> the <code>Apps/HearthSync</code> directory, with app-folder access, so it can't see the rest
+        of your Dropbox. Dropbox gives every app basic account information; HearthSync doesn't read or keep it.</li>
+      <li><b>iCloud Drive:</b> a "HearthSync" directory in your iCloud Drive directory on your computer. HearthSync
+        writes there as it would to any directory; iCloud carries the files to your other devices.</li>
+      <li><b>A shared directory</b> you choose: a network share, a NAS, or a directory a sync program keeps in step.
+        HearthSync writes a "HearthSync" directory there; whoever runs that share or program handles it from then
+        on.</li>
     </ul>
     <p>HearthSync never sends your files, settings or account details to its developer or to anyone else. There are
-      no HearthSync accounts, no analytics, no tracking and no advertising.</p>
+      no HearthSync accounts, no analytics, no tracking and no advertising. Your files are also subject to the
+      privacy policy of the storage you choose:
+      <a href="https://policies.google.com/privacy">Google</a>,
+      <a href="https://privacy.microsoft.com/privacystatement">Microsoft</a>,
+      <a href="https://www.dropbox.com/privacy">Dropbox</a>,
+      <a href="https://www.apple.com/legal/privacy/">Apple</a>.</p>
 
     <h2>Sign-in</h2>
-    <p>You sign in to Google, Microsoft or Dropbox on their own pages, in your browser; HearthSync never sees your
-      password. The sign-in they give back (a refresh token) is kept on your computer: in Windows Credential Manager
-      on Windows, and in a file only your user account can read on macOS. It's used only to talk to that provider.
-      Signing out in the app deletes it.</p>
+    <p>For Google Drive, OneDrive and Dropbox you sign in on the provider's own page, in your browser; HearthSync
+      never sees your password. The sign-in they give back (a refresh token) is kept on your computer: in Windows
+      Credential Manager on Windows, and in a file only your user account can read on macOS. It's used only to talk to
+      that provider, over encrypted (HTTPS) connections. Signing out in the app deletes it. iCloud Drive and shared
+      directories need no sign-in in HearthSync.</p>
 
     <h2>Other connections</h2>
     <ul>
@@ -66,21 +77,29 @@
         installs off). GitHub sees that request like any download.</li>
       <li><b>Addon icons:</b> to show icons in the addon list, HearthSync may load icon images from Blizzard's
         public icon server (<code>render.worldofwarcraft.com</code>), which sees the icon names requested.</li>
+      <li><b>Links:</b> the hearthstone picture and the Privacy policy link open this website in your browser, only
+        when you click them.</li>
     </ul>
 
     <h2>On your computer</h2>
     <p>HearthSync keeps its settings, a record of what it last synced, and copies of files it replaced (the last ten
-      downloads) in its data folder on your computer. Uninstalling HearthSync and deleting that folder removes
+      downloads) in its data directory on your computer. Uninstalling HearthSync and deleting that directory removes
       them.</p>
 
-    <h2>Removing your data</h2>
+    <h2>How long it's kept, and removing it</h2>
+    <p>Your files stay in your storage until you remove them. To remove them:</p>
     <ul>
-      <li>Delete the HearthSync folder from your storage (for example from Google Drive's website).</li>
-      <li>Sign out in the app, and revoke HearthSync's access in your account:
+      <li><b>In the app:</b> <b>Remove</b> on a game client deletes everything HearthSync uploaded for it, backup
+        included; <b>Remove backup</b> deletes just its backup.</li>
+      <li><b>In your storage:</b> delete the HearthSync directory (for example on Google Drive's website, or
+        <code>Apps/HearthSync</code> in OneDrive or Dropbox).</li>
+      <li><b>Access:</b> sign out in the app, and revoke HearthSync's access in your account:
         <a href="https://myaccount.google.com/connections">Google</a>,
         <a href="https://account.live.com/consent/Manage">Microsoft</a>,
         <a href="https://www.dropbox.com/account/connected_apps">Dropbox</a>.</li>
     </ul>
+    <p>Google Drive and shared directories delete files straight away; OneDrive, Dropbox and iCloud Drive may keep
+      deleted files in their own recycle bin for a while.</p>
 
     <h2>Google user data</h2>
     <p>HearthSync's use and transfer of information received from Google APIs to any other app will adhere to the
