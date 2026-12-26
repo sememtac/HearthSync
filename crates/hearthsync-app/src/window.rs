@@ -8,22 +8,36 @@ use crate::worker::Shared;
 use hearthsync_config::window::{FromApp, Push, Reply, ReplyResult, Request};
 use std::io::{BufRead, BufReader, Write};
 use std::process::{ChildStdin, Command, Stdio};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use tauri::{AppHandle, Manager};
 
-/// The window program while it runs. Its stdin closing (taken here) ends it.
+/// The window program while it runs: lines for it go to a thread that writes them to its stdin, so the sync
+/// worker's pushes never wait on the window. Dropping the sender (taken here) closes that stdin, which ends it.
 struct Link {
     pid: u32,
-    stdin: Mutex<Option<ChildStdin>>,
+    out: Mutex<Option<Sender<String>>>,
 }
 
 static LINK: Mutex<Option<Arc<Link>>> = Mutex::new(None);
 
 impl Link {
+    fn new(pid: u32, mut stdin: ChildStdin) -> Link {
+        let (tx, rx) = channel::<String>();
+        std::thread::spawn(move || {
+            for line in rx {
+                if writeln!(stdin, "{line}").and_then(|_| stdin.flush()).is_err() {
+                    break;
+                }
+            }
+        });
+        Link { pid, out: Mutex::new(Some(tx)) }
+    }
+
     fn send(&self, message: &FromApp) {
         let Ok(line) = serde_json::to_string(message) else { return };
-        if let Some(stdin) = self.stdin.lock().unwrap().as_mut() {
-            let _ = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
+        if let Some(out) = self.out.lock().unwrap().as_ref() {
+            let _ = out.send(line);
         }
     }
 }
@@ -62,7 +76,7 @@ pub fn open(app: &AppHandle) {
         }
     };
     let (Some(stdin), Some(stdout)) = (child.stdin.take(), child.stdout.take()) else { return };
-    let link = Arc::new(Link { pid: child.id(), stdin: Mutex::new(Some(stdin)) });
+    let link = Arc::new(Link::new(child.id(), stdin));
     allow_foreground(link.pid);
     *slot = Some(link.clone());
     let app = app.clone();
@@ -98,7 +112,7 @@ pub fn open(app: &AppHandle) {
 /// replaces that program.
 pub fn close() {
     let Some(link) = LINK.lock().unwrap().clone() else { return };
-    link.stdin.lock().unwrap().take();
+    link.out.lock().unwrap().take();
     for _ in 0..50 {
         if LINK.lock().unwrap().is_none() {
             return;
