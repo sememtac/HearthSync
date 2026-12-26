@@ -5,7 +5,7 @@ use crate::errors::{ErrorKind, StorageError};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -78,6 +78,12 @@ pub fn files(flavour_dir: &Path, key: &str) -> Result<Vec<(String, PathBuf)>> {
 #[derive(Serialize, Deserialize, Default)]
 pub struct HashCache {
     files: HashMap<String, (u64, u128, String)>,
+    /// Files looked at in this scan; the others are gone and drop out on save.
+    #[serde(skip)]
+    seen: HashSet<String>,
+    /// Whether anything changed since loading, so an unchanged cache isn't written again.
+    #[serde(skip)]
+    changed: bool,
 }
 
 impl HashCache {
@@ -85,14 +91,25 @@ impl HashCache {
         fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
+    /// Writes the cache after a full scan: files not seen in it are gone and drop out; nothing is written
+    /// when nothing changed.
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        let before = self.files.len();
+        let seen = &self.seen;
+        self.files.retain(|rel, _| seen.contains(rel));
+        if !self.changed && self.files.len() == before && path.exists() {
+            return Ok(());
+        }
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        Ok(fs::write(path, serde_json::to_vec(self)?)?)
+        fs::write(path, serde_json::to_vec(self)?)?;
+        self.changed = false;
+        Ok(())
     }
 
     fn file_hash(&mut self, rel: &str, path: &Path) -> Result<String> {
+        self.seen.insert(rel.to_string());
         let meta = fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
         let mtime = meta.modified()?.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
         if let Some((size, time, hash)) = self.files.get(rel) {
@@ -112,6 +129,7 @@ impl HashCache {
         }
         let hash = hex::encode(hasher.finalize());
         self.files.insert(rel.to_string(), (meta.len(), mtime, hash.clone()));
+        self.changed = true;
         Ok(hash)
     }
 

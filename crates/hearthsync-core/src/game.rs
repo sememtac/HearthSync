@@ -1,8 +1,11 @@
 //! The game install on disk: flavour folders, addon folders, and whether WoW is running.
 
 use anyhow::{Context, Result};
+use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{LazyLock, Mutex};
+use std::time::{Duration, Instant};
 
 /// Where World of Warcraft may be installed: folders holding `_retail_`, `_classic_` and so on. On Windows
 /// the Battle.net installer records it in the uninstall list; otherwise the default location. The user can
@@ -67,18 +70,46 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
 /// Whether a WoW client from this flavour folder is running. The game only writes SavedVariables when the
 /// player logs out or exits, so nothing is read or replaced while it runs.
 pub fn wow_running(flavour_dir: &Path) -> bool {
-    use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
-    // If the process list can't be read, assume the game is running: waiting is safe, overwriting isn't.
-    let Ok(mut sys) = System::new() else { return true };
-    sys.refresh_processes_specifics(
-        ProcessesToUpdate::All,
-        true,
-        ProcessRefreshKind::nothing().with_exe(UpdateKind::Always),
-    );
     let dir = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
-    sys.processes().values().any(|p| {
-        p.exe()
-            .and_then(|exe| fs::canonicalize(exe).ok())
-            .is_some_and(|exe| exe.starts_with(&dir))
-    })
+    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    // If the process list can't be read, assume the game is running: waiting is safe, overwriting isn't.
+    let Some(mut programs) = running.programs() else { return true };
+    programs.any(|exe| exe.starts_with(&dir))
+}
+
+/// The programs running now, shared by every check (every client, every few seconds): the list is refreshed at
+/// most once a second, and a program's path is looked up once in its life rather than on every check.
+struct Running {
+    sys: Option<sysinfo::System>,
+    /// Each process's program (its canonical path), by process id and start time (ids get reused).
+    programs: HashMap<(sysinfo::Pid, u64), Option<PathBuf>>,
+    refreshed: Option<Instant>,
+}
+
+static RUNNING: LazyLock<Mutex<Running>> =
+    LazyLock::new(|| Mutex::new(Running { sys: None, programs: HashMap::new(), refreshed: None }));
+
+impl Running {
+    fn programs(&mut self) -> Option<impl Iterator<Item = &PathBuf>> {
+        use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+        if self.sys.is_none() {
+            self.sys = Some(System::new().ok()?);
+        }
+        let sys = self.sys.as_mut()?;
+        if self.refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
+            sys.refresh_processes_specifics(
+                ProcessesToUpdate::All,
+                true,
+                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
+            );
+            let live: HashMap<(sysinfo::Pid, u64), &sysinfo::Process> =
+                sys.processes().iter().map(|(pid, p)| ((*pid, p.start_time()), p)).collect();
+            self.programs.retain(|key, _| live.contains_key(key));
+            for (key, process) in live {
+                self.programs.entry(key).or_insert_with(|| process.exe().and_then(|exe| fs::canonicalize(exe).ok()));
+            }
+            self.refreshed = Some(Instant::now());
+        }
+        Some(self.programs.values().flatten())
+    }
 }

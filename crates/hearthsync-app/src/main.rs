@@ -68,7 +68,10 @@ fn open_settings(app: &AppHandle) {
         .theme(Some(tauri::Theme::Dark))
         .decorations(false)
         .inner_size(600.0, 720.0)
-        .min_inner_size(480.0, 480.0);
+        .min_inner_size(480.0, 480.0)
+        // Windows: draw on the CPU. This plain window doesn't need the GPU, and WebView2's GPU helper alone took
+        // ~160 MB of the ~290 MB the open window used. (The first three flags are the ones Tauri sets by default.)
+        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-gpu");
     // Set the icon explicitly (large and small): otherwise Windows' taskbar falls back to the icon it
     // cached for the exe's path, which can be an older version's.
     if let Some(icon) = app.default_window_icon().cloned() {
