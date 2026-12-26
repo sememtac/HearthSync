@@ -14,7 +14,7 @@
 //! file iCloud has moved off the Mac, is "busy" and the sync tries again later, quietly.
 
 use crate::errors::{ErrorKind, StorageError, damaged};
-use crate::storage::{Provider, Storage};
+use crate::storage::{self, Provider, Storage};
 use crate::sync::{Head, Remote, SyncState};
 use anyhow::{Result, bail};
 use std::collections::BTreeSet;
@@ -71,21 +71,43 @@ fn read_error(path: &Path, e: std::io::Error) -> anyhow::Error {
     StorageError::new(kind, format!("reading {}: {e}", path.display())).into()
 }
 
-/// A piece's file name is its 64-character hash; anything else in the folder is someone else's. iCloud's
-/// stub for a piece moved off the Mac (".<hash>.zip.icloud") counts as the piece.
+/// A piece's hash from its file name, counting iCloud's stub for a piece moved off the Mac
+/// (".<hash>.zip.icloud") as the piece.
 fn piece_hash(name: &str) -> Option<&str> {
-    let name = name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")).unwrap_or(name);
-    let hash = name.strip_suffix(".zip")?;
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+    storage::piece_hash(name.strip_prefix('.').and_then(|n| n.strip_suffix(".icloud")).unwrap_or(name))
+}
+
+/// Deletes a file; fine when it's already gone.
+fn remove_if_there(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+        _ => Ok(()),
+    }
+}
+
+/// The paths in a directory; none when it isn't there.
+fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
+    match fs::read_dir(dir) {
+        Ok(list) => Ok(list.filter_map(|e| e.ok().map(|e| e.path())).collect()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(e.into()),
+    }
 }
 
 impl FolderRemote {
+    /// Where `path`/`sub` is, without creating it: reads of a directory that isn't there find nothing. Fails when
+    /// the chosen directory itself is gone (an unplugged share), so that isn't taken for empty storage.
     fn dir(&self, path: &str, sub: &str) -> Result<PathBuf> {
-        let dir = path.split('/').fold(self.0.clone(), |p, part| p.join(part)).join(sub);
-        fs::create_dir_all(&dir).map_err(|e| {
-            let kind = if self.0.exists() { ErrorKind::Other } else { ErrorKind::NotFound };
-            StorageError::new(kind, format!("{}: {e}", dir.display()))
-        })?;
+        if self.0.parent().is_some_and(|chosen| !chosen.is_dir()) {
+            bail!(StorageError::new(ErrorKind::NotFound, format!("can't reach {}", self.0.display())));
+        }
+        Ok(path.split('/').fold(self.0.clone(), |p, part| p.join(part)).join(sub))
+    }
+
+    /// The same, created for writing.
+    fn made_dir(&self, path: &str, sub: &str) -> Result<PathBuf> {
+        let dir = self.dir(path, sub)?;
+        fs::create_dir_all(&dir).map_err(|e| StorageError::new(ErrorKind::Other, format!("{}: {e}", dir.display())))?;
         Ok(dir)
     }
 }
@@ -95,12 +117,12 @@ impl Remote for FolderRemote {
         Ok(read_json(&self.dir(flavour, "")?.join("head.json"))?.unwrap_or_default())
     }
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        write_atomic(&self.dir(flavour, "")?.join("head.json"), &serde_json::to_vec_pretty(head)?)
+        write_atomic(&self.made_dir(flavour, "")?.join("head.json"), &serde_json::to_vec_pretty(head)?)
     }
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
-        Ok(fs::read_dir(self.dir(flavour, "pieces")?)?
-            .filter_map(|e| e.ok())
-            .filter_map(|e| piece_hash(&e.file_name().to_string_lossy()).map(str::to_string))
+        Ok(entries(&self.dir(flavour, "pieces")?)?
+            .iter()
+            .filter_map(|p| piece_hash(&p.file_name()?.to_string_lossy()).map(str::to_string))
             .collect())
     }
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
@@ -115,7 +137,7 @@ impl Remote for FolderRemote {
         Ok(())
     }
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let dest = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
+        let dest = self.made_dir(flavour, "pieces")?.join(format!("{hash}.zip"));
         let tmp = dest.with_extension("hearthsync-tmp");
         let n = fs::copy(src, &tmp)?;
         fs::rename(&tmp, &dest)?;
@@ -124,59 +146,39 @@ impl Remote for FolderRemote {
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         let path = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
-        // The piece, or the stub iCloud left when it moved the piece off the Mac.
-        for file in [icloud_stub(&path), path] {
-            match fs::remove_file(&file) {
-                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e.into()),
-                _ => {}
-            }
-        }
-        Ok(())
+        // The piece, and the stub iCloud left if it moved the piece off the Mac.
+        remove_if_there(&icloud_stub(&path))?;
+        remove_if_there(&path)
     }
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        write_atomic(&self.dir(flavour, "superseded")?.join(format!("{name}.json")), &serde_json::to_vec(sync)?)
+        write_atomic(&self.made_dir(flavour, "superseded")?.join(format!("{name}.json")), &serde_json::to_vec(sync)?)
     }
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
         let mut out = Vec::new();
-        for entry in fs::read_dir(self.dir(flavour, "superseded")?)? {
-            let path = entry?.path();
+        for path in entries(&self.dir(flavour, "superseded")?)? {
             let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
             // A spare copy iCloud moved off the Mac still holds on to its pieces: stop the cleanup for now.
             if file.starts_with('.') && file.ends_with(".json.icloud") {
                 bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
             }
-            if path.extension().is_none_or(|x| x != "json") {
-                continue;
-            }
-            let Some(name) = path.file_stem().map(|n| n.to_string_lossy().into_owned()) else { continue };
-            // A damaged spare copy is skipped rather than blocking the cleanup; any other failure stops it, so
-            // a copy that merely couldn't be read doesn't lose its pieces.
-            match read_json::<SyncState>(&path) {
-                Ok(Some(sync)) => out.push((name, sync)),
-                Ok(None) => {}
-                Err(e) if crate::errors::kind_of(&e) == ErrorKind::Damaged => {}
-                Err(e) => return Err(e),
+            let Some(name) = file.strip_suffix(".json") else { continue };
+            if let Some(sync) = storage::skip_damaged(read_json::<SyncState>(&path))? {
+                out.push((name.to_string(), sync));
             }
         }
         Ok(out)
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        match fs::remove_file(self.dir(flavour, "superseded")?.join(format!("{name}.json"))) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        remove_if_there(&self.dir(flavour, "superseded")?.join(format!("{name}.json")))
     }
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
         read_json(&self.dir(flavour, "backup")?.join("backup.json"))
     }
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
-        write_atomic(&self.dir(flavour, "backup")?.join("backup.json"), &serde_json::to_vec_pretty(backup)?)
+        write_atomic(&self.made_dir(flavour, "backup")?.join("backup.json"), &serde_json::to_vec_pretty(backup)?)
     }
     fn delete_backup(&self, flavour: &str) -> Result<()> {
-        match fs::remove_file(self.dir(flavour, "backup")?.join("backup.json")) {
-            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
-            _ => Ok(()),
-        }
+        remove_if_there(&self.dir(flavour, "backup")?.join("backup.json"))
     }
 }
 
@@ -233,6 +235,10 @@ impl Provider for SyncedFolder {
         false
     }
 
+    fn place(&self) -> String {
+        "in directory".into()
+    }
+
     fn signed_in(&self) -> bool {
         self.unavailable().is_none()
     }
@@ -253,41 +259,8 @@ impl Provider for SyncedFolder {
     }
 }
 
-/// Synced folders found on this computer, as (label, path), for the window to suggest.
-pub fn suggestions() -> Vec<(String, PathBuf)> {
-    let home = std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE")).map(PathBuf::from);
-    let mut out: Vec<(String, PathBuf)> = Vec::new();
-    let mut add = |label: &str, path: PathBuf| {
-        if path.is_dir() && !out.iter().any(|(_, p)| *p == path) {
-            out.push((label.to_string(), path));
-        }
-    };
-    if let Some(home) = &home {
-        add("iCloud Drive", home.join("iCloudDrive"));
-        add("iCloud Drive", home.join("Library/Mobile Documents/com~apple~CloudDocs"));
-        add("Dropbox", home.join("Dropbox"));
-        // macOS File Provider folders: ~/Library/CloudStorage/OneDrive-Personal, Dropbox, GoogleDrive-<account>.
-        if let Ok(entries) = fs::read_dir(home.join("Library/CloudStorage")) {
-            for entry in entries.filter_map(|e| e.ok()) {
-                let name = entry.file_name().to_string_lossy().into_owned();
-                if name.starts_with("OneDrive") {
-                    add("OneDrive", entry.path());
-                } else if name.starts_with("Dropbox") {
-                    add("Dropbox", entry.path());
-                } else if name.starts_with("GoogleDrive") {
-                    add("Google Drive (desktop app)", entry.path().join("My Drive"));
-                }
-            }
-        }
-    }
-    for var in ["OneDrive", "OneDriveConsumer"] {
-        if let Some(path) = std::env::var_os(var) {
-            add("OneDrive", PathBuf::from(path));
-        }
-    }
-    #[cfg(windows)]
-    for letter in b'D'..=b'Z' {
-        add("Google Drive (desktop app)", PathBuf::from(format!("{}:\\My Drive", letter as char)));
-    }
-    out
+/// The iCloud Drive directory on this computer, if iCloud Drive is set up: iCloud for Windows' or the Mac's.
+pub fn icloud_dir() -> Option<PathBuf> {
+    let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
+    [home.join("iCloudDrive"), home.join("Library/Mobile Documents/com~apple~CloudDocs")].into_iter().find(|p| p.is_dir())
 }

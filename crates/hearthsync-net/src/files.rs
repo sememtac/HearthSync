@@ -8,8 +8,8 @@
 
 use anyhow::Result;
 use crate::http;
-use hearthsync_core::errors::{ErrorKind, damaged, kind_of};
-use hearthsync_core::storage::Storage;
+use hearthsync_core::errors::{ErrorKind, damaged};
+use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use std::collections::BTreeSet;
 use std::fs;
@@ -57,11 +57,6 @@ impl<F: FileStore> Layout<F> {
     }
 }
 
-/// A piece's file name is its 64-character hash; anything else in the folder is someone else's.
-fn piece_hash(name: &str) -> Option<&str> {
-    let hash = name.strip_suffix(".zip")?;
-    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
-}
 
 impl<F: FileStore> Remote for Layout<F> {
     fn head(&self, flavour: &str) -> Result<Head> {
@@ -102,13 +97,8 @@ impl<F: FileStore> Remote for Layout<F> {
         let mut out = Vec::new();
         for file in self.0.list(&format!("{flavour}/superseded"))? {
             let Some(name) = file.strip_suffix(".json") else { continue };
-            // A damaged spare copy is skipped rather than blocking the cleanup; any other failure (offline,
-            // busy) stops it, so a copy that merely couldn't be read doesn't lose its pieces.
-            match self.read_json::<SyncState>(&format!("{flavour}/superseded/{file}")) {
-                Ok(Some(sync)) => out.push((name.to_string(), sync)),
-                Ok(None) => {}
-                Err(e) if kind_of(&e) == ErrorKind::Damaged => {}
-                Err(e) => return Err(e),
+            if let Some(sync) = skip_damaged(self.read_json::<SyncState>(&format!("{flavour}/superseded/{file}")))? {
+                out.push((name.to_string(), sync));
             }
         }
         Ok(out)

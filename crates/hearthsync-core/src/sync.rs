@@ -437,12 +437,13 @@ impl<R: Remote> Engine<R> {
     /// upload, or a sync from another computer this one hasn't taken. Reads only the head, not this
     /// computer's files, so it's cheap enough to ask often.
     pub fn remote_news(&self) -> Result<bool> {
+        self.news_in(&self.remote.head(&self.flavour)?)
+    }
+
+    /// `remote_news` for a head already read.
+    pub fn news_in(&self, head: &Head) -> Result<bool> {
         let marker = self.marker()?;
-        if marker.session_start.is_some() {
-            return Ok(true);
-        }
-        let head = self.remote.head(&self.flavour)?;
-        Ok(head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref())
+        Ok(marker.session_start.is_some() || head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref())
     }
 
     /// Deletes the client's backup and the pieces only it used; the synced files stay.

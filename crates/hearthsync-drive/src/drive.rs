@@ -16,7 +16,7 @@
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
-use hearthsync_core::storage::Storage;
+use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
@@ -531,7 +531,7 @@ impl Remote for DriveRemote {
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         self.again(|| {
             let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
-            Ok(self.children(&dir)?.into_iter().filter_map(|f| f.name.strip_suffix(".zip").map(str::to_string)).collect())
+            Ok(self.children(&dir)?.into_iter().filter_map(|f| piece_hash(&f.name).map(str::to_string)).collect())
         })
     }
 
@@ -586,12 +586,8 @@ impl Remote for DriveRemote {
             let mut out = Vec::new();
             for file in self.children(&dir)? {
                 let Some(name) = file.name.strip_suffix(".json") else { continue };
-                // A damaged spare copy is skipped rather than blocking the cleanup.
-                match self.read_json_in::<SyncState>(&dir, &file.name) {
-                    Ok(Some(sync)) => out.push((name.to_string(), sync)),
-                    Ok(None) => {}
-                    Err(e) if kind_of(&e) == ErrorKind::Damaged => {}
-                    Err(e) => return Err(e),
+                if let Some(sync) = skip_damaged(self.read_json_in::<SyncState>(&dir, &file.name))? {
+                    out.push((name.to_string(), sync));
                 }
             }
             Ok(out)

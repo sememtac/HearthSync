@@ -3,9 +3,25 @@
 //! works with plus the folder actions the window offers. Failures carry an `errors::ErrorKind`, so the app
 //! reacts the same way whichever provider it is.
 
+use crate::errors::{ErrorKind, kind_of};
 use crate::sync::Remote;
 use anyhow::{Result, bail};
 use std::sync::Arc;
+
+/// A piece's file name is its 64-character hash plus ".zip"; anything else among the pieces is someone else's.
+pub fn piece_hash(name: &str) -> Option<&str> {
+    let hash = name.strip_suffix(".zip")?;
+    (hash.len() == 64 && hash.bytes().all(|b| b.is_ascii_hexdigit())).then_some(hash)
+}
+
+/// A spare copy read for the cleanup: a damaged one is skipped rather than blocking it, but any other failure
+/// (offline, busy) stops it, so a copy that merely couldn't be read doesn't lose its pieces.
+pub fn skip_damaged<T>(read: Result<Option<T>>) -> Result<Option<T>> {
+    match read {
+        Err(e) if kind_of(&e) == ErrorKind::Damaged => Ok(None),
+        other => other,
+    }
+}
 
 /// A provider's storage: the sync files, plus the folder they live in as the user sees it.
 pub trait Storage: Remote + Send + Sync {
@@ -56,6 +72,11 @@ pub trait Provider: Send + Sync {
     fn sign_in(&self) -> Result<()>;
 
     fn sign_out(&self) -> Result<()>;
+
+    /// Where the files are, in a sentence: "on Dropbox" ("No files found on Dropbox").
+    fn place(&self) -> String {
+        format!("on {}", self.name())
+    }
 
     /// The storage, made once and shared so its caches (folder ids, access tokens) last.
     fn storage(&self) -> Result<Arc<dyn Storage>>;

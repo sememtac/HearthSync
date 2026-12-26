@@ -7,7 +7,7 @@ use crate::config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Step};
-use hearthsync_core::storage::Provider;
+use hearthsync_core::storage::{Provider, Storage};
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -20,22 +20,20 @@ pub enum Msg {
     SyncNow,
     /// The user OK'd the pending upload or download of a flavour.
     Approve(String),
-    /// Back up this computer's files of a flavour, replacing the backup on Drive.
-    Backup(String),
-    /// Load a flavour's backup onto this computer.
-    Restore(String),
-    /// Delete everything uploaded for a flavour (syncs, pieces, backup) from the storage.
-    Remove(String),
-    /// Delete a flavour's backup (and the pieces only it used) from the storage.
-    RemoveBackup(String),
+    /// A job the user asked for in the window, for a flavour.
+    Job(Job, String),
 }
 
 /// A job the user asked for in the window, run on its flavour's next pass.
 #[derive(Clone, Copy, PartialEq)]
-enum Job {
+pub enum Job {
+    /// Back up this computer's files, replacing the backup in the storage.
     Backup,
+    /// Load the backup onto this computer.
     Restore,
+    /// Delete everything uploaded (syncs, pieces, backup) from the storage.
     Remove,
+    /// Delete the backup (and the pieces only it used) from the storage.
     RemoveBackup,
 }
 
@@ -121,7 +119,8 @@ fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label
             return;
         }
         let mut last = last.lock().unwrap();
-        let new_piece = last.is_none_or(|(_, piece)| piece != p.piece);
+        // Each new piece of a transfer shows at once; a file check (a step per addon) a few times a second.
+        let new_piece = p.step != Step::Checking && last.is_none_or(|(_, piece)| piece != p.piece);
         if !new_piece && last.is_some_and(|(t, _)| t.elapsed() < PROGRESS_EVERY) {
             return;
         }
@@ -149,6 +148,13 @@ struct Failure {
     /// A notification, sent once per kind until syncing works again; None for quiet ones.
     notify: Option<String>,
     back_off: bool,
+}
+
+impl Failure {
+    /// What to tell the user about an action they asked for just now: always something.
+    fn notice(&self) -> &str {
+        self.notify.as_deref().unwrap_or(&self.text)
+    }
 }
 
 fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
@@ -205,8 +211,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut seen_claims: HashMap<String, i64> = HashMap::new();
     // Clients whose backup suggestion has already opened the window this run.
     let mut suggested: HashSet<String> = HashSet::new();
-    // A backup (false) or restore (true) the user asked for, by flavour.
+    // A job the user asked for, by flavour.
     let mut job: Option<(Job, String)> = None;
+    // When the storage's location (its directory name, which can change on the web) was last read.
+    let mut location_read: Option<Instant> = None;
     // Per client: the failure already announced (so it's announced once), and how long to wait between
     // checks (longer while offline).
     let mut announced_error: HashMap<String, String> = HashMap::new();
@@ -227,63 +235,46 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 approved.insert(flavour);
                 true
             }
-            Ok(Msg::Backup(flavour)) => {
-                job = Some((Job::Backup, flavour));
-                true
-            }
-            Ok(Msg::Restore(flavour)) => {
-                job = Some((Job::Restore, flavour));
-                true
-            }
-            Ok(Msg::Remove(flavour)) => {
-                job = Some((Job::Remove, flavour));
-                true
-            }
-            Ok(Msg::RemoveBackup(flavour)) => {
-                job = Some((Job::RemoveBackup, flavour));
+            Ok(Msg::Job(kind, flavour)) => {
+                job = Some((kind, flavour));
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,
             Err(RecvTimeoutError::Disconnected) => return,
         };
         let config = shared.config.lock().unwrap().clone();
-        if !config.reviewed {
-            set_status("Choose what to sync in Settings, then Save".into());
-            cancel_job(&mut job, &*ui);
-            continue;
-        }
-        if config.paused {
-            set_status("Paused".into());
-            cancel_job(&mut job, &*ui);
-            continue;
-        }
         let provider = shared.provider();
-        if let Some(reason) = provider.unavailable() {
-            set_status(reason);
-            cancel_job(&mut job, &*ui);
-            continue;
-        }
-        if provider.needs_sign_in() && !provider.signed_in() {
-            set_status(format!("Sign in to {} to sync", provider.name()));
-            cancel_job(&mut job, &*ui);
-            continue;
-        }
-        let remote = match provider.storage() {
-            Ok(storage) => storage,
-            Err(e) => {
-                set_status(format!("Can't use {}: {e:#}", provider.name()));
+        let flavours = config.enabled();
+        let ready = || -> Result<Arc<dyn Storage>, String> {
+            if !config.reviewed {
+                return Err("Choose what to sync in Settings, then Save".into());
+            }
+            if config.paused {
+                return Err("Paused".into());
+            }
+            if let Some(reason) = provider.unavailable() {
+                return Err(reason);
+            }
+            if provider.needs_sign_in() && !provider.signed_in() {
+                return Err(format!("Sign in to {} to sync", provider.name()));
+            }
+            let remote = provider.storage().map_err(|e| format!("Can't use {}: {e:#}", provider.name()))?;
+            if flavours.is_empty() {
+                return Err("Nothing to sync: choose a game directory in Settings".into());
+            }
+            Ok(remote)
+        };
+        let remote = match ready() {
+            Ok(remote) => remote,
+            Err(reason) => {
+                set_status(reason);
                 cancel_job(&mut job, &*ui);
                 continue;
             }
         };
-        let flavours = config.enabled();
-        if flavours.is_empty() {
-            set_status("Nothing to sync: choose a game directory in Settings".into());
-            cancel_job(&mut job, &*ui);
-            continue;
-        }
 
-        if force || last_idle.values().all(|t| t.elapsed() >= IDLE_EVERY) {
+        if force || location_read.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
+            location_read = Some(Instant::now());
             if let Ok(location) = remote.location() {
                 *shared.location.lock().unwrap() = Some(location);
             }
@@ -313,82 +304,36 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
 
-            if let Some((Job::Remove, _)) = job.as_ref().filter(|(_, f)| *f == name) {
-                job = None;
+            if let Some((kind, _)) = job.take_if(|(_, f)| *f == name) {
                 shared.busy.store(true, Ordering::SeqCst);
-                let done = remote.delete_flavour(&name);
-                shared.busy.store(false, Ordering::SeqCst);
-                let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
-                status.text = match done {
-                    Ok(()) => {
+                let (what, done) = match kind {
+                    Job::Backup => ("Couldn't back up", engine.backup().map(|_| {
+                        ("Backed up".to_string(), "Backed up this computer's files.".to_string())
+                    })),
+                    Job::Restore => ("Couldn't load the backup", engine.restore().map(|b| {
+                        let from = b.machine.name;
+                        (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
+                    })),
+                    Job::Remove => ("Couldn't remove the files", remote.delete_flavour(&name).map(|()| {
                         // The storage is empty for this client again: the backup popup may come back.
                         suggested.remove(&name);
-                        ui.notify(&title, &format!("Removed the uploaded files from {}.", provider.name()));
-                        "Uploaded files removed".into()
-                    }
-                    Err(e) => {
-                        let failure = describe(&e, "Couldn't remove the files", provider.as_ref());
-                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
-                        failure.text
-                    }
+                        ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
+                    })),
+                    Job::RemoveBackup => ("Couldn't remove the backup", engine.remove_backup().map(|()| {
+                        ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
+                    })),
                 };
-                set_status(format!("{label}: {}", status.text));
-                shared.flavours.lock().unwrap().insert(name.clone(), status);
-                ui.changed();
-                continue;
-            }
-
-            if let Some((Job::RemoveBackup, _)) = job.as_ref().filter(|(_, f)| *f == name) {
-                job = None;
-                shared.busy.store(true, Ordering::SeqCst);
-                let done = engine.remove_backup();
                 shared.busy.store(false, Ordering::SeqCst);
-                let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
-                status.label = label.clone();
-                status.progress = None;
+                // Asked for by the user just now, so always say what happened; then show the client afresh.
+                let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
                 status.text = match done {
-                    Ok(()) => {
-                        status.backup_machine = None;
-                        status.backup_time = None;
-                        ui.notify(&title, &format!("Removed the backup from {}.", provider.name()));
-                        "Backup removed".into()
+                    Ok((text, notice)) => {
+                        ui.notify(&title, &notice);
+                        text
                     }
                     Err(e) => {
-                        let failure = describe(&e, "Couldn't remove the backup", provider.as_ref());
-                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
-                        failure.text
-                    }
-                };
-                set_status(format!("{label}: {}", status.text));
-                shared.flavours.lock().unwrap().insert(name.clone(), status);
-                ui.changed();
-                continue;
-            }
-
-            if let Some((kind, _)) = job.as_ref().filter(|(_, f)| *f == name) {
-                let restore = *kind == Job::Restore;
-                job = None;
-                shared.busy.store(true, Ordering::SeqCst);
-                let done = if restore { engine.restore() } else { engine.backup() };
-                shared.busy.store(false, Ordering::SeqCst);
-                let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
-                status.label = label.clone();
-                status.progress = None;
-                status.suggest_backup = false;
-                status.text = match done {
-                    Ok(backup) if restore => {
-                        ui.notify(&title, &format!("Loaded the backup from {}. Your other computers get it next.", backup.machine.name));
-                        format!("Loaded the backup from {}", backup.machine.name)
-                    }
-                    Ok(_) => {
-                        ui.notify(&title, "Backed up this computer's files.");
-                        "Backed up".into()
-                    }
-                    Err(e) => {
-                        let what = if restore { "Couldn't load the backup" } else { "Couldn't back up" };
                         let failure = describe(&e, what, provider.as_ref());
-                        // Asked for by the user just now, so always say what happened.
-                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
+                        ui.notify(&title, failure.notice());
                         failure.text
                     }
                 };
@@ -407,9 +352,11 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
 
             // A client with nothing in the storage yet (a new user): suggest a backup before the first upload. A
             // session played meanwhile still uploads when WoW quits, since that path isn't held.
+            // The head, read once for this pass while WoW is closed; the checks below share it.
+            let head = if !now_running && (was_running || due) { engine.remote.head(&name).ok() } else { None };
             let skip = config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
             if !skip && !now_running && !was_running && due {
-                let empty = engine.remote.head(&name).is_ok_and(|h| h.sync.is_none() && h.claim.is_none())
+                let empty = head.as_ref().is_some_and(|h| h.sync.is_none() && h.claim.is_none())
                     && engine.backup_info().is_ok_and(|b| b.is_none());
                 if empty {
                     last_idle.insert(name.clone(), Instant::now());
@@ -417,9 +364,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     status.label = label.clone();
                     status.progress = None;
                     status.suggest_backup = true;
-                    // "on Dropbox", or "in directory" for a shared directory (iCloud Drive included).
-                    let place =
-                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in directory".into() };
+                    let place = provider.place();
                     status.text = format!("No files found {place}");
                     set_status(format!("{label}: back up first (recommended)"));
                     shared.flavours.lock().unwrap().insert(name.clone(), status);
@@ -442,7 +387,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     || announced_error.contains_key(&name)
                     || wait.contains_key(&name)
                     || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
-                if !scan_due && engine.remote_news().is_ok_and(|news| !news) {
+                if !scan_due && head.as_ref().is_some_and(|h| engine.news_in(h).is_ok_and(|news| !news)) {
                     // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
                     None
                 } else {
@@ -459,6 +404,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             status.label = label.clone();
             status.progress = None;
             status.suggest_backup = false;
+            let checked = result.is_some();
             match result {
                 None => {}
                 Some(Ok(outcome)) => {
@@ -560,13 +506,16 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
             }
 
-            if due || force {
+            // The backup changes only by request (here or on another computer): refreshed with each full check.
+            if force || checked {
                 if let Ok(backup) = engine.backup_info() {
                     status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
                     status.backup_time = backup.as_ref().map(|b| b.created_at);
                 }
             }
-            if let Ok(head) = engine.remote.head(&name) {
+            // A check that ran may have changed the head; a skipped one already read it.
+            let head = if checked { engine.remote.head(&name).ok() } else { head };
+            if let Some(head) = head {
                 if let Some(claim) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != config.machine.id) {
                     if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)
                         && !now_running

@@ -26,7 +26,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Manager, RunEvent, State, WebviewUrl, WebviewWindowBuilder};
 use tauri_plugin_autostart::{MacosLauncher, ManagerExt};
 use tauri_plugin_notification::NotificationExt;
-use worker::{Msg, Shared};
+use worker::{Job, Msg, Shared};
 
 /// The OAuth client: baked in by release builds (HEARTHSYNC_CLIENT_ID/SECRET at compile time), or read
 /// from the JSON file in HEARTHSYNC_CLIENT_FILE while developing.
@@ -115,8 +115,13 @@ fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
     Ok(())
 }
 
+/// Hands a message to the sync worker.
+fn send_msg(app: &AppHandle, msg: Msg) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(msg);
+}
+
 fn send(app: &AppHandle) {
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::SyncNow);
+    send_msg(app, Msg::SyncNow);
 }
 
 #[tauri::command]
@@ -142,13 +147,11 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
     let provider = shared.provider();
     let storage = provider.storage().ok();
     let providers: Vec<Value> = PROVIDERS.iter().map(|(id, name)| json!({ "id": id, "name": name })).collect();
-    let suggestions: Vec<Value> =
-        folder::suggestions().into_iter().map(|(label, path)| json!({ "label": label, "path": path })).collect();
     json!({
         "providerId": provider.id(),
         "providers": providers,
         "folderPath": config.folder_path,
-        "folderSuggestions": suggestions,
+        "icloudPath": folder::icloud_dir(),
         "providerName": provider.name(),
         "needsSignIn": provider.needs_sign_in(),
         "unavailable": provider.unavailable(),
@@ -355,13 +358,13 @@ fn skip_backup_suggestion(app: AppHandle, shared: State<Arc<Shared>>, flavour: S
 /// Backs up this computer's files of a flavour (the window has already confirmed replacing an old backup).
 #[tauri::command]
 fn make_backup(app: AppHandle, flavour: String) {
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Backup(flavour));
+    send_msg(&app, Msg::Job(Job::Backup, flavour));
 }
 
 /// Loads a flavour's backup onto this computer (the window has already confirmed overwriting).
 #[tauri::command]
 fn load_backup(app: AppHandle, flavour: String) {
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Restore(flavour));
+    send_msg(&app, Msg::Job(Job::Restore, flavour));
 }
 
 /// Deletes everything uploaded for a flavour from the storage (the window has already confirmed). Its backup
@@ -373,20 +376,20 @@ fn remove_uploads(app: AppHandle, shared: State<Arc<Shared>>, flavour: String) -
         f.skip_backup_suggestion = false;
     }
     save_config(&shared, &config)?;
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Remove(flavour));
+    send_msg(&app, Msg::Job(Job::Remove, flavour));
     Ok(())
 }
 
 /// Deletes a flavour's backup from the storage (the window has already confirmed).
 #[tauri::command]
 fn remove_backup(app: AppHandle, flavour: String) {
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::RemoveBackup(flavour));
+    send_msg(&app, Msg::Job(Job::RemoveBackup, flavour));
 }
 
 /// The user OK'd a flavour's pending upload or download.
 #[tauri::command]
 fn approve(app: AppHandle, flavour: String) {
-    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Approve(flavour));
+    send_msg(&app, Msg::Approve(flavour));
 }
 
 fn set_paused(app: &AppHandle, paused: bool) {

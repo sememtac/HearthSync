@@ -17,6 +17,23 @@ function show(el, visible) {
   el.hidden = !visible;
 }
 
+// Puts an error in its line (an element id) and shows it.
+function showError(id, e) {
+  $(id).textContent = String(e);
+  show($(id), true);
+}
+
+// Runs `fn` on a click, or on Enter or Space when the element has focus.
+function onActivate(el, fn) {
+  el.addEventListener("click", fn);
+  el.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      fn();
+    }
+  });
+}
+
 function renderFlavour(flavour) {
   const node = $("flavour-template").content.firstElementChild.cloneNode(true);
   node.dataset.name = flavour.name;
@@ -329,15 +346,25 @@ const PROVIDER_ICONS = {
 // iCloud Drive has no API for Windows apps; its tile is the synced folder set to the iCloud Drive folder.
 const ICLOUD = { id: "icloud", name: "iCloud Drive" };
 
-function icloudPath() {
-  return state.folderSuggestions.find((s) => s.label === ICLOUD.name)?.path ?? null;
-}
-
 // The tile that shows as chosen: iCloud Drive when the synced folder is the iCloud Drive folder.
 function chosenTile() {
-  const icloud = icloudPath();
+  const icloud = state.icloudPath;
   const inIcloud = icloud && state.folderPath && state.folderPath.toLowerCase() === icloud.toLowerCase();
   return state.providerId === "folder" && inIcloud ? ICLOUD.id : state.providerId;
+}
+
+// The line under the storage tiles: what the chosen storage needs, or that it's ready.
+function accountText(provider) {
+  // With no directory chosen yet, the picker's "No directory chosen" already says it.
+  if (state.providerId === "folder" && !state.folderPath) return "";
+  if (state.unavailable) return `Can't use ${provider}: ${state.unavailable}.`;
+  if (!state.needsSignIn) {
+    return chosenTile() === ICLOUD.id
+      ? "iCloud carries your settings to your other computers."
+      : "Your other computers use this same directory.";
+  }
+  if (state.signedIn) return "Signed in.";
+  return `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
 }
 
 // The storage's name as people know it ("iCloud Drive" rather than "Shared Directory" for the iCloud Drive directory).
@@ -346,7 +373,7 @@ function storageName() {
 }
 
 function chooseIcloud() {
-  const path = icloudPath();
+  const path = state.icloudPath;
   if (path) return setStorage("folder", path);
   $("storage-error").textContent = navigator.userAgent.includes("Mac")
     ? "iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud, then choose it again."
@@ -392,8 +419,7 @@ async function setStorage(provider, folder) {
     show($("storage-hint"), true);
     await load();
   } catch (e) {
-    $("storage-error").textContent = String(e);
-    show($("storage-error"), true);
+    showError("storage-error", e);
     renderStorage();
   }
 }
@@ -431,8 +457,7 @@ async function saveFolder() {
     state.location = await invoke("rename_location", { name: $("folder-name").value });
     editFolder(false);
   } catch (e) {
-    $("folder-error").textContent = String(e);
-    show($("folder-error"), true);
+    showError("folder-error", e);
   }
   save.disabled = false;
 }
@@ -443,8 +468,7 @@ $("open-folder").addEventListener("click", async () => {
   try {
     await invoke("open_location");
   } catch (e) {
-    $("folder-error").textContent = String(e);
-    show($("folder-error"), true);
+    showError("folder-error", e);
   }
 });
 $("folder-cancel").addEventListener("click", () => editFolder(false));
@@ -476,19 +500,7 @@ function render() {
   $("version").textContent = `HearthSync ${state.version}`;
   renderStorage();
   const provider = storageName();
-  // With no directory chosen yet, the picker's "No directory chosen" already says it.
-  const noFolder = state.providerId === "folder" && !state.folderPath;
-  $("account-text").textContent = noFolder
-    ? ""
-    : state.unavailable
-      ? `Can't use ${provider}: ${state.unavailable}.`
-      : !state.needsSignIn
-        ? chosenTile() === ICLOUD.id
-          ? "iCloud carries your settings to your other computers."
-          : "Your other computers use this same directory."
-        : state.signedIn
-          ? "Signed in."
-          : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
+  $("account-text").textContent = accountText(provider);
   $("sign-in").textContent = `Sign in to ${provider}`;
   document.querySelectorAll(".provider-name").forEach((el) => (el.textContent = provider));
   renderFolder();
@@ -544,8 +556,7 @@ $("sign-in").addEventListener("click", async () => {
   try {
     await invoke("sign_in");
   } catch (e) {
-    $("account-error").textContent = String(e);
-    show($("account-error"), true);
+    showError("account-error", e);
   }
   button.disabled = false;
   button.textContent = `Sign in to ${state.providerName}`;
@@ -565,8 +576,7 @@ $("browse").addEventListener("click", async () => {
     await invoke("set_game_root", { path });
     await load();
   } catch (e) {
-    $("root-error").textContent = String(e);
-    show($("root-error"), true);
+    showError("root-error", e);
   }
 });
 
@@ -615,42 +625,32 @@ $("close").addEventListener("click", () => window.__TAURI__.window.getCurrentWin
 
 // Sections fold from their title bars; which ones are folded is kept in the settings, so it lasts when the
 // window closes and when HearthSync restarts.
-const folded = new Set();
-const foldAppliers = [];
+const sections = [...document.querySelectorAll("section[data-section]")];
 let foldsRestored = false;
+
+function setFolded(section, folded) {
+  section.classList.toggle("collapsed", folded);
+  section.querySelector(":scope > h2").setAttribute("aria-expanded", String(!folded));
+}
 
 // Takes the saved folds from the first state the window gets.
 function restoreFolds() {
   if (foldsRestored) return;
   foldsRestored = true;
-  (state.foldedSections || []).forEach((key) => folded.add(key));
-  foldAppliers.forEach((apply) => apply());
+  const folded = new Set(state.foldedSections || []);
+  sections.forEach((section) => setFolded(section, folded.has(section.dataset.section)));
 }
 
-document.querySelectorAll("section[data-section]").forEach((section) => {
-  const key = section.dataset.section;
+sections.forEach((section) => {
   const title = section.querySelector(":scope > h2");
-  const apply = () => {
-    section.classList.toggle("collapsed", folded.has(key));
-    title.setAttribute("aria-expanded", String(!folded.has(key)));
-  };
-  const toggle = () => {
-    if (folded.has(key)) folded.delete(key);
-    else folded.add(key);
-    invoke("set_folded_sections", { sections: [...folded] }).catch(() => {});
-    apply();
-  };
   title.setAttribute("role", "button");
   title.tabIndex = 0;
-  title.addEventListener("click", toggle);
-  title.addEventListener("keydown", (e) => {
-    if (e.key === "Enter" || e.key === " ") {
-      e.preventDefault();
-      toggle();
-    }
+  setFolded(section, false);
+  onActivate(title, () => {
+    setFolded(section, !section.classList.contains("collapsed"));
+    const folded = sections.filter((s) => s.classList.contains("collapsed")).map((s) => s.dataset.section);
+    invoke("set_folded_sections", { sections: folded }).catch(() => {});
   });
-  foldAppliers.push(apply);
-  apply();
 });
 
 // No browser menu on right-click (Back, Refresh, Print...); text boxes keep theirs for copy and paste.
@@ -660,10 +660,7 @@ document.addEventListener("contextmenu", (e) => {
 
 // The hearthstone portrait opens the product page; the Settings footer links the privacy policy.
 const openPage = (page) => invoke("open_page", { page }).catch(() => {});
-document.querySelector(".portrait").addEventListener("click", () => openPage("site"));
-document.querySelector(".portrait").addEventListener("keydown", (e) => {
-  if (e.key === "Enter" || e.key === " ") openPage("site");
-});
+onActivate(document.querySelector(".portrait"), () => openPage("site"));
 $("privacy-link").addEventListener("click", (e) => {
   e.preventDefault();
   openPage("privacy");
