@@ -361,6 +361,11 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
   overflow: hidden;
 }
 
+/* The bar holds one line ("Uploading 3 of 52"); the addon and size go on rows under it. */
+.progress-text { height: 18px; bottom: auto; }
+.progress-detail { display: block; margin-top: 5px; color: var(--muted); font-size: 12px; }
+.progress-detail:empty { display: none; }
+
 /* Backup line at the bottom of each status card, and its inline confirmation. */
 .backup-row { display: flex; gap: 6px; align-items: center; margin-top: 8px; padding-top: 7px; border-top: 1px solid #2e2218; }
 .backup-text { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
@@ -372,6 +377,7 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
   border-radius: 4px;
 }
 .confirm.danger { background: rgba(60, 8, 4, 0.45); border-color: #9a2a1a; }
+.confirm-text { white-space: pre-line; }
 .confirm-buttons { display: flex; gap: 6px; justify-content: flex-end; }
 
 .approve {

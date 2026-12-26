@@ -161,8 +161,8 @@ function renderCard(flavour) {
     node.querySelector("progress").value = Math.round(((p.piece - 1 + within) / Math.max(p.pieces, 1)) * 100);
     const mb = (n) => (n / 1e6).toFixed(n >= 1e7 ? 0 : 1);
     const verb = { Checking: "Checking files", Uploading: "Uploading", Downloading: "Downloading" }[p.step];
-    rows(node.querySelector(".progress-text"), [
-      `${verb} ${p.piece} of ${p.pieces}`,
+    node.querySelector(".progress-text").textContent = `${verb} ${p.piece} of ${p.pieces}`;
+    rows(node.querySelector(".progress-detail"), [
       p.step === "Checking" ? "" : p.name,
       p.total > 0 ? `${mb(p.bytes)} of ${mb(p.total)} MB` : "",
     ]);
@@ -237,8 +237,13 @@ function renderBackup(node, flavour) {
   node.querySelector(".backup-row").hidden = true;
   node.querySelector(".confirm-text").textContent = open === "make"
     ? `A backup already exists, made on ${made}. Replace it with this computer's files?`
-    : `Load the backup made on ${made}? It overwrites this computer's ${flavour.label} settings and addons; ` +
-      "current files are saved locally first. Your other computers will get it too.";
+    : `Load backup made on ${s.backupMachine} from ${new Date(s.backupTime * 1000).toLocaleString([], {
+        dateStyle: "medium",
+        timeStyle: "short",
+      })}
+It will overwrite this computer's ${flavour.label} settings and addons.
+` +
+      "Your other computers will synchronize to this change.";
   const yes = node.querySelector(".confirm-yes");
   yes.textContent = open === "make" ? "Replace" : "Load backup";
   yes.addEventListener("click", () => run(open));
