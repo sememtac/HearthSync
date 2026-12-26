@@ -394,7 +394,7 @@ async function setStorage(provider, folder) {
 }
 
 $("folder-browse").addEventListener("click", async () => {
-  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Shared folder" });
+  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Shared directory" });
   if (path) setStorage("folder", path);
 });
 

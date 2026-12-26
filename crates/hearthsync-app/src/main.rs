@@ -39,7 +39,7 @@ fn client() -> Option<Client> {
 
 /// The storage providers, in the order the window lists them: (id, name).
 const PROVIDERS: [(&str, &str); 4] =
-    [("google-drive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox"), ("folder", "Shared folder")];
+    [("google-drive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox"), ("folder", "Shared Directory")];
 
 /// The storage provider named in the settings; Google Drive for an id this build doesn't know.
 fn make_provider(config: &Config) -> Arc<dyn Provider> {

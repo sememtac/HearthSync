@@ -197,7 +197,7 @@ impl Provider for SyncedFolder {
     }
 
     fn name(&self) -> &'static str {
-        "Shared folder"
+        "Shared Directory"
     }
 
     fn unavailable(&self) -> Option<String> {
