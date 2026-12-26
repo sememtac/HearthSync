@@ -225,6 +225,8 @@ pub struct App {
     painting: u64,
     pub frame: Option<Arc<frame::Frame>>,
     pub portrait_hover: bool,
+    /// The page's scroll, for the scrollbar drawn beside it.
+    pub scroll: widgets::Scroll,
     bench: Option<Bench>,
     script: Option<replay::Script>,
     /// How many times the script has waited on its current step.
@@ -305,6 +307,11 @@ pub enum Message {
     HistoryYes,
     HistoryNo,
     HistoryClose,
+    /// The page scrolled (or changed size).
+    Scrolled(scrollable::Viewport),
+    /// The scrollbar moves the page: to an offset, or by a step (its arrows).
+    ScrollTo(f32),
+    ScrollStep(f32),
     Frame(Instant),
     Script(usize),
     Shot(String, usize, window::Screenshot),
@@ -376,6 +383,7 @@ impl App {
             painting: 0,
             frame: None,
             portrait_hover: false,
+            scroll: widgets::Scroll::default(),
             bench,
             script,
             waited: 0,
@@ -777,6 +785,15 @@ impl App {
                 let y = if bench.frames % 2 == 1 { 40.0 } else { -40.0 };
                 return operation::scroll_by(MAIN, scrollable::AbsoluteOffset { x: 0.0, y });
             }
+            Message::Scrolled(viewport) => {
+                self.scroll = widgets::Scroll {
+                    offset: viewport.absolute_offset().y,
+                    content: viewport.content_bounds().height,
+                    view: viewport.bounds().height,
+                };
+            }
+            Message::ScrollTo(y) => return operation::scroll_to(MAIN, scrollable::AbsoluteOffset { x: None, y: Some(y.max(0.0)) }),
+            Message::ScrollStep(dy) => return operation::scroll_by(MAIN, scrollable::AbsoluteOffset { x: 0.0, y: dy }),
             Message::Script(step) => return replay::run(self, step),
             Message::Shot(name, next, shot) => return replay::save(self, &name, next, shot),
         }
@@ -836,11 +853,24 @@ impl App {
             (None, Some(e)) => theme::text(e, Look::new(14.0, theme::ERROR)),
             (None, None) => space().into(),
         };
-        let main = scrollable(container(body).padding(Padding { top: 10.0, right: 5.0, bottom: 14.0, left: 14.0 }))
-            .direction(theme::scroll_direction())
+        let page = scrollable(container(body).padding(Padding { top: 10.0, right: 5.0, bottom: 14.0, left: 14.0 }))
+            .direction(scrollable::Direction::Vertical(scrollable::Scrollbar::hidden()))
+            .on_scroll(Message::Scrolled)
             .id(MAIN)
-            .height(Length::Fill)
-            .style(|_, _| theme::scrollbar());
+            .width(Length::Fill)
+            .height(Length::Fill);
+        // The old window's scrollbar: chevron buttons at its ends, the track between (only when the page overflows).
+        let bar: Element<'_, Message> = if self.scroll.overflows() {
+            column![
+                theme::scroll_arrow(true, Message::ScrollStep(-40.0)),
+                widgets::ScrollTrack::new(self.scroll, Message::ScrollTo),
+                theme::scroll_arrow(false, Message::ScrollStep(40.0)),
+            ]
+            .into()
+        } else {
+            space().width(14).into()
+        };
+        let main = iced::widget::row![page, bar];
         let content = column![
             container(titlebar).height(frame::TITLE),
             container(headband).height(frame::HEADBAND),

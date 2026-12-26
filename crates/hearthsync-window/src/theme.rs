@@ -421,7 +421,7 @@ pub fn check<'a>(checked: bool, label: impl Into<Element<'a, Message>>, on_toggl
 
 /// The red close box with its gold cross (paler on hover).
 pub fn close_box<'a>(on_press: Message) -> Element<'a, Message> {
-    const CROSS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 17 16"><path d="M3.6 3.9 13.4 12.1M13.4 3.9 3.6 12.1" stroke="#f0c200" stroke-width="2.5"/></svg>"##;
+    const CROSS: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 17 16"><path d="M4.61 4.36 12.39 12.14M12.39 4.36 4.61 12.14" stroke="#f0c200" stroke-width="2.5"/></svg>"##;
     let cross = iced::widget::svg(iced::widget::svg::Handle::from_memory(CROSS.as_bytes())).width(17).height(16).style(|_, status| {
         iced::widget::svg::Style { color: matches!(status, iced::widget::svg::Status::Hovered).then(|| rgb(0xfff2a0)) }
     });
@@ -471,6 +471,21 @@ pub fn progress_bar<'a>(value: f32, label: String) -> Element<'a, Message> {
 pub fn scroll_direction() -> iced::widget::scrollable::Direction {
     use iced::widget::scrollable::{Direction, Scrollbar};
     Direction::Vertical(Scrollbar::new().width(14).scroller_width(6).margin(0).spacing(0))
+}
+
+const CHEVRON_UP: &[u8] = include_bytes!("../assets/img/chevron-up.svg");
+const CHEVRON_DOWN: &[u8] = include_bytes!("../assets/img/chevron-down.svg");
+
+/// A scrollbar's end button: a grey chevron in a 14px square.
+pub fn scroll_arrow<'a>(up: bool, on_press: Message) -> Element<'a, Message> {
+    let chevron = iced::widget::svg(iced::widget::svg::Handle::from_memory(if up { CHEVRON_UP } else { CHEVRON_DOWN })).width(12).height(8);
+    button(container(chevron).center(14))
+        .padding(0)
+        .width(14)
+        .height(14)
+        .on_press(on_press)
+        .style(|_, _| button::Style { background: None, text_color: WHITE, border: Border::default(), shadow: Shadow::default(), snap: true })
+        .into()
 }
 
 /// A thin scroll track (a dark line between two black ones, in the middle of its 14px) with a bronze thumb.

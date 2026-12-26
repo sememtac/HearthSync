@@ -118,7 +118,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
             }
             list_row(line)
         }));
-        body = body.push(container(scrollable(list).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
+        body = body.push(container(scrollable(list).direction(theme::scroll_direction()).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
         if let Some(v) = history.pick.and_then(|i| versions.get(i)) {
             let question = format!(
                 "Load the {} from {} ({})? It replaces this computer's {} settings and addons (they're saved first), and your other computers get it next.",

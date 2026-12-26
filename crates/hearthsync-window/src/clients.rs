@@ -115,6 +115,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
     let right = Column::with_children(shown.iter().skip(rows).map(|a| item(a))).width(Length::Fill);
     let grid = scrollable(container(row![left, right].spacing(12)).padding(Padding { top: 4.0, right: 8.0, bottom: 4.0, left: 8.0 }))
         .height(Length::Shrink)
+        .direction(theme::scroll_direction())
         .style(|_, _| theme::scrollbar());
     let items = container(grid).max_height(240).width(Length::Fill).padding(theme::px(1.0)).style(|_| container::Style {
         background: Some(Background::Color(rgba(0x000000, 0.45))),

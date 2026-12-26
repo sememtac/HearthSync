@@ -405,3 +405,146 @@ impl From<Ellipsis> for Element<'_, Message> {
         Element::new(e)
     }
 }
+
+/// What the main scrollbar knows of the page: how far it's scrolled, how tall it is, how much of it shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub struct Scroll {
+    pub offset: f32,
+    pub content: f32,
+    pub view: f32,
+}
+
+impl Scroll {
+    pub fn overflows(&self) -> bool {
+        self.content > self.view + 0.5
+    }
+}
+
+/// The main scrollbar's track as the old window drew it: a thin dark line between two black ones, a bronze thumb.
+/// Drag the thumb to scroll; a click beside it scrolls a page.
+pub struct ScrollTrack {
+    scroll: Scroll,
+    on_scroll: fn(f32) -> Message,
+}
+
+impl ScrollTrack {
+    pub fn new(scroll: Scroll, on_scroll: fn(f32) -> Message) -> Self {
+        ScrollTrack { scroll, on_scroll }
+    }
+
+    /// The thumb's top and height within a track `track` tall.
+    fn thumb(&self, track: f32) -> (f32, f32) {
+        let s = self.scroll;
+        let height = (track * s.view / s.content.max(1.0)).clamp(20.0_f32.min(track), track);
+        let range = (s.content - s.view).max(1.0);
+        ((track - height) * (s.offset / range).clamp(0.0, 1.0), height)
+    }
+}
+
+/// Where the thumb was grabbed: the cursor's y and the page's offset then.
+#[derive(Default)]
+struct TrackState {
+    grab: Option<(f32, f32)>,
+}
+
+impl Widget<Message, iced::Theme, iced::Renderer> for ScrollTrack {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<TrackState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(TrackState::default())
+    }
+
+    fn size(&self) -> Size<Length> {
+        Size::new(Length::Fixed(14.0), Length::Fill)
+    }
+
+    fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
+        layout::Node::new(Size::new(14.0, limits.max().height))
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        event: &Event,
+        layout: Layout<'_>,
+        cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        if !self.scroll.overflows() {
+            return;
+        }
+        let state = tree.state.downcast_mut::<TrackState>();
+        let bounds = layout.bounds();
+        let (top, height) = self.thumb(bounds.height);
+        match event {
+            Event::Mouse(mouse::Event::ButtonPressed(mouse::Button::Left)) => {
+                let Some(at) = cursor.position_in(bounds) else { return };
+                if at.y >= top && at.y <= top + height {
+                    state.grab = Some((at.y, self.scroll.offset));
+                } else {
+                    // A page toward the click, as browsers do.
+                    let page = self.scroll.view * 0.875;
+                    let to = if at.y < top { self.scroll.offset - page } else { self.scroll.offset + page };
+                    shell.publish((self.on_scroll)(to));
+                }
+                shell.capture_event();
+            }
+            Event::Mouse(mouse::Event::CursorMoved { position }) => {
+                if let Some((grab_y, start)) = state.grab {
+                    let range = (self.scroll.content - self.scroll.view).max(1.0);
+                    let travel = (bounds.height - height).max(1.0);
+                    let to = start + (position.y - bounds.y - grab_y) * range / travel;
+                    shell.publish((self.on_scroll)(to.clamp(0.0, range)));
+                    shell.capture_event();
+                }
+            }
+            Event::Mouse(mouse::Event::ButtonReleased(mouse::Button::Left)) => state.grab = None,
+            _ => {}
+        }
+    }
+
+    fn draw(
+        &self,
+        _tree: &Tree,
+        renderer: &mut iced::Renderer,
+        _theme: &iced::Theme,
+        _style: &renderer::Style,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _viewport: &Rectangle,
+    ) {
+        if !self.scroll.overflows() {
+            return;
+        }
+        let b = layout.bounds();
+        let quad = |x: f32, y: f32, w: f32, h: f32, radius: f32| renderer::Quad {
+            bounds: Rectangle { x: b.x + x, y: b.y + y, width: w, height: h },
+            border: Border { radius: radius.into(), ..Border::default() },
+            ..Default::default()
+        };
+        // The track: black, 2px of dark brown, black (x 5 to 9 of 14).
+        renderer.fill_quad(quad(5.0, 0.0, 4.0, b.height, 0.0), BLACK);
+        renderer.fill_quad(quad(6.0, 0.0, 2.0, b.height, 0.0), crate::theme::rgb(0x0c0805));
+        let (top, height) = self.thumb(b.height);
+        let thumb = iced::gradient::Linear::new(iced::Degrees(90.0))
+            .add_stop(0.0, crate::theme::rgb(0x4a3a28))
+            .add_stop(0.5, crate::theme::rgb(0x7a5e3a))
+            .add_stop(1.0, crate::theme::rgb(0x4a3a28));
+        renderer.fill_quad(quad(4.0, top, 6.0, height, 3.0), iced::Background::Gradient(thumb.into()));
+    }
+
+    fn mouse_interaction(&self, _tree: &Tree, _layout: Layout<'_>, _cursor: mouse::Cursor, _viewport: &Rectangle, _renderer: &iced::Renderer) -> mouse::Interaction {
+        mouse::Interaction::None
+    }
+}
+
+impl From<ScrollTrack> for Element<'_, Message> {
+    fn from(track: ScrollTrack) -> Self {
+        Element::new(track)
+    }
+}
