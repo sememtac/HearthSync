@@ -4,7 +4,8 @@
   "version": "0.4.0",
   "identifier": "com.catmemes.hearthsync",
   "build": {
-    "frontendDist": "ui"
+    "frontendDist": "ui",
+    "beforeBuildCommand": "node ../scripts/build-cli.mjs"
   },
   "app": {
     "withGlobalTauri": true,
@@ -29,6 +30,7 @@
       "minimumSystemVersion": "11.0"
     },
     "createUpdaterArtifacts": true,
+    "externalBin": ["binaries/hearthsync-cli"],
     "windows": {
       "signCommand": {
         "cmd": "powershell",
