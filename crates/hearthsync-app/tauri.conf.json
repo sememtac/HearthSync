@@ -4,15 +4,10 @@
   "version": "0.5.0",
   "identifier": "com.catmemes.hearthsync",
   "build": {
-    "frontendDist": "ui",
-    "beforeBuildCommand": "node ../scripts/build-cli.mjs"
+    "beforeBuildCommand": "node ../scripts/build-sidecars.mjs"
   },
   "app": {
-    "withGlobalTauri": true,
-    "windows": [],
-    "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: https://render.worldofwarcraft.com"
-    }
+    "windows": []
   },
   "bundle": {
     "active": true,
@@ -30,7 +25,7 @@
       "minimumSystemVersion": "11.0"
     },
     "createUpdaterArtifacts": true,
-    "externalBin": ["binaries/hearthsync-cli"],
+    "externalBin": ["binaries/hearthsync-cli", "binaries/hearthsync-window"],
     "windows": {
       "signCommand": {
         "cmd": "powershell",

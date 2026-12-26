@@ -9,6 +9,9 @@ description = "HearthSync's settings window, drawn natively; the tray app starts
 name = "hearthsync-window"
 path = "src/main.rs"
 
+[target.'cfg(windows)'.build-dependencies]
+tauri-winres = "0.3.7"
+
 [dependencies]
 base64 = "0.23.1"
 hearthsync-config = { version = "0.5.0", path = "../hearthsync-config" }

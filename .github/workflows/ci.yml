@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, native-window]
   pull_request:
 
 jobs:
@@ -17,12 +17,16 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p hearthsync-core
-      - run: cargo build -p hearthsync-cli
-      # The app's build script wants the CLI it ships (externalBin) on disk. `cargo tauri build` makes the real
-      # one (scripts/build-cli.mjs); for a plain build the debug CLI will do.
+      - run: cargo test -p hearthsync-config -p hearthsync-window
+      - run: cargo build -p hearthsync-cli -p hearthsync-window
+      # The app's build script wants the programs it ships (externalBin) on disk. `cargo tauri build` makes the
+      # real ones (scripts/build-sidecars.mjs); for a plain build the debug ones will do.
       - shell: bash
         run: |
           ext=$([[ $RUNNER_OS == Windows ]] && echo .exe || true)
+          triple=$(rustc -vV | sed -n 's/^host: //p')
           mkdir -p crates/hearthsync-app/binaries
-          cp "target/debug/hearthsync-cli$ext" "crates/hearthsync-app/binaries/hearthsync-cli-$(rustc -vV | sed -n 's/^host: //p')$ext"
+          for program in hearthsync-cli hearthsync-window; do
+            cp "target/debug/$program$ext" "crates/hearthsync-app/binaries/$program-$triple$ext"
+          done
       - run: cargo build -p hearthsync-app
