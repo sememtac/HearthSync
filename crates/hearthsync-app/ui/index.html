@@ -106,7 +106,10 @@
     <div class="card">
       <div class="card-head"><img class="client-icon" alt="" hidden><strong class="label"></strong> <span class="badge"></span></div>
       <p class="last-upload"></p>
-      <p class="detail"></p>
+      <div class="detail-row">
+        <p class="detail"></p>
+        <button class="small danger backup-remove" title="Delete everything uploaded for this client">Remove</button>
+      </div>
       <div class="progress" hidden>
         <progress max="100" value="0"></progress>
         <span class="progress-text"></span>
@@ -126,7 +129,6 @@
         <button class="small backup-make">Back up</button>
         <button class="small backup-load">Load backup</button>
         <button class="small danger backup-remove-backup" title="Delete this client's backup">Remove backup</button>
-        <button class="small danger backup-remove" title="Delete everything uploaded for this client">Remove</button>
       </div>
       <div class="confirm" hidden>
         <span class="confirm-text"></span>

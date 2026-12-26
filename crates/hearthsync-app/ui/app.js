@@ -270,8 +270,7 @@ function renderBackup(node, flavour) {
         : "";
   // Remove: only when something is uploaded, and not mid-transfer.
   const remove = node.querySelector(".backup-remove");
-  remove.hidden = !s.source && !has;
-  remove.disabled = busy;
+  remove.hidden = (!s.source && !has) || busy;
   remove.addEventListener("click", () => askRemove(flavour, "all"));
   const removeBackup = node.querySelector(".backup-remove-backup");
   removeBackup.hidden = !has;
