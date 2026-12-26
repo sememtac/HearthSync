@@ -256,6 +256,8 @@ pub enum Message {
     Scale(f32),
     Painted(Painted),
     Drag,
+    /// Resizing from an edge or corner (the window has no system frame to grab).
+    Resize(window::Direction),
     Close,
     PortraitHover(bool),
     OpenPage(&'static str),
@@ -522,6 +524,11 @@ impl App {
             Message::Drag => {
                 if let Some(id) = self.window {
                     return window::drag(id);
+                }
+            }
+            Message::Resize(direction) => {
+                if let Some(id) = self.window {
+                    return window::drag_resize(id, direction);
                 }
             }
             Message::Close => {
@@ -895,12 +902,42 @@ impl App {
             Some(frame) => widgets::Decor::new(frame.top.clone()).into(),
             None => space().into(),
         };
-        let mut layers = vec![base, content.into(), top, status::portrait(self), Element::new(widgets::Repaint)];
+        let mut layers = vec![base, content.into(), top, status::portrait(self), resize_edges(), Element::new(widgets::Repaint)];
         if let Some(modal) = modals::view(self) {
             layers.push(modal);
         }
         iced::widget::Stack::with_children(layers).into()
     }
+}
+
+/// Strips along the edges and corners to resize the window by: it has no system frame to grab.
+fn resize_edges<'a>() -> Element<'a, Message> {
+    use iced::mouse::Interaction;
+    use iced::widget::row;
+    use window::Direction;
+    const EDGE: f32 = 5.0;
+    let grip = |direction, width: Length, height: Length, cursor| -> Element<'a, Message> {
+        mouse_area(space().width(width).height(height)).on_press(Message::Resize(direction)).interaction(cursor).into()
+    };
+    let (edge, fill) = (Length::Fixed(EDGE), Length::Fill);
+    column![
+        row![
+            grip(Direction::NorthWest, edge, edge, Interaction::ResizingDiagonallyDown),
+            grip(Direction::North, fill, edge, Interaction::ResizingVertically),
+            grip(Direction::NorthEast, edge, edge, Interaction::ResizingDiagonallyUp),
+        ],
+        row![
+            grip(Direction::West, edge, fill, Interaction::ResizingHorizontally),
+            space().width(fill).height(fill),
+            grip(Direction::East, edge, fill, Interaction::ResizingHorizontally),
+        ],
+        row![
+            grip(Direction::SouthWest, edge, edge, Interaction::ResizingDiagonallyUp),
+            grip(Direction::South, fill, edge, Interaction::ResizingVertically),
+            grip(Direction::SouthEast, edge, edge, Interaction::ResizingDiagonallyDown),
+        ],
+    ]
+    .into()
 }
 
 /// The red close box (the window draws its own title strip).

@@ -55,7 +55,9 @@ pub fn open(app: &AppHandle) {
     let mut child = match command.spawn() {
         Ok(child) => child,
         Err(e) => {
-            eprintln!("HearthSync: couldn't start {}: {e}", exe.display());
+            use tauri_plugin_notification::NotificationExt;
+            let body = format!("Couldn't open the settings window ({}): {e}", exe.display());
+            let _ = app.notification().builder().title("HearthSync").body(body).show();
             return;
         }
     };
