@@ -723,12 +723,10 @@ document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && removing) closeRemove();
 });
 
-// What a version holds, by count: "Settings and 53 addons", "53 addons, no settings" (some computers sync addons
-// without their settings), "Settings, no addons".
-function contentsSummary(settings, addons) {
-  const count = `${addons} addon${addons === 1 ? "" : "s"}`;
-  if (settings) return addons ? `Settings and ${count}` : "Settings, no addons";
-  return addons ? `${count}, no settings` : "Nothing";
+// What a version holds, as two rows: "Settings" or "No Settings" (some computers sync addons without their
+// settings), then "53 addons".
+function contentsRows(settings, addons) {
+  return [settings ? "Settings" : "No Settings", `${addons} addon${addons === 1 ? "" : "s"}`];
 }
 
 // What a held upload or download changes, by count: "settings and 3 addons", "3 addons", "settings".
@@ -778,7 +776,7 @@ function historyRow(version) {
   info.className = "history-info";
   rows(info, [
     `${VERSION_KINDS[version.kind] || version.kind}: ${version.computer}, ${longDate(version.time)}`,
-    contentsSummary(version.settings, version.addons),
+    ...contentsRows(version.settings, version.addons),
   ]);
   row.append(info);
   if (version.kind !== "latest") {
