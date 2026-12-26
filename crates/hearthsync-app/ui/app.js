@@ -185,7 +185,7 @@ function renderCard(flavour) {
   if (s.suggestBackup && !s.progress) {
     node.querySelector(".suggest").hidden = false;
     rows(node.querySelector(".suggest-text"), [
-      `Nothing on ${state.providerName} yet for ${flavour.label}.`,
+      `Nothing on ${storageName()} yet for ${flavour.label}.`,
       "We recommend backing up this computer's files first, so you can always get back to them.",
     ]);
     node.querySelector(".suggest-backup").addEventListener("click", (e) => {
@@ -317,18 +317,49 @@ const PROVIDER_ICONS = {
   "google-drive": "img/providers/google-drive.png",
   onedrive: "img/providers/onedrive.png",
   dropbox: "img/providers/dropbox.png",
+  icloud: "img/providers/icloud.svg",
   folder: "img/providers/folder.svg",
 };
 
+// iCloud Drive has no API for Windows apps; its tile is the synced folder set to the iCloud Drive folder.
+const ICLOUD = { id: "icloud", name: "iCloud Drive" };
+
+function icloudPath() {
+  return state.folderSuggestions.find((s) => s.label === ICLOUD.name)?.path ?? null;
+}
+
+// The tile that shows as chosen: iCloud Drive when the synced folder is the iCloud Drive folder.
+function chosenTile() {
+  const icloud = icloudPath();
+  const inIcloud = icloud && state.folderPath && state.folderPath.toLowerCase() === icloud.toLowerCase();
+  return state.providerId === "folder" && inIcloud ? ICLOUD.id : state.providerId;
+}
+
+// The storage's name as people know it ("iCloud Drive" rather than "Synced folder" for the iCloud folder).
+function storageName() {
+  return chosenTile() === ICLOUD.id ? ICLOUD.name : state.providerName;
+}
+
+function chooseIcloud() {
+  const path = icloudPath();
+  if (path) return setStorage("folder", path);
+  $("storage-error").textContent = navigator.userAgent.includes("Mac")
+    ? "iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud, then choose it again."
+    : "iCloud Drive isn't on this computer. Install iCloud for Windows from the Microsoft Store, sign in and turn on iCloud Drive, then choose it again.";
+  show($("storage-error"), true);
+}
+
 function renderStorage() {
+  const chosen = chosenTile();
+  const tiles = state.providers.flatMap((p) => (p.id === "folder" ? [ICLOUD, p] : [p]));
   $("provider-tiles").replaceChildren(
-    ...state.providers.map((p) => {
+    ...tiles.map((p) => {
       const tile = document.createElement("button");
       tile.className = "provider-tile";
       tile.setAttribute("role", "radio");
-      tile.setAttribute("aria-checked", String(p.id === state.providerId));
-      tile.classList.toggle("selected", p.id === state.providerId);
-      tile.title = p.id === "folder" ? "Keep settings in a synced folder (iCloud Drive, Dropbox, OneDrive…)" : `Keep settings in ${p.name}`;
+      tile.setAttribute("aria-checked", String(p.id === chosen));
+      tile.classList.toggle("selected", p.id === chosen);
+      tile.title = p.id === "folder" ? "Keep settings in any folder that syncs between your computers" : `Keep settings in ${p.name}`;
       const icon = document.createElement("img");
       icon.alt = "";
       icon.src = PROVIDER_ICONS[p.id] || "";
@@ -337,16 +368,18 @@ function renderStorage() {
       name.textContent = p.name;
       tile.append(icon, name);
       tile.addEventListener("click", () => {
-        if (p.id !== state.providerId) setStorage(p.id);
+        if (p.id === chosen) return;
+        if (p.id === ICLOUD.id) chooseIcloud();
+        else setStorage(p.id);
       });
       return tile;
     }),
   );
-  const folder = state.providerId === "folder";
+  const folder = chosen === "folder";
   show($("folder-pick"), folder);
   $("folder-path").textContent = state.folderPath || "No folder chosen";
   $("folder-suggestions").replaceChildren(
-    ...(folder ? state.folderSuggestions : []).map((s) => {
+    ...(folder ? state.folderSuggestions.filter((s) => s.label !== ICLOUD.name) : []).map((s) => {
       const button = document.createElement("button");
       button.className = "small";
       button.textContent = `Use ${s.label}`;
@@ -447,13 +480,15 @@ function render() {
   $("auto-update").checked = state.autoUpdate;
   $("version").textContent = `HearthSync ${state.version}`;
   renderStorage();
-  const provider = state.providerName;
+  const provider = storageName();
   $("account-heading").textContent = provider;
   $("account-text").textContent = state.unavailable
     ? `Can't use ${provider}: ${state.unavailable}.`
-    : state.signedIn
-      ? "Signed in."
-      : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
+    : !state.needsSignIn
+      ? `${chosenTile() === ICLOUD.id ? "iCloud" : "The program syncing this folder"} carries your settings to your other computers.`
+      : state.signedIn
+        ? "Signed in."
+        : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
   $("sign-in").textContent = `Sign in to ${provider}`;
   document.querySelectorAll(".provider-name").forEach((el) => (el.textContent = provider));
   renderFolder();
