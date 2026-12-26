@@ -361,6 +361,19 @@ input[type="text"]:focus, input[type="search"]:focus { outline: none; border-col
   overflow: hidden;
 }
 
+/* Backup line at the bottom of each status card, and its inline confirmation. */
+.backup-row { display: flex; gap: 6px; align-items: center; margin-top: 8px; padding-top: 7px; border-top: 1px solid #2e2218; }
+.backup-text { flex: 1; min-width: 0; color: var(--muted); font-size: 12px; }
+.confirm {
+  display: flex; flex-direction: column; gap: 6px;
+  margin-top: 8px; padding: 7px 10px;
+  background: rgba(40, 30, 0, 0.35);
+  border: 1px solid #8a6a1a;
+  border-radius: 4px;
+}
+.confirm.danger { background: rgba(60, 8, 4, 0.45); border-color: #9a2a1a; }
+.confirm-buttons { display: flex; gap: 6px; justify-content: flex-end; }
+
 .approve {
   display: flex; gap: 10px; align-items: center; justify-content: space-between;
   margin-top: 8px; padding: 6px 8px 6px 10px;

@@ -164,7 +164,71 @@ function renderCard(flavour) {
       invoke("approve", { flavour: flavour.name });
     });
   }
+  renderBackup(node, flavour);
   return node;
+}
+
+// The flavour whose backup confirmation is open, and which one ("make" or "load"). Kept outside the cards,
+// which are redrawn on every status change.
+let confirming = null;
+
+function refreshCards() {
+  const cards = state.flavours.filter((f) => f.enabled && f.status);
+  $("sync-cards").replaceChildren(...cards.map(renderCard));
+}
+
+function renderBackup(node, flavour) {
+  const s = flavour.status;
+  const has = s.backupTime != null;
+  // "PC 3 min ago", or "PC on 12/23/2026" once ago() gives a date.
+  const old = has && Date.now() / 1000 - s.backupTime >= 86400;
+  const made = has ? `${s.backupMachine} ${old ? "on " : ""}${ago(s.backupTime)}` : "";
+  node.querySelector(".backup-text").textContent = has ? `Backup: ${s.backupMachine} · ${ago(s.backupTime)}` : "No backup yet";
+  const busy = !!s.progress;
+  const make = node.querySelector(".backup-make");
+  const load = node.querySelector(".backup-load");
+  make.disabled = busy;
+  load.disabled = busy || !has || s.playingHere || !!s.playingOn;
+  load.title = !has
+    ? "No backup yet"
+    : s.playingHere
+      ? "Quit WoW on this computer first"
+      : s.playingOn
+        ? `${s.playingOn} is playing`
+        : "";
+  const run = (what) => {
+    confirming = null;
+    invoke(what === "make" ? "make_backup" : "load_backup", { flavour: flavour.name });
+    refreshCards();
+  };
+  make.addEventListener("click", () => {
+    if (!has) return run("make");
+    confirming = { flavour: flavour.name, what: "make" };
+    refreshCards();
+  });
+  load.addEventListener("click", () => {
+    confirming = { flavour: flavour.name, what: "load" };
+    refreshCards();
+  });
+
+  // Inline confirmation (no browser dialog: it would block the window).
+  const open = confirming?.flavour === flavour.name ? confirming.what : null;
+  if (!open || (open === "make" && !has) || (open === "load" && load.disabled)) return;
+  const confirm = node.querySelector(".confirm");
+  confirm.hidden = false;
+  confirm.classList.toggle("danger", open === "load");
+  node.querySelector(".backup-row").hidden = true;
+  node.querySelector(".confirm-text").textContent = open === "make"
+    ? `A backup already exists, made on ${made}. Replace it with this computer's files?`
+    : `Load the backup made on ${made}? It overwrites this computer's ${flavour.label} settings and addons; ` +
+      "current files are saved locally first. Your other computers will get it too.";
+  const yes = node.querySelector(".confirm-yes");
+  yes.textContent = open === "make" ? "Replace" : "Load backup";
+  yes.addEventListener("click", () => run(open));
+  node.querySelector(".confirm-no").addEventListener("click", () => {
+    confirming = null;
+    refreshCards();
+  });
 }
 
 // The Drive folder line, and its inline rename (no browser prompt: dialogs block the webview).
