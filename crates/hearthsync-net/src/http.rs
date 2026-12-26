@@ -106,3 +106,69 @@ impl Read for Counting<'_> {
         Ok(n)
     }
 }
+
+/// An authorised API client for one provider: requests carry a fresh access token, failures are sorted and
+/// retried (an expired token is refreshed once).
+pub struct Api {
+    pub agent: ureq::Agent,
+    pub tokens: crate::oauth::Tokens,
+    special: Special,
+}
+
+impl Api {
+    pub fn new(oauth: &'static crate::oauth::OAuth, special: Special) -> Api {
+        Api { agent: agent(), tokens: crate::oauth::Tokens::new(oauth), special }
+    }
+
+    /// Sends a request, up to four tries on failures worth retrying. `request` gets the agent and the
+    /// Authorization header value.
+    pub fn send(
+        &self,
+        what: &str,
+        request: impl Fn(&ureq::Agent, &str) -> std::result::Result<Response, ureq::Error>,
+    ) -> Result<Response> {
+        let mut attempt = 0;
+        loop {
+            let auth = format!("Bearer {}", self.tokens.access_token()?);
+            match classify(what, request(&self.agent, &auth), self.special) {
+                Ok(response) => return Ok(response),
+                Err((retry, error)) => {
+                    if error.kind == ErrorKind::SignedOut {
+                        self.tokens.forget();
+                    }
+                    if !retry || attempt >= BACKOFF.len() {
+                        return Err(error.into());
+                    }
+                    std::thread::sleep(BACKOFF[attempt]);
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    /// Like `send`, but a 404 is None instead of an error.
+    pub fn send_opt(
+        &self,
+        what: &str,
+        request: impl Fn(&ureq::Agent, &str) -> std::result::Result<Response, ureq::Error>,
+    ) -> Result<Option<Response>> {
+        match self.send(what, request) {
+            Ok(response) => Ok(Some(response)),
+            Err(e) if kind_of(&e) == ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Percent-encodes one path segment for a URL.
+pub fn encode_segment(s: &str) -> String {
+    let mut out = String::new();
+    for b in s.bytes() {
+        if b.is_ascii_alphanumeric() || b"-_.~".contains(&b) {
+            out.push(b as char);
+        } else {
+            out.push_str(&format!("%{b:02X}"));
+        }
+    }
+    out
+}

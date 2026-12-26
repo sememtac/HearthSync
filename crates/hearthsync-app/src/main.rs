@@ -10,6 +10,8 @@ mod worker;
 use config::{Config, flavour_label};
 use hearthsync_core::game;
 use hearthsync_core::sync::Options;
+use hearthsync_cloud::dropbox::Dropbox;
+use hearthsync_cloud::onedrive::OneDrive;
 use hearthsync_core::folder::{self, SyncedFolder};
 use hearthsync_core::storage::Provider;
 use hearthsync_drive::auth::Client;
@@ -36,12 +38,15 @@ fn client() -> Option<Client> {
 }
 
 /// The storage providers, in the order the window lists them: (id, name).
-const PROVIDERS: [(&str, &str); 2] = [("google-drive", "Google Drive"), ("folder", "Synced folder")];
+const PROVIDERS: [(&str, &str); 4] =
+    [("google-drive", "Google Drive"), ("onedrive", "OneDrive"), ("dropbox", "Dropbox"), ("folder", "Synced folder")];
 
 /// The storage provider named in the settings; Google Drive for an id this build doesn't know.
 fn make_provider(config: &Config) -> Arc<dyn Provider> {
     match config.provider.as_str() {
         "folder" => Arc::new(SyncedFolder::new(config.folder_path.clone())),
+        "onedrive" => Arc::new(OneDrive::new()),
+        "dropbox" => Arc::new(Dropbox::new()),
         _ => Arc::new(GoogleDrive::new(client())),
     }
 }

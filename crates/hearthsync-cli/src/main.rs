@@ -3,10 +3,14 @@
 //!     hearthsync --client <client_secret.json> sign-in
 //!     hearthsync --client <client_secret.json> --flavour-dir <..._forever_> --data <dir> --machine PC status
 //!     hearthsync --remote <dir> --flavour-dir <..._forever_> --data <dir> --machine PC idle
+//!     hearthsync --provider onedrive|dropbox sign-in   (then the same commands with --provider)
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
+use hearthsync_cloud::dropbox::Dropbox;
+use hearthsync_cloud::onedrive::OneDrive;
 use hearthsync_core::game;
+use hearthsync_core::storage::Provider;
 use hearthsync_core::sync::{Engine, FolderRemote, Machine, Options, Remote};
 use hearthsync_drive::auth::{self, Client, Tokens};
 use hearthsync_drive::drive::DriveRemote;
@@ -14,6 +18,9 @@ use std::path::PathBuf;
 
 #[derive(Parser)]
 struct Args {
+    /// Another provider instead of Google Drive: onedrive or dropbox.
+    #[arg(long, conflicts_with_all = ["client", "remote"])]
+    provider: Option<String>,
     /// The Google OAuth client file; syncs through Google Drive.
     #[arg(long, conflicts_with = "remote")]
     client: Option<PathBuf>,
@@ -111,6 +118,29 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
 
 fn main() -> Result<()> {
     let args = Args::parse();
+    if let Some(id) = args.provider.clone() {
+        let provider: Box<dyn Provider> = match id.as_str() {
+            "onedrive" => Box::new(OneDrive::new()),
+            "dropbox" => Box::new(Dropbox::new()),
+            other => anyhow::bail!("unknown provider {other}"),
+        };
+        match &args.command {
+            Command::SignIn => {
+                provider.sign_in()?;
+                println!("signed in to {}", provider.name());
+                return Ok(());
+            }
+            Command::SignOut => return provider.sign_out(),
+            Command::Forget { flavour, .. } => {
+                provider.storage()?.delete_flavour(flavour)?;
+                println!("deleted {flavour} from {}", provider.name());
+                return Ok(());
+            }
+            _ => {}
+        }
+        let storage = provider.storage()?;
+        return run(args, &*storage);
+    }
     if args.command == Command::SignOut {
         return auth::sign_out();
     }

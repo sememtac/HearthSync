@@ -130,6 +130,13 @@ impl Storage for FolderRemote {
         Ok(self.0.display().to_string())
     }
 
+    fn delete_flavour(&self, flavour: &str) -> Result<()> {
+        match fs::remove_dir_all(self.0.join(flavour)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
+
     /// Opens the folder in Explorer or Finder.
     fn location_url(&self) -> Result<Option<String>> {
         fs::create_dir_all(&self.0)?;

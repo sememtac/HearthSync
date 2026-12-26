@@ -1686,6 +1686,7 @@ dependencies = [
  "anyhow",
  "base64 0.22.1",
  "getrandom 0.4.4",
+ "hearthsync-cloud",
  "hearthsync-core",
  "hearthsync-drive",
  "hearthsync-net",
@@ -1710,8 +1711,21 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "clap",
+ "hearthsync-cloud",
  "hearthsync-core",
  "hearthsync-drive",
+]
+
+[[package]]
+name = "hearthsync-cloud"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hearthsync-core",
+ "hearthsync-net",
+ "serde",
+ "serde_json",
+ "ureq",
 ]
 
 [[package]]
@@ -1751,9 +1765,15 @@ name = "hearthsync-net"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "base64 0.23.1",
+ "form_urlencoded",
+ "getrandom 0.4.4",
  "hearthsync-core",
  "keyring",
+ "open",
+ "serde",
  "serde_json",
+ "sha2",
  "ureq",
 ]
 

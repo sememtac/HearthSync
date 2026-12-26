@@ -639,4 +639,8 @@ impl Storage for DriveRemote {
     fn location_url(&self) -> Result<Option<String>> {
         Ok(Some(self.folder_url()?))
     }
+
+    fn delete_flavour(&self, flavour: &str) -> Result<()> {
+        self.forget(flavour).map(|_| ())
+    }
 }

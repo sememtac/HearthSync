@@ -7,5 +7,6 @@ license = "MIT"
 [dependencies]
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
+hearthsync-cloud = { version = "0.1.0", path = "../hearthsync-cloud" }
 hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
 hearthsync-drive = { version = "0.1.0", path = "../hearthsync-drive" }

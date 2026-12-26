@@ -25,6 +25,11 @@ pub trait Storage: Remote + Send + Sync {
     fn location_url(&self) -> Result<Option<String>> {
         Ok(None)
     }
+
+    /// Deletes everything of one client (flavour) from the storage. Local files are untouched.
+    fn delete_flavour(&self, _flavour: &str) -> Result<()> {
+        bail!("This storage can't delete a client's files")
+    }
 }
 
 pub trait Provider: Send + Sync {

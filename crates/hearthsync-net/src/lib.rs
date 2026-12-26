@@ -2,4 +2,6 @@
 //! counting, and keeping a sign-in on this computer.
 
 pub mod credentials;
+pub mod files;
 pub mod http;
+pub mod oauth;
