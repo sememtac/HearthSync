@@ -20,8 +20,8 @@ Every download backs up the local files first, and nothing is ever deleted on th
 ## Using it
 
 HearthSync lives in the tray (Windows) or the menu bar (macOS). The first time it opens its settings
-window: choose the storage and sign in, check the World of Warcraft folder and what to sync, and that's it. It starts
-at login, claims the settings when WoW starts, uploads them when WoW exits, and downloads another
+window: choose the storage and sign in, check the World of Warcraft folder and what to sync, and that's it. It runs
+when the computer starts, claims the settings when WoW starts, uploads them when WoW exits, and downloads another
 computer's newer settings while the game is closed.
 
 HearthSync updates itself from the latest published release: it checks a minute after starting and every
