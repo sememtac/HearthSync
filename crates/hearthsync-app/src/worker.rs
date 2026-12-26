@@ -4,6 +4,7 @@
 //! playing, and what is waiting for the user's OK.
 
 use crate::config::{Config, flavour_label};
+use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Remote, Step};
 use hearthsync_drive::auth::{self, Client, Tokens};
@@ -108,6 +109,44 @@ fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label
     })
 }
 const IDLE_EVERY: Duration = Duration::from_secs(60);
+/// While offline or while the storage is busy, checks back off up to this.
+const IDLE_MAX: Duration = Duration::from_secs(600);
+
+/// How the window and notifications put a failure, and whether to check again later than usual.
+struct Failure {
+    text: String,
+    /// A notification, sent once per kind until syncing works again; None for quiet ones.
+    notify: Option<String>,
+    back_off: bool,
+}
+
+fn describe(e: &anyhow::Error, what: &str) -> Failure {
+    match errors::kind_of(e) {
+        ErrorKind::Offline => Failure { text: "Offline; will retry".into(), notify: None, back_off: true },
+        ErrorKind::Busy => Failure { text: "Google Drive is busy; will retry".into(), notify: None, back_off: true },
+        ErrorKind::SignedOut => {
+            let _ = auth::sign_out();
+            Failure {
+                text: "Signed out of Google: sign in again".into(),
+                notify: Some("Your Google sign-in expired. Open HearthSync and sign in again.".into()),
+                back_off: false,
+            }
+        }
+        ErrorKind::Full => Failure {
+            text: "Google Drive is full".into(),
+            notify: Some("Google Drive is full. Free up space and HearthSync carries on.".into()),
+            back_off: true,
+        },
+        ErrorKind::Damaged => Failure {
+            text: format!("{what}: {e:#}"),
+            notify: Some(format!("{what}: a sync file on Google Drive is damaged. {e:#}")),
+            back_off: true,
+        },
+        ErrorKind::NotFound | ErrorKind::Other => {
+            Failure { text: format!("{what}: {e:#}"), notify: Some(format!("{what}: {e:#}")), back_off: false }
+        }
+    }
+}
 
 fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_here: bool) {
     let me = &config.machine;
@@ -136,7 +175,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut suggested: HashSet<String> = HashSet::new();
     // A backup (false) or restore (true) the user asked for, by flavour.
     let mut job: Option<(bool, String)> = None;
-    let mut last_error = String::new();
+    // Per client: the failure already announced (so it's announced once), and how long to wait between
+    // checks (longer while offline).
+    let mut announced_error: HashMap<String, String> = HashMap::new();
+    let mut wait: HashMap<String, Duration> = HashMap::new();
     let mut remote: Option<DriveRemote> = None;
     let set_status = |text: String| {
         ui.status(&text);
@@ -198,7 +240,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             let me = config.machine.name.clone();
             let now_running = game::wow_running(&dir);
             let was_running = running.insert(name.clone(), now_running).unwrap_or(false);
-            let due = force || last_idle.get(&name).is_none_or(|t| t.elapsed() >= IDLE_EVERY);
+            let every = wait.get(&name).copied().unwrap_or(IDLE_EVERY);
+            let due = force || last_idle.get(&name).is_none_or(|t| t.elapsed() >= every);
             let engine = Engine {
                 remote: &*remote,
                 flavour: name.clone(),
@@ -235,8 +278,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     }
                     Err(e) => {
                         let what = if restore { "Couldn't load the backup" } else { "Couldn't back up" };
-                        ui.notify(&title, &format!("{what}: {e:#}"));
-                        format!("{what}: {e:#}")
+                        let failure = describe(&e, what);
+                        // Asked for by the user just now, so always say what happened.
+                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
+                        failure.text
                     }
                 };
                 if let Ok(backup) = engine.backup_info() {
@@ -294,7 +339,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             status.suggest_backup = false;
             match result {
                 Ok(outcome) => {
-                    last_error.clear();
+                    announced_error.remove(&name);
+                    wait.remove(&name);
                     if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
                         approved.remove(&name);
                     }
@@ -366,11 +412,19 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     };
                 }
                 Err(e) => {
-                    status.text = format!("Couldn't sync: {e:#}");
-                    if status.text != last_error {
-                        ui.notify(&title, &status.text);
-                        last_error = status.text.clone();
+                    let failure = describe(&e, "Couldn't sync");
+                    if failure.back_off {
+                        let next = wait.get(&name).copied().unwrap_or(IDLE_EVERY) * 2;
+                        wait.insert(name.clone(), next.min(IDLE_MAX));
                     }
+                    if let Some(body) = failure.notify {
+                        let key = format!("{:?}", errors::kind_of(&e));
+                        if announced_error.get(&name) != Some(&key) {
+                            ui.notify(&title, &body);
+                            announced_error.insert(name.clone(), key);
+                        }
+                    }
+                    status.text = failure.text;
                 }
             }
 

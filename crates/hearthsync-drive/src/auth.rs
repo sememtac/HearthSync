@@ -5,6 +5,7 @@
 //! update would ask for the login keychain password.
 
 use anyhow::{Context, Result, bail};
+use hearthsync_core::errors::{ErrorKind, StorageError};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde::Deserialize;
@@ -174,6 +175,11 @@ impl Tokens {
         Tokens { client, cached: Mutex::new(None) }
     }
 
+    /// Drops the cached access token (Google said it's no longer valid); the next call refreshes it.
+    pub fn forget_access(&self) {
+        *self.cached.lock().unwrap() = None;
+    }
+
     pub fn access_token(&self) -> Result<String> {
         let mut cached = self.cached.lock().unwrap();
         if let Some((token, until)) = cached.as_ref() {
@@ -181,16 +187,27 @@ impl Tokens {
                 return Ok(token.clone());
             }
         }
-        let refresh = load_token().context("not signed in to Google")?;
-        let token: TokenResponse = ureq::post(TOKEN_URI)
-            .send_form([
-                ("client_id", self.client.client_id.as_str()),
-                ("client_secret", self.client.client_secret.as_str()),
-                ("refresh_token", refresh.as_str()),
-                ("grant_type", "refresh_token"),
-            ])?
-            .body_mut()
-            .read_json()?;
+        let refresh = load_token()
+            .map_err(|_| StorageError::new(ErrorKind::SignedOut, "not signed in to Google"))?;
+        // A refused refresh (400/401: revoked, expired, or the password changed) means signing in again;
+        // anything that never reached Google means offline.
+        let response = ureq::post(TOKEN_URI).send_form([
+            ("client_id", self.client.client_id.as_str()),
+            ("client_secret", self.client.client_secret.as_str()),
+            ("refresh_token", refresh.as_str()),
+            ("grant_type", "refresh_token"),
+        ]);
+        let mut response = match response {
+            Ok(response) => response,
+            Err(ureq::Error::StatusCode(400 | 401)) => {
+                return Err(StorageError::new(ErrorKind::SignedOut, "Google sign-in expired or was revoked").into());
+            }
+            Err(ureq::Error::StatusCode(status)) => {
+                return Err(StorageError::new(ErrorKind::Busy, format!("refreshing the sign-in: HTTP {status}")).into());
+            }
+            Err(e) => return Err(StorageError::new(ErrorKind::Offline, format!("refreshing the sign-in: {e}")).into()),
+        };
+        let token: TokenResponse = response.body_mut().read_json()?;
         let until = Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(60));
         *cached = Some((token.access_token.clone(), until));
         Ok(token.access_token)

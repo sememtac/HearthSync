@@ -175,17 +175,75 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
     let dir = dir_of(flavour_dir, &prefix);
-    if key != SETTINGS && dir.is_dir() {
-        fs::remove_dir_all(&dir)?;
+    if key == SETTINGS {
+        // Overlaid file by file; each file is written beside its target and renamed over it.
+        for (i, rel) in entries {
+            let dest = dir_of(flavour_dir, &rel);
+            fs::create_dir_all(dest.parent().unwrap())?;
+            let part = dest.with_file_name(format!("{}.hearthsync-part", dest.file_name().unwrap().to_string_lossy()));
+            std::io::copy(&mut zip.by_index(i)?, &mut fs::File::create(&part)?)?;
+            fs::rename(&part, &dest)?;
+        }
+        return Ok(());
     }
-    for (i, rel) in entries {
-        let dest = dir_of(flavour_dir, &rel);
-        fs::create_dir_all(dest.parent().unwrap())?;
-        let part = dest.with_file_name(format!("{}.hearthsync-part", dest.file_name().unwrap().to_string_lossy()));
-        std::io::copy(&mut zip.by_index(i)?, &mut fs::File::create(&part)?)?;
-        fs::rename(&part, &dest)?;
+
+    // An addon folder is unpacked next to the old one, then swapped in: a failure partway (a full disk, a
+    // crash) leaves the old folder as it was.
+    let parent = dir.parent().context("addon folder has no parent")?;
+    let name = dir.file_name().context("addon folder has no name")?.to_string_lossy().into_owned();
+    let staging = parent.join(format!(".hearthsync-new-{name}"));
+    let old = parent.join(format!(".hearthsync-old-{name}"));
+    recover_swap(&dir, &old);
+    let _ = fs::remove_dir_all(&staging);
+    let mut unpack = || -> Result<()> {
+        for (i, rel) in &entries {
+            let inner = rel.strip_prefix(&prefix).unwrap_or(rel).trim_start_matches('/');
+            let dest = inner.split('/').fold(staging.clone(), |p, part| p.join(part));
+            fs::create_dir_all(dest.parent().unwrap())?;
+            std::io::copy(&mut zip.by_index(*i)?, &mut fs::File::create(&dest)?)?;
+        }
+        Ok(())
+    };
+    if let Err(e) = unpack() {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(e.context(format!("unpacking {name}")));
     }
+    if dir.exists() {
+        fs::rename(&dir, &old).with_context(|| format!("moving the old {name} aside"))?;
+    }
+    if let Err(e) = fs::rename(&staging, &dir) {
+        let _ = fs::rename(&old, &dir);
+        let _ = fs::remove_dir_all(&staging);
+        return Err(anyhow::Error::from(e).context(format!("putting the new {name} in place")));
+    }
+    let _ = fs::remove_dir_all(&old);
     Ok(())
+}
+
+/// Undoes or finishes every addon swap a crash interrupted, and drops half-unpacked copies. Runs before the
+/// addons are looked at, so an interrupted swap never looks like an uninstalled addon.
+pub fn recover_interrupted(flavour_dir: &Path) {
+    let addons = flavour_dir.join("Interface").join("AddOns");
+    let Ok(entries) = fs::read_dir(&addons) else { return };
+    for entry in entries.filter_map(|e| e.ok()) {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if let Some(addon) = name.strip_prefix(".hearthsync-old-") {
+            recover_swap(&addons.join(addon), &entry.path());
+        } else if name.starts_with(".hearthsync-new-") {
+            let _ = fs::remove_dir_all(entry.path());
+        }
+    }
+}
+
+/// Finishes or undoes a swap a crash interrupted: the old folder comes back if the new one never landed.
+fn recover_swap(dir: &Path, old: &Path) {
+    if old.is_dir() {
+        if dir.is_dir() {
+            let _ = fs::remove_dir_all(old);
+        } else {
+            let _ = fs::rename(old, dir);
+        }
+    }
 }
 
 /// One hash for a whole sync: equal hashes mean the same pieces.

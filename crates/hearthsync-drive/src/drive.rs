@@ -13,6 +13,7 @@
 
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
+use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
@@ -20,6 +21,7 @@ use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
+use std::time::Duration;
 
 const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
@@ -28,6 +30,71 @@ pub const FOLDER_NAME: &str = "HearthSync";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// The appProperties key that marks the app's own folder.
 const FOLDER_TAG: &str = "hearthsync";
+/// Waits before the 2nd, 3rd and 4th try of a request that failed in a way worth retrying.
+const BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(12)];
+
+type Response = ureq::http::Response<ureq::Body>;
+
+/// Timeouts on every request, and HTTP error statuses handed back as responses so their reason can be read.
+fn agent() -> ureq::Agent {
+    ureq::Agent::config_builder()
+        .http_status_as_error(false)
+        .timeout_resolve(Some(Duration::from_secs(20)))
+        .timeout_connect(Some(Duration::from_secs(20)))
+        .timeout_recv_response(Some(Duration::from_secs(120)))
+        .timeout_per_read(Some(Duration::from_secs(60)))
+        .timeout_per_write(Some(Duration::from_secs(60)))
+        .build()
+        .into()
+}
+
+/// Google's reason for an error response ("storageQuotaExceeded", "userRateLimitExceeded"...).
+fn google_reason(body: &str) -> String {
+    let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
+    let error = &json["error"];
+    error["errors"][0]["reason"]
+        .as_str()
+        .or_else(|| error["status"].as_str())
+        .or_else(|| error["message"].as_str())
+        .unwrap_or("")
+        .to_string()
+}
+
+/// Sorts a failed request into a kind, and says whether trying again may help.
+fn classify(what: &str, result: std::result::Result<Response, ureq::Error>) -> std::result::Result<Response, (bool, StorageError)> {
+    let mut response = match result {
+        Ok(response) => response,
+        Err(e) => {
+            let offline = matches!(
+                e,
+                ureq::Error::Io(_)
+                    | ureq::Error::Timeout(_)
+                    | ureq::Error::HostNotFound
+                    | ureq::Error::ConnectionFailed
+                    | ureq::Error::Protocol(_)
+            );
+            let kind = if offline { ErrorKind::Offline } else { ErrorKind::Other };
+            return Err((offline, StorageError::new(kind, format!("{what}: {e}"))));
+        }
+    };
+    let status = response.status().as_u16();
+    if status < 400 {
+        return Ok(response);
+    }
+    let reason = google_reason(&response.body_mut().read_to_string().unwrap_or_default());
+    let detail = format!("{what}: HTTP {status} {reason}");
+    let rate_limited = reason.contains("RateLimit") || reason.contains("rateLimit");
+    Err(match status {
+        401 => (true, StorageError::new(ErrorKind::SignedOut, detail)),
+        403 if reason.contains("storageQuotaExceeded") || reason.contains("quotaExceeded") => {
+            (false, StorageError::new(ErrorKind::Full, "Google Drive is full"))
+        }
+        403 if rate_limited => (true, StorageError::new(ErrorKind::Busy, detail)),
+        404 => (false, StorageError::new(ErrorKind::NotFound, detail)),
+        408 | 429 | 500..=599 => (true, StorageError::new(ErrorKind::Busy, detail)),
+        _ => (false, StorageError::new(ErrorKind::Other, detail)),
+    })
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -66,6 +133,7 @@ impl Read for Counting<'_> {
 
 pub struct DriveRemote {
     tokens: Tokens,
+    agent: ureq::Agent,
     folder: Mutex<Option<String>>,
     /// Sub-folder ids by path ("_forever_/1.60.1").
     subfolders: Mutex<HashMap<String, String>>,
@@ -77,27 +145,86 @@ fn quoted(s: &str) -> String {
 
 impl DriveRemote {
     pub fn new(tokens: Tokens) -> DriveRemote {
-        DriveRemote { tokens, folder: Mutex::new(None), subfolders: Mutex::new(HashMap::new()) }
+        DriveRemote { tokens, agent: agent(), folder: Mutex::new(None), subfolders: Mutex::new(HashMap::new()) }
     }
 
     fn auth(&self) -> Result<String> {
         Ok(format!("Bearer {}", self.tokens.access_token()?))
     }
 
+    /// Sends a request, trying up to `tries` times on failures worth retrying (offline, rate limits, server
+    /// errors, an access token that just expired). `request` gets the agent and the Authorization header.
+    fn send_tries(
+        &self,
+        what: &str,
+        tries: usize,
+        request: impl Fn(&ureq::Agent, &str) -> std::result::Result<Response, ureq::Error>,
+    ) -> Result<Response> {
+        let mut attempt = 0;
+        loop {
+            let auth = self.auth()?;
+            match classify(what, request(&self.agent, &auth)) {
+                Ok(response) => return Ok(response),
+                Err((retry, error)) => {
+                    if error.kind == ErrorKind::SignedOut {
+                        self.tokens.forget_access();
+                    }
+                    if !retry || attempt + 1 >= tries {
+                        return Err(error.into());
+                    }
+                    std::thread::sleep(BACKOFF[attempt.min(BACKOFF.len() - 1)]);
+                    attempt += 1;
+                }
+            }
+        }
+    }
+
+    fn send(
+        &self,
+        what: &str,
+        request: impl Fn(&ureq::Agent, &str) -> std::result::Result<Response, ureq::Error>,
+    ) -> Result<Response> {
+        self.send_tries(what, BACKOFF.len() + 1, request)
+    }
+
+    /// Forgets the folder ids it remembered (the folder was deleted or trashed); the next look finds or
+    /// creates it again.
+    fn forget_folders(&self) {
+        *self.folder.lock().unwrap() = None;
+        self.subfolders.lock().unwrap().clear();
+    }
+
+    /// Runs `op`, and once more after forgetting the remembered folders if something it expected is gone.
+    fn again<T>(&self, op: impl Fn() -> Result<T>) -> Result<T> {
+        match op() {
+            Err(e) if kind_of(&e) == ErrorKind::NotFound => {
+                self.forget_folders();
+                op()
+            }
+            other => other,
+        }
+    }
+
     fn query(&self, query: &str) -> Result<Vec<FileRef>> {
         let mut out = Vec::new();
         let mut page: Option<String> = None;
         loop {
-            let mut request = ureq::get(API)
-                .header("Authorization", &self.auth()?)
-                .query("q", query)
-                .query("fields", "nextPageToken,files(id,name,mimeType,size)")
-                .query("orderBy", "createdTime")
-                .query("pageSize", "1000");
-            if let Some(token) = &page {
-                request = request.query("pageToken", token);
-            }
-            let list: FileList = request.call()?.body_mut().read_json()?;
+            let list: FileList = self
+                .send("listing files", |agent, auth| {
+                    let mut request = agent
+                        .get(API)
+                        .header("Authorization", auth)
+                        .query("q", query)
+                        .query("fields", "nextPageToken,files(id,name,mimeType,size)")
+                        .query("orderBy", "createdTime")
+                        .query("pageSize", "1000");
+                    if let Some(token) = &page {
+                        request = request.query("pageToken", token);
+                    }
+                    request.call()
+                })?
+                .body_mut()
+                .read_json()?;
             out.extend(list.files);
             match list.next_page_token {
                 Some(token) => page = Some(token),
@@ -121,19 +248,22 @@ impl DriveRemote {
         let id = if let Some(f) = self.query(&tagged)?.into_iter().next() {
             f.id
         } else if let Some(f) = self.query(&by_name)?.into_iter().next() {
-            ureq::patch(format!("{API}/{}", f.id))
-                .header("Authorization", &self.auth()?)
-                .send_json(serde_json::json!({ "appProperties": { FOLDER_TAG: "root" } }))?;
+            self.send("tagging the folder", |agent, auth| {
+                agent
+                    .patch(format!("{API}/{}", f.id))
+                    .header("Authorization", auth)
+                    .send_json(serde_json::json!({ "appProperties": { FOLDER_TAG: "root" } }))
+            })?;
             f.id
         } else {
-            let created: FileRef = ureq::post(API)
-                .header("Authorization", &self.auth()?)
-                .query("fields", "id")
-                .send_json(serde_json::json!({
-                    "name": FOLDER_NAME,
-                    "mimeType": FOLDER_MIME,
-                    "appProperties": { FOLDER_TAG: "root" },
-                }))?
+            let created: FileRef = self
+                .send("creating the folder", |agent, auth| {
+                    agent.post(API).header("Authorization", auth).query("fields", "id").send_json(serde_json::json!({
+                        "name": FOLDER_NAME,
+                        "mimeType": FOLDER_MIME,
+                        "appProperties": { FOLDER_TAG: "root" },
+                    }))
+                })?
                 .body_mut()
                 .read_json()?;
             created.id
@@ -142,15 +272,30 @@ impl DriveRemote {
         Ok(id)
     }
 
-    /// The folder's current name, as the user may have renamed it in Drive.
+    /// The folder's current name, as the user may have renamed it in Drive. Also notices a folder deleted or
+    /// trashed in Drive, so the next sync finds or creates one instead of writing into the trash.
     pub fn folder_name(&self) -> Result<String> {
-        let file: FileRef = ureq::get(format!("{API}/{}", self.folder()?))
-            .header("Authorization", &self.auth()?)
-            .query("fields", "id,name")
-            .call()?
-            .body_mut()
-            .read_json()?;
-        Ok(file.name)
+        #[derive(Deserialize)]
+        struct Named {
+            name: String,
+            #[serde(default)]
+            trashed: bool,
+        }
+        let read = || -> Result<Named> {
+            let id = self.folder()?;
+            Ok(self
+                .send("reading the folder", |agent, auth| {
+                    agent.get(format!("{API}/{id}")).header("Authorization", auth).query("fields", "name,trashed").call()
+                })?
+                .body_mut()
+                .read_json()?)
+        };
+        let named = self.again(read)?;
+        if named.trashed {
+            self.forget_folders();
+            return Ok(read()?.name);
+        }
+        Ok(named.name)
     }
 
     /// The folder's page on drive.google.com.
@@ -164,9 +309,10 @@ impl DriveRemote {
         if name.is_empty() || name.len() > 100 {
             anyhow::bail!("The folder name must be 1 to 100 characters.");
         }
-        ureq::patch(format!("{API}/{}", self.folder()?))
-            .header("Authorization", &self.auth()?)
-            .send_json(serde_json::json!({ "name": name }))?;
+        let id = self.folder()?;
+        self.send("renaming the folder", |agent, auth| {
+            agent.patch(format!("{API}/{id}")).header("Authorization", auth).send_json(serde_json::json!({ "name": name }))
+        })?;
         Ok(())
     }
 
@@ -198,10 +344,12 @@ impl DriveRemote {
             let id = match self.query(&query)?.into_iter().next() {
                 Some(f) => f.id,
                 None if create => {
-                    let created: FileRef = ureq::post(API)
-                        .header("Authorization", &self.auth()?)
-                        .query("fields", "id")
-                        .send_json(serde_json::json!({ "name": part, "mimeType": FOLDER_MIME, "parents": [parent] }))?
+                    let created: FileRef = self
+                        .send("creating a folder", |agent, auth| {
+                            agent.post(API).header("Authorization", auth).query("fields", "id").send_json(
+                                serde_json::json!({ "name": part, "mimeType": FOLDER_MIME, "parents": [parent] }),
+                            )
+                        })?
                         .body_mut()
                         .read_json()?;
                     created.id
@@ -216,65 +364,108 @@ impl DriveRemote {
 
     fn download_in(&self, parent: &str, name: &str) -> Result<Option<ureq::Body>> {
         let Some(id) = self.file_in(parent, name)? else { return Ok(None) };
-        let response =
-            ureq::get(format!("{API}/{id}")).header("Authorization", &self.auth()?).query("alt", "media").call()?;
+        let response = self.send("downloading", |agent, auth| {
+            agent.get(format!("{API}/{id}")).header("Authorization", auth).query("alt", "media").call()
+        })?;
         Ok(Some(response.into_body()))
     }
 
+    /// A small JSON file in `parent`, parsed; None when it isn't there.
+    fn read_json_in<T: serde::de::DeserializeOwned>(&self, parent: &str, name: &str) -> Result<Option<T>> {
+        let Some(body) = self.download_in(parent, name)? else { return Ok(None) };
+        let text = body.into_with_config().limit(16 << 20).read_to_string().map_err(|e| {
+            StorageError::new(ErrorKind::Offline, format!("downloading {name}: {e}"))
+        })?;
+        Ok(Some(serde_json::from_str(&text).map_err(|e| damaged(name, e))?))
+    }
+
     fn upload_in(&self, parent: &str, name: &str, mime: &str, data: &[u8]) -> Result<()> {
-        self.upload_reader(parent, name, mime, data.len() as u64, &mut std::io::Cursor::new(data), &|_, _| {})
+        let open = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(std::io::Cursor::new(data))) };
+        self.upload_reader(parent, name, mime, data.len() as u64, &open, &|_, _| {})
     }
 
     /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB), reporting
-    /// `bytes(done, total)` as it goes.
-    fn upload_reader(
+    /// `bytes(done, total)` as it goes. A transfer cut off midway starts again in a fresh upload session,
+    /// from `open` again, up to four times.
+    fn upload_reader<'a>(
         &self,
         parent: &str,
         name: &str,
         mime: &str,
         len: u64,
-        reader: &mut dyn Read,
+        open: &dyn Fn() -> Result<Box<dyn Read + 'a>>,
         bytes: &dyn Fn(u64, u64),
     ) -> Result<()> {
-        let auth = self.auth()?;
-        let start = match self.file_in(parent, name)? {
-            Some(id) => ureq::patch(format!("{UPLOAD}/{id}"))
-                .header("Authorization", &auth)
+        let mut attempt = 0;
+        loop {
+            match self.upload_once(parent, name, mime, len, open, bytes) {
+                Err(e) if matches!(kind_of(&e), ErrorKind::Offline | ErrorKind::Busy) && attempt < BACKOFF.len() => {
+                    std::thread::sleep(BACKOFF[attempt]);
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
+    }
+
+    fn upload_once<'a>(
+        &self,
+        parent: &str,
+        name: &str,
+        mime: &str,
+        len: u64,
+        open: &dyn Fn() -> Result<Box<dyn Read + 'a>>,
+        bytes: &dyn Fn(u64, u64),
+    ) -> Result<()> {
+        let existing = self.file_in(parent, name)?;
+        let start = self.send("starting an upload", |agent, auth| match &existing {
+            Some(id) => agent
+                .patch(format!("{UPLOAD}/{id}"))
+                .header("Authorization", auth)
                 .query("uploadType", "resumable")
                 .header("X-Upload-Content-Type", mime)
-                .send_json(serde_json::json!({}))?,
-            None => ureq::post(UPLOAD)
-                .header("Authorization", &auth)
+                .send_json(serde_json::json!({})),
+            None => agent
+                .post(UPLOAD)
+                .header("Authorization", auth)
                 .query("uploadType", "resumable")
                 .header("X-Upload-Content-Type", mime)
-                .send_json(serde_json::json!({ "name": name, "parents": [parent] }))?,
-        };
+                .send_json(serde_json::json!({ "name": name, "parents": [parent] })),
+        })?;
         let session = start
             .headers()
             .get("location")
             .and_then(|v| v.to_str().ok())
             .context("Drive returned no upload session")?
             .to_string();
-        let mut counting = Counting { inner: reader, done: 0, total: len, bytes };
-        ureq::put(&session)
+        let mut reader = open()?;
+        let mut counting = Counting { inner: &mut *reader, done: 0, total: len, bytes };
+        let sent = self.agent
+            .put(&session)
             .header("Content-Type", mime)
             .header("Content-Length", len.to_string())
-            .send(ureq::SendBody::from_reader(&mut counting))?;
+            .send(ureq::SendBody::from_reader(&mut counting));
+        classify(&format!("uploading {name}"), sent).map_err(|(_, e)| anyhow::Error::from(e))?;
         Ok(())
     }
 
     fn delete_id(&self, id: &str) -> Result<()> {
-        ureq::delete(format!("{API}/{id}")).header("Authorization", &self.auth()?).call()?;
-        Ok(())
+        match self.send("deleting", |agent, auth| agent.delete(format!("{API}/{id}")).header("Authorization", auth).call()) {
+            Err(e) if kind_of(&e) == ErrorKind::NotFound => Ok(()), // already gone
+            other => other.map(|_| ()),
+        }
     }
 
     /// Moves a file into `parent` under a new name, on Drive's side (nothing is downloaded or uploaded).
     fn move_to(&self, id: &str, from: &str, parent: &str, name: &str) -> Result<()> {
-        ureq::patch(format!("{API}/{id}"))
-            .header("Authorization", &self.auth()?)
-            .query("addParents", parent)
-            .query("removeParents", from)
-            .send_json(serde_json::json!({ "name": name }))?;
+        self.send("moving a file", |agent, auth| {
+            agent
+                .patch(format!("{API}/{id}"))
+                .header("Authorization", auth)
+                .query("addParents", parent)
+                .query("removeParents", from)
+                .send_json(serde_json::json!({ "name": name }))
+        })?;
         Ok(())
     }
 
@@ -383,48 +574,72 @@ impl DriveRemote {
 
 impl Remote for DriveRemote {
     fn head(&self, flavour: &str) -> Result<Head> {
-        let read = |dir: Option<String>| -> Result<Option<Head>> {
-            let Some(dir) = dir else { return Ok(None) };
-            match self.download_in(&dir, "head.json")? {
-                Some(body) => Ok(Some(serde_json::from_reader(body.into_reader())?)),
-                None => Ok(None),
+        self.again(|| {
+            let read = |dir: Option<String>| -> Result<Option<Head>> {
+                match dir {
+                    Some(dir) => self.read_json_in(&dir, "head.json"),
+                    None => Ok(None),
+                }
+            };
+            if let Some(head) = read(self.path(flavour, false)?)? {
+                return Ok(head);
             }
-        };
-        if let Some(head) = read(self.path(flavour, false)?)? {
-            return Ok(head);
-        }
-        // First look under this layout: bring over the flat files of 0.3.5 and older, if any.
-        if self.migrate_flat(flavour)? > 0 {
-            return Ok(read(self.path(flavour, false)?)?.unwrap_or_default());
-        }
-        Ok(Head::default())
+            // First look under this layout: bring over the flat files of 0.3.5 and older, if any.
+            if self.migrate_flat(flavour)? > 0 {
+                return Ok(read(self.path(flavour, false)?)?.unwrap_or_default());
+            }
+            Ok(Head::default())
+        })
     }
 
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()> {
-        let dir = self.path(flavour, true)?.context("creating a folder")?;
-        self.upload_in(&dir, "head.json", "application/json", &serde_json::to_vec_pretty(head)?)
+        let data = serde_json::to_vec_pretty(head)?;
+        self.again(|| {
+            let dir = self.path(flavour, true)?.context("creating a folder")?;
+            self.upload_in(&dir, "head.json", "application/json", &data)
+        })
     }
 
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
-        let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
-        Ok(self.children(&dir)?.into_iter().filter_map(|f| f.name.strip_suffix(".zip").map(str::to_string)).collect())
+        self.again(|| {
+            let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
+            Ok(self.children(&dir)?.into_iter().filter_map(|f| f.name.strip_suffix(".zip").map(str::to_string)).collect())
+        })
     }
 
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let dir = self.path(&format!("{flavour}/pieces"), false)?.context("no pieces on Drive")?;
-        let body = self.download_in(&dir, &format!("{hash}.zip"))?.context("piece missing on Drive")?;
-        let total = body.content_length().unwrap_or(0);
-        let mut reader = body.into_reader();
-        let mut counting = Counting { inner: &mut reader, done: 0, total, bytes };
-        std::io::copy(&mut counting, &mut fs::File::create(dest)?)?;
-        Ok(())
+        // A download cut off midway starts again, up to four times.
+        let mut attempt = 0;
+        loop {
+            let once = || -> Result<()> {
+                let dir = self.path(&format!("{flavour}/pieces"), false)?.context("no pieces on Drive")?;
+                let body = self
+                    .download_in(&dir, &format!("{hash}.zip"))?
+                    .ok_or_else(|| StorageError::new(ErrorKind::NotFound, format!("piece {hash} is missing on Drive")))?;
+                let total = body.content_length().unwrap_or(0);
+                let mut reader = body.into_reader();
+                let mut counting = Counting { inner: &mut reader, done: 0, total, bytes };
+                std::io::copy(&mut counting, &mut fs::File::create(dest)?)
+                    .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading a piece: {e}")))?;
+                Ok(())
+            };
+            match self.again(once) {
+                Err(e) if kind_of(&e) == ErrorKind::Offline && attempt < BACKOFF.len() => {
+                    std::thread::sleep(BACKOFF[attempt]);
+                    attempt += 1;
+                }
+                other => return other,
+            }
+        }
     }
 
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a folder")?;
         let len = fs::metadata(src)?.len();
-        let mut file = fs::File::open(src)?;
-        self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, &mut file, bytes)
+        let open = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(fs::File::open(src)?)) };
+        self.again(|| {
+            let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a folder")?;
+            self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, &open, bytes)
+        })
     }
 
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
@@ -437,20 +652,29 @@ impl Remote for DriveRemote {
     }
 
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
-        let dir = self.path(&format!("{flavour}/superseded"), true)?.context("creating a folder")?;
-        self.upload_in(&dir, &format!("{name}.json"), "application/json", &serde_json::to_vec(sync)?)
+        let data = serde_json::to_vec(sync)?;
+        self.again(|| {
+            let dir = self.path(&format!("{flavour}/superseded"), true)?.context("creating a folder")?;
+            self.upload_in(&dir, &format!("{name}.json"), "application/json", &data)
+        })
     }
 
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? else { return Ok(Vec::new()) };
-        let mut out = Vec::new();
-        for file in self.children(&dir)? {
-            let Some(name) = file.name.strip_suffix(".json") else { continue };
-            if let Some(body) = self.download_in(&dir, &file.name)? {
-                out.push((name.to_string(), serde_json::from_reader(body.into_reader())?));
+        self.again(|| {
+            let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? else { return Ok(Vec::new()) };
+            let mut out = Vec::new();
+            for file in self.children(&dir)? {
+                let Some(name) = file.name.strip_suffix(".json") else { continue };
+                // A damaged spare copy is skipped rather than blocking the cleanup.
+                match self.read_json_in::<SyncState>(&dir, &file.name) {
+                    Ok(Some(sync)) => out.push((name.to_string(), sync)),
+                    Ok(None) => {}
+                    Err(e) if kind_of(&e) == ErrorKind::Damaged => {}
+                    Err(e) => return Err(e),
+                }
             }
-        }
-        Ok(out)
+            Ok(out)
+        })
     }
 
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
@@ -463,15 +687,17 @@ impl Remote for DriveRemote {
     }
 
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
-        let Some(dir) = self.path(&format!("{flavour}/backup"), false)? else { return Ok(None) };
-        match self.download_in(&dir, "backup.json")? {
-            Some(body) => Ok(Some(serde_json::from_reader(body.into_reader())?)),
+        self.again(|| match self.path(&format!("{flavour}/backup"), false)? {
+            Some(dir) => self.read_json_in(&dir, "backup.json"),
             None => Ok(None),
-        }
+        })
     }
 
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
-        let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a folder")?;
-        self.upload_in(&dir, "backup.json", "application/json", &serde_json::to_vec_pretty(backup)?)
+        let data = serde_json::to_vec_pretty(backup)?;
+        self.again(|| {
+            let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a folder")?;
+            self.upload_in(&dir, "backup.json", "application/json", &data)
+        })
     }
 }

@@ -2,6 +2,7 @@
 //! which machine's settings win. No UI and no Google code; the app and the CLI sit on top.
 
 pub mod curseforge;
+pub mod errors;
 pub mod game;
 pub mod pieces;
 pub mod sync;

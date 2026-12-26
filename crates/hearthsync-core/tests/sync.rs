@@ -269,3 +269,32 @@ fn a_new_backup_replaces_the_old_one() {
     let second = mac.backup().unwrap();
     assert_eq!(pc.backup_info().unwrap().unwrap(), second);
 }
+
+#[test]
+fn an_addon_swap_interrupted_by_a_crash_is_undone() {
+    // A crash after moving the old folder aside but before the new one landed: the next apply puts the old
+    // folder back first, then swaps the new one in.
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let addons = mac.flavour_dir.join("Interface/AddOns");
+    fs::rename(addons.join("MyAddon"), addons.join(".hearthsync-old-MyAddon")).unwrap();
+    assert!(mac.local().unwrap().contains_key(&pieces::addon_key("MyAddon")), "the old folder came back");
+    assert!(!addons.join(".hearthsync-old-MyAddon").exists());
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, TOC, "## Title: Mine v2");
+    pc.exit().unwrap();
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, TOC).as_deref(), Some("## Title: Mine v2"));
+    assert!(!addons.join(".hearthsync-old-MyAddon").exists());
+}
+
+#[test]
+fn a_damaged_piece_leaves_the_old_addon_in_place() {
+    let tmp = TempDir::new().unwrap();
+    let dir = tmp.path().join("_forever_");
+    write(&dir, TOC, "## Title: Old");
+    let broken = tmp.path().join("broken.zip");
+    fs::write(&broken, b"not a zip").unwrap();
+    assert!(pieces::apply(&broken, &dir, &pieces::addon_key("MyAddon"), &tmp.path().join("backup.zip")).is_err());
+    assert_eq!(read(&dir, TOC).as_deref(), Some("## Title: Old"));
+}

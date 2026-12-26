@@ -308,6 +308,7 @@ impl<R: Remote> Engine<R> {
 
     /// The pieces this machine syncs, as they are on disk now.
     pub fn local(&self) -> Result<BTreeMap<String, String>> {
+        pieces::recover_interrupted(&self.flavour_dir);
         let cache_path = self.data_file("hashes.json");
         let mut cache = HashCache::load(&cache_path);
         let mut keys = vec![SETTINGS.to_string()];
@@ -517,6 +518,9 @@ impl<R: Remote> Engine<R> {
             .collect();
         let saved = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
         for (i, (key, hash)) in todo.iter().enumerate() {
+            if game::wow_running(&self.flavour_dir) {
+                bail!("WoW started while loading the backup; load it again after you quit");
+            }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
@@ -550,6 +554,11 @@ impl<R: Remote> Engine<R> {
             .filter(|(key, _)| local.contains_key(*key) || !marker.deleted.contains(*key))
             .collect();
         for (i, (key, hash)) in todo.iter().enumerate() {
+            // WoW started mid-download: stop between pieces; the rest comes after it quits (the marker isn't
+            // updated, so the next idle picks up the remaining pieces).
+            if game::wow_running(&self.flavour_dir) {
+                return Ok(Outcome::Waiting { reason: "WoW started; the download finishes after you quit".into() });
+            }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);

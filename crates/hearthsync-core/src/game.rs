@@ -57,7 +57,7 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
     }
     let mut out: Vec<String> = fs::read_dir(dir)?
         .filter_map(|e| e.ok())
-        .filter(|e| e.path().is_dir())
+        .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         .collect();
     out.sort();
