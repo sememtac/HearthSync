@@ -28,6 +28,10 @@ HearthSync updates itself from the latest published release: it checks a minute 
 six hours, and installs only while WoW is closed and no sync is running (or use **Check for updates** in the
 menu). Automatic installs can be turned off in Settings.
 
+Windows builds are signed with Azure Artifact Signing (`scripts/sign-windows.ps1`): the release workflow
+signs through GitHub's OIDC login to Azure, and local builds through `az login`, so no signing secret is
+stored anywhere.
+
 ### Installing on macOS
 
 The Mac app isn't notarized by Apple, so macOS blocks it the first time:

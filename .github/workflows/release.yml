@@ -1,6 +1,7 @@
 # A tag like v0.1.0 builds the Windows installer and the macOS app (universal, unsigned) and attaches them
 # to a draft GitHub release, with latest.json and signatures for the app's updater. Installed copies update
 # once the draft is published (the updater reads releases/latest).
+# Windows binaries are signed through the release environment's Azure login (see the azure/login step).
 # Secrets: HEARTHSYNC_CLIENT_ID / HEARTHSYNC_CLIENT_SECRET (the Google OAuth client, baked into the build) and
 # TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD (signs updates).
 name: Release
@@ -12,8 +13,11 @@ on:
 
 jobs:
   build:
+    # The release environment admits only v* tags and holds the Azure IDs for Windows signing.
+    environment: release
     permissions:
       contents: write
+      id-token: write
     strategy:
       fail-fast: false
       matrix:
@@ -33,6 +37,14 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p hearthsync-core
       - run: npm install -g @tauri-apps/cli@^2
+      # Windows binaries are signed with Azure Artifact Signing (scripts/sign-windows.ps1) as this login:
+      # GitHub's OIDC token, trusted by the "HearthSync GitHub signing" app registration. No secret involved.
+      - if: matrix.os == 'windows-latest'
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
       - uses: tauri-apps/tauri-action@v0
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}

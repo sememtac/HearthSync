@@ -1,0 +1,197 @@
+/* Laid out like worldofwarcraft.blizzard.com: dark brown ground, parchment text, gold serif headings,
+   centred hero, card rows, two-up panels. Palette taken from Blizzard's site; art and fonts are our own
+   (Marcellus, OFL, stands in for their Blizz Quadrata). */
+@font-face {
+  font-family: "Marcellus";
+  src: url("fonts/Marcellus-Regular.ttf") format("truetype");
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --ground: #0f0a07;
+  --ground-2: #211510;
+  --parchment: #ebdec2;
+  --cream: #f3eee2;
+  --muted: #b1997f;
+  --gold: #f8b700;
+  --orange: #c76700;
+  --trim: #6a4824;
+  --serif: "Marcellus", "Palatino Linotype", Georgia, serif;
+  --sans: "Open Sans", system-ui, -apple-system, "Segoe UI", Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html { scroll-behavior: smooth; scroll-padding-top: 64px; }
+body {
+  margin: 0;
+  background: url("img/grain.png"), var(--ground);
+  color: var(--parchment);
+  font: 17px/1.6 var(--sans);
+}
+a { color: var(--gold); }
+img { max-width: 100%; }
+
+h1, h2, h3 { font-family: var(--serif); font-weight: 400; margin: 0; }
+h2 {
+  font-size: clamp(28px, 4vw, 40px);
+  color: var(--cream);
+  text-align: center;
+  margin-bottom: 36px;
+}
+h3 { font-size: 22px; color: var(--gold); margin-bottom: 8px; }
+p { margin: 0; }
+
+/* Sticky nav bar. */
+.sitenav {
+  position: sticky; top: 0; z-index: 10;
+  display: flex; align-items: center; justify-content: space-between;
+  padding: 10px 28px;
+  background: rgba(10, 6, 4, 0.88);
+  backdrop-filter: blur(6px);
+  border-bottom: 1px solid #2c1e14;
+}
+.brand { display: flex; align-items: center; gap: 10px; color: var(--cream); text-decoration: none; font: 20px var(--serif); }
+.brand img { width: 32px; height: 32px; }
+.links { display: flex; gap: 26px; }
+.links a { color: var(--parchment); text-decoration: none; font-size: 15px; letter-spacing: 0.04em; text-transform: uppercase; }
+.links a:hover { color: var(--gold); }
+
+/* Hero: centred icon, title, short tagline, two buttons. */
+.hero {
+  position: relative;
+  text-align: center;
+  padding: 90px 24px 100px;
+  background:
+    radial-gradient(ellipse 60% 55% at 50% 38%, rgba(89, 198, 232, 0.18), transparent 70%),
+    radial-gradient(ellipse 90% 70% at 50% 0%, rgba(199, 103, 0, 0.22), transparent 70%),
+    radial-gradient(ellipse at 50% 120%, var(--ground-2), transparent 60%);
+  overflow: hidden;
+}
+.hero-icon {
+  width: 168px; height: 168px;
+  filter: drop-shadow(0 10px 30px rgba(0, 0, 0, 0.8)) drop-shadow(0 0 40px rgba(89, 198, 232, 0.25));
+}
+.eyebrow { margin-top: 18px; color: var(--muted); letter-spacing: 0.2em; text-transform: uppercase; font-size: 13px; }
+.hero h1 {
+  font-size: clamp(52px, 9vw, 96px);
+  line-height: 1.05;
+  color: var(--gold);
+  text-shadow: 0 2px 0 #000, 0 0 30px rgba(248, 183, 0, 0.3);
+}
+.tagline { font: clamp(22px, 3vw, 30px)/1.3 var(--serif); color: var(--cream); margin-top: 10px; }
+.lede { max-width: 560px; margin: 14px auto 0; color: var(--parchment); }
+.actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 34px; }
+.fineprint { margin-top: 18px; color: var(--muted); font-size: 14px; }
+
+/* Buttons: gold primary, steel secondary (the app's button). */
+.btn {
+  display: inline-block;
+  padding: 13px 30px;
+  border-radius: 4px;
+  font: 18px/1.2 var(--serif);
+  text-decoration: none;
+  transition: filter 0.15s, transform 0.15s;
+}
+.btn:hover { filter: brightness(1.12); transform: translateY(-1px); }
+.btn-gold {
+  color: #211510;
+  background: linear-gradient(180deg, #ffd65a 0%, var(--gold) 45%, var(--orange) 100%);
+  border: 1px solid #ffe08a;
+  box-shadow: 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.5);
+}
+.btn-steel {
+  color: var(--gold);
+  background: linear-gradient(180deg, #5a5855 0%, #3a3936 40%, #29292b 60%, #221c16 100%);
+  border: 1px solid #5a4528;
+  box-shadow: 0 0 0 1px #000, 0 6px 18px rgba(0, 0, 0, 0.6), inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  text-shadow: 1px 1px 0 #000;
+}
+
+/* Gold rule with a diamond, between sections. */
+.ornament {
+  position: relative;
+  height: 1px;
+  max-width: 760px;
+  margin: 0 auto;
+  background: linear-gradient(90deg, transparent, var(--trim) 20%, var(--gold) 50%, var(--trim) 80%, transparent);
+}
+.ornament::after {
+  content: "";
+  position: absolute; left: 50%; top: -5px;
+  width: 10px; height: 10px;
+  background: var(--gold);
+  transform: translateX(-50%) rotate(45deg);
+  box-shadow: 0 0 0 3px var(--ground), 0 0 12px rgba(248, 183, 0, 0.6);
+}
+
+section { padding: 80px 24px; max-width: 1100px; margin: 0 auto; }
+
+.cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 22px; }
+.card, .panel {
+  padding: 26px 26px 28px;
+  background: linear-gradient(180deg, rgba(43, 28, 19, 0.85), rgba(20, 13, 9, 0.85));
+  border: 1px solid #3b2a1c;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 220, 160, 0.06), 0 10px 30px rgba(0, 0, 0, 0.5);
+}
+.card p, .panel p { color: var(--parchment); }
+
+.extras {
+  display: flex; flex-wrap: wrap; justify-content: center; gap: 10px 28px;
+  margin: 34px 0 0; padding: 0;
+  list-style: none;
+  color: var(--muted);
+  font-size: 15px;
+}
+.extras li::before { content: "◆"; color: var(--gold); font-size: 10px; margin-right: 8px; vertical-align: 2px; }
+
+.steps {
+  display: grid; grid-template-columns: repeat(auto-fit, minmax(240px, 1fr)); gap: 28px;
+  margin: 0; padding: 0; list-style: none; text-align: center;
+}
+.num {
+  display: inline-grid; place-content: center;
+  width: 54px; height: 54px; margin-bottom: 14px;
+  border-radius: 50%;
+  border: 2px solid var(--gold);
+  box-shadow: 0 0 0 3px #000, 0 0 18px rgba(248, 183, 0, 0.35);
+  background: radial-gradient(circle, #3a2a1a, #120b06);
+  color: var(--gold);
+  font: 26px var(--serif);
+}
+.steps p { color: var(--parchment); max-width: 280px; margin: 0 auto; }
+
+/* Text beside the app's picture. */
+.showcase { display: grid; grid-template-columns: 1fr 1.1fr; gap: 50px; align-items: center; }
+.showcase h2 { text-align: left; margin-bottom: 16px; }
+.showcase-img {
+  width: 100%; height: auto;
+  border-radius: 6px;
+  box-shadow: 0 0 0 1px #000, 0 20px 60px rgba(0, 0, 0, 0.8), 0 0 60px rgba(199, 103, 0, 0.15);
+}
+
+.two-up { display: grid; grid-template-columns: repeat(auto-fit, minmax(300px, 1fr)); gap: 22px; }
+.panel { display: flex; flex-direction: column; align-items: flex-start; gap: 16px; }
+.panel h3 { margin: 0; font-size: 28px; }
+.panel p { flex: 1; }
+.text-link { font-size: 15px; }
+
+.footer {
+  margin-top: 40px;
+  padding: 40px 24px 50px;
+  text-align: center;
+  background: #080504;
+  border-top: 1px solid #2c1e14;
+}
+.footer-links { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px 30px; }
+.footer-links a { color: var(--parchment); text-decoration: none; font-size: 15px; }
+.footer-links a:hover { color: var(--gold); }
+.legal { margin: 22px auto 0; max-width: 620px; color: #7d6b58; font-size: 13px; }
+
+@media (max-width: 760px) {
+  .links a:not(:last-child) { display: none; }
+  .showcase { grid-template-columns: 1fr; }
+  .showcase h2 { text-align: center; }
+  .showcase-text p { text-align: center; }
+}
