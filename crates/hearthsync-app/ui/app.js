@@ -27,9 +27,19 @@ function renderFlavour(flavour) {
     box.type = "checkbox";
     box.value = name;
     box.checked = !excluded.has(name);
-    label.append(box, " ", name);
+    const icon = document.createElement("img");
+    icon.className = "addon-icon";
+    icon.alt = "";
+    icon.dataset.addon = name;
+    label.append(box, icon, name);
     items.append(label);
   }
+  // Two columns, filled top to bottom.
+  const balance = () => {
+    const shown = [...items.children].filter((label) => !label.hidden).length;
+    items.style.gridTemplateRows = `repeat(${Math.max(1, Math.ceil(shown / 2))}, auto)`;
+  };
+  balance();
   const count = () => {
     const boxes = [...items.querySelectorAll("input")];
     node.querySelector(".addon-count").textContent =
@@ -43,7 +53,9 @@ function renderFlavour(flavour) {
     for (const label of items.children) {
       label.hidden = !label.textContent.toLowerCase().includes(text);
     }
+    balance();
   });
+  loadIcons(flavour.name, items);
   const refresh = () => {
     node.classList.toggle("off", !enabled.checked);
     node.querySelector(".addon-list").hidden = !addons.checked;
@@ -52,6 +64,23 @@ function renderFlavour(flavour) {
   addons.addEventListener("change", refresh);
   refresh();
   return node;
+}
+
+// Addons without an icon get the game's question mark, as in WoW's own addon list.
+const NO_ICON = "https://render.worldofwarcraft.com/us/icons/56/inv_misc_questionmark.jpg";
+
+async function loadIcons(flavour, items) {
+  let urls = {};
+  try {
+    urls = await invoke("addon_icons", { flavour });
+  } catch {}
+  for (const icon of items.querySelectorAll(".addon-icon")) {
+    icon.addEventListener("error", () => {
+      if (icon.src !== NO_ICON) icon.src = NO_ICON;
+      else icon.style.visibility = "hidden";
+    });
+    icon.src = urls[icon.dataset.addon] || NO_ICON;
+  }
 }
 
 function ago(seconds) {
@@ -67,31 +96,22 @@ function renderCard(flavour) {
   const node = $("card-template").content.firstElementChild.cloneNode(true);
   node.querySelector(".label").textContent = flavour.label;
   const badge = node.querySelector(".badge");
+  // Whoever is playing now is the source; otherwise whoever uploaded last.
   if (s.playingHere) {
-    badge.textContent = "Playing here · sync source";
+    badge.textContent = "Source · playing here";
     badge.classList.add("source");
   } else if (s.playingOn) {
-    badge.textContent = `Playing on ${s.playingOn} · sync source`;
+    badge.textContent = `Source · playing on ${s.playingOn}`;
   } else if (s.sourceIsMe) {
-    badge.textContent = "Sync source";
+    badge.textContent = "Source";
     badge.classList.add("source");
   }
-  const lastUpload = !s.source
-    ? "Nothing uploaded yet."
-    : s.sourceIsMe
-      ? `Last upload: this computer, ${ago(s.sourceTime)}.`
-      : `Last upload: ${s.source}, ${ago(s.sourceTime)}.`;
-  // Whoever is playing now is the source; otherwise whoever uploaded last.
-  node.querySelector(".source").textContent = s.playingHere
-    ? "You're playing on this computer. Its settings upload when you quit WoW."
-    : s.playingOn
-      ? `${s.playingOn} is playing now. Its settings will arrive here when it quits. ${lastUpload}`
-      : !s.source
-        ? lastUpload
-        : s.sourceIsMe
-          ? `This computer has the latest settings (uploaded ${ago(s.sourceTime)}).`
-          : `Latest settings: ${s.source} · uploaded ${ago(s.sourceTime)}`;
-  node.querySelector(".detail").textContent = s.text;
+  node.querySelector(".last-upload").textContent = !s.source
+    ? "Nothing uploaded yet"
+    : `Last upload: ${s.sourceIsMe ? "this computer" : s.source} · ${ago(s.sourceTime)}`;
+  const detail = node.querySelector(".detail");
+  detail.textContent = s.text;
+  detail.classList.toggle("error", s.text.startsWith("Couldn't"));
   const p = s.progress;
   if (p) {
     node.querySelector(".progress").hidden = false;
@@ -108,10 +128,10 @@ function renderCard(flavour) {
   if (s.pendingUpload || s.pendingDownload) {
     approve.hidden = false;
     node.querySelector(".approve-text").textContent = s.pendingUpload
-      ? "Your settings are ready to upload."
-      : `${s.pendingDownload} has newer settings.`;
+      ? "Ready to upload"
+      : `${s.pendingDownload} has newer settings`;
     const button = node.querySelector(".approve-button");
-    button.textContent = s.pendingUpload ? "Upload now" : "Download now";
+    button.textContent = s.pendingUpload ? "Upload" : "Download";
     button.addEventListener("click", () => {
       button.disabled = true;
       invoke("approve", { flavour: flavour.name });
@@ -120,8 +140,68 @@ function renderCard(flavour) {
   return node;
 }
 
+// The Drive folder line, and its inline rename (no browser prompt: dialogs block the webview).
+let editingFolder = false;
+
+function renderFolder() {
+  $("account-folder").textContent = `/${state.driveFolder}`;
+  show($("folder-row"), state.signedIn && !editingFolder);
+  show($("folder-edit"), state.signedIn && editingFolder);
+  show($("folder-hint"), state.signedIn && editingFolder);
+}
+
+function editFolder(on) {
+  editingFolder = on;
+  show($("folder-error"), false);
+  renderFolder();
+  if (on) {
+    $("folder-name").value = state.driveFolder;
+    $("folder-name").select();
+  }
+}
+
+async function saveFolder() {
+  const save = $("folder-save");
+  save.disabled = true;
+  try {
+    state.driveFolder = await invoke("rename_drive_folder", { name: $("folder-name").value });
+    editFolder(false);
+  } catch (e) {
+    $("folder-error").textContent = String(e);
+    show($("folder-error"), true);
+  }
+  save.disabled = false;
+}
+
+$("rename-folder").addEventListener("click", () => editFolder(true));
+$("open-folder").addEventListener("click", async () => {
+  show($("folder-error"), false);
+  try {
+    await invoke("open_drive_folder");
+  } catch (e) {
+    $("folder-error").textContent = String(e);
+    show($("folder-error"), true);
+  }
+});
+$("folder-cancel").addEventListener("click", () => editFolder(false));
+$("folder-save").addEventListener("click", saveFolder);
+$("folder-name").addEventListener("keydown", (e) => {
+  if (e.key === "Enter") saveFolder();
+  if (e.key === "Escape") editFolder(false);
+});
+
+// The worker's line reads "Forever: Up to date · source: Mac (playing)"; the header shows the source on
+// its own row.
+function setStatus(text) {
+  const [what, ...rest] = text.split(" · ");
+  const source = rest.join(" · ");
+  $("status").textContent = what;
+  $("status-source").textContent = source.charAt(0).toUpperCase() + source.slice(1);
+  show($("status-source"), source !== "");
+}
+
 function render() {
-  $("status").textContent = state.status;
+  setStatus(state.status);
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   show($("sync-state"), cards.length > 0);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
@@ -130,19 +210,20 @@ function render() {
   $("auto-update").checked = state.autoUpdate;
   $("version").textContent = `HearthSync ${state.version}`;
   $("account-text").textContent = !state.hasClient
-    ? "This build can't sign in: it has no Google client."
+    ? "Can't sign in: this build has no Google client."
     : state.signedIn
-      ? "Signed in. Your settings are stored in a HearthSync folder in your Google Drive."
-      : "Sign in so HearthSync can keep your settings in your own Google Drive. It can only see the files it creates.";
+      ? "Signed in."
+      : "Sign in to keep settings on your own Google Drive. HearthSync sees only files it creates.";
+  renderFolder();
   show($("sign-in"), state.hasClient && !state.signedIn);
   show($("sign-out"), state.signedIn);
-  $("game-root").textContent = state.gameRoot || "Not found. Choose the folder that contains _retail_, _classic_ and so on.";
+  $("game-root").textContent = state.gameRoot || "Not found. Choose a folder containing _retail_, _classic_, etc.";
   $("machine-name").value = state.machineName;
   $("autostart").checked = state.autostart;
   const list = $("flavours");
   list.replaceChildren(...state.flavours.map(renderFlavour));
   if (!state.flavours.length) {
-    list.textContent = "No game folders found yet.";
+    list.textContent = "No game folders found.";
   }
 }
 
@@ -173,7 +254,7 @@ function collect() {
 $("sign-in").addEventListener("click", async () => {
   const button = $("sign-in");
   button.disabled = true;
-  button.textContent = "Finish signing in in your browser…";
+  button.textContent = "Finish in your browser…";
   show($("account-error"), false);
   try {
     await invoke("sign_in");
@@ -192,7 +273,7 @@ $("sign-out").addEventListener("click", async () => {
 });
 
 $("browse").addEventListener("click", async () => {
-  const path = await window.__TAURI__.dialog.open({ directory: true, title: "World of Warcraft folder" });
+  const path = await window.__TAURI__.dialog.open({ directory: true, title: "Game folder" });
   if (!path) return;
   show($("root-error"), false);
   try {
@@ -213,7 +294,7 @@ $("save").addEventListener("click", async () => {
 $("sync-now").addEventListener("click", () => invoke("sync_now"));
 
 listen("status", (event) => {
-  $("status").textContent = event.payload;
+  setStatus(event.payload);
 });
 
 // The worker's picture changed: refresh only the status cards, so unsaved edits below stay put.
@@ -224,7 +305,10 @@ listen("state", async () => {
     if (match) f.status = match.status;
   });
   state.status = fresh.status;
-  $("status").textContent = state.status;
+  setStatus(state.status);
+  // Picks up a rename made here, on another computer, or on Drive's website.
+  state.driveFolder = fresh.driveFolder;
+  renderFolder();
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   show($("sync-state"), cards.length > 0);
   $("sync-cards").replaceChildren(...cards.map(renderCard));
@@ -238,3 +322,6 @@ setInterval(() => {
 }, 30000);
 
 load();
+
+// The window draws its own title strip, so it needs its own close box.
+$("close").addEventListener("click", () => window.__TAURI__.window.getCurrentWindow().close());

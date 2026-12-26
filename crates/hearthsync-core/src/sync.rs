@@ -351,12 +351,12 @@ impl<R: Remote> Engine<R> {
         let mut warnings = Vec::new();
         if let Some(sync) = &head.sync {
             if marker.remote_hash.as_deref() != Some(sync.hash.as_str()) && sync.machine.id != self.me.id {
-                warnings.push(format!("{}'s newer settings weren't downloaded before this session", sync.machine.name));
+                warnings.push(format!("{}'s newer settings weren't downloaded first", sync.machine.name));
             }
         }
         if let Some(c) = &head.claim {
             if !c.released && c.machine.id != self.me.id {
-                warnings.push(format!("{}'s session hadn't been uploaded; it will be kept as a superseded copy", c.machine.name));
+                warnings.push(format!("{}'s session wasn't uploaded; it will be kept as a spare copy", c.machine.name));
             }
         }
         let start = now();

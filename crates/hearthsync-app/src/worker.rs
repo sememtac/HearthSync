@@ -52,6 +52,8 @@ pub struct Shared {
     pub flavours: Mutex<BTreeMap<String, FlavourStatus>>,
     /// A sync is running; the updater waits for it.
     pub busy: AtomicBool,
+    /// The Drive folder's current name (the user can rename it, here or in Drive).
+    pub drive_folder: Mutex<Option<String>>,
 }
 
 /// What the worker reports: a status line, notifications, and "the picture changed".
@@ -138,7 +140,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
         };
         let config = shared.config.lock().unwrap().clone();
         if !config.reviewed {
-            set_status("Choose what to sync in Settings, then click Save".into());
+            set_status("Choose what to sync in Settings, then Save".into());
             continue;
         }
         if config.paused {
@@ -146,19 +148,25 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             continue;
         }
         let Some(client) = &shared.client else {
-            set_status("This build has no Google client configured".into());
+            set_status("No Google client in this build".into());
             continue;
         };
         if !auth::signed_in() {
             remote = None;
-            set_status("Sign in to Google to start syncing".into());
+            set_status("Sign in to Google to sync".into());
             continue;
         }
         let remote = remote.get_or_insert_with(|| DriveRemote::new(Tokens::new(client.clone())));
         let flavours = config.enabled();
         if flavours.is_empty() {
-            set_status("Choose your World of Warcraft folder in Settings".into());
+            set_status("Nothing to sync: choose a game folder in Settings".into());
             continue;
+        }
+
+        if force || last_idle.values().all(|t| t.elapsed() >= IDLE_EVERY) {
+            if let Ok(folder) = remote.folder_name() {
+                *shared.drive_folder.lock().unwrap() = Some(folder);
+            }
         }
 
         for (name, dir, options) in flavours {
@@ -215,24 +223,24 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         Outcome::Claimed { warnings } => {
                             ui.notify(
                                 &title,
-                                "This computer is now the sync source. Your settings will upload when you quit WoW.",
+                                "Source: this computer. Settings upload when you quit WoW.",
                             );
                             for warning in warnings {
                                 ui.notify(&title, &warning);
                             }
-                            "Playing on this computer".into()
+                            "Playing here; uploads when you quit WoW".into()
                         }
                         Outcome::Uploaded { pieces } => {
                             ui.notify(
                                 &title,
-                                &format!("Settings uploaded from {me}. It's safe to play on your other computers."),
+                                &format!("Uploaded from {me}. Safe to play elsewhere."),
                             );
                             format!("Uploaded ({pieces} changed)")
                         }
                         Outcome::Superseded { by } => {
                             ui.notify(
                                 &title,
-                                &format!("You logged in on {by}, so this session was kept as a spare copy."),
+                                &format!("{by} logged in; this session was kept as a spare copy."),
                             );
                             format!("{by} took over")
                         }
@@ -240,7 +248,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                             if pieces > 0 {
                                 ui.notify(
                                     &title,
-                                    &format!("Downloaded your settings from {from}. This computer is up to date."),
+                                    &format!("Downloaded from {from}. Up to date."),
                                 );
                             }
                             format!("Downloaded from {from}")
@@ -249,13 +257,13 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                             let (key, body, text) = match &action {
                                 Action::Upload => (
                                     "upload".to_string(),
-                                    "Your settings are ready to upload. Open HearthSync to upload them.".to_string(),
-                                    "Waiting for your OK to upload".to_string(),
+                                    "Ready to upload. Open HearthSync to confirm.".to_string(),
+                                    "Upload waiting for your OK".to_string(),
                                 ),
                                 Action::Download { from } => (
                                     format!("download:{from}"),
-                                    format!("{from} has newer settings. Open HearthSync to download them."),
-                                    format!("Newer settings from {from} are waiting for your OK"),
+                                    format!("{from} has newer settings. Open HearthSync to confirm."),
+                                    format!("Newer settings from {from} waiting for your OK"),
                                 ),
                             };
                             status.pending_upload = action == Action::Upload;
@@ -287,7 +295,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     {
                         ui.notify(
                             &title,
-                            &format!("Now playing on {}. Its settings will arrive here when it quits.", claim.machine.name),
+                            &format!("{} is playing. Its settings arrive when it quits.", claim.machine.name),
                         );
                     }
                 }
@@ -295,11 +303,11 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             }
             // Whoever is playing now is the source; otherwise whoever uploaded last.
             let source = if status.playing_here {
-                " · this computer is the sync source".to_string()
+                " · source: this computer".to_string()
             } else if let Some(other) = &status.playing_on {
-                format!(" · {other} is playing and is the sync source")
+                format!(" · source: {other} (playing)")
             } else if status.source_is_me {
-                " · this computer is the sync source".to_string()
+                " · source: this computer".to_string()
             } else {
                 status.source.as_ref().map(|s| format!(" · latest from {s}")).unwrap_or_default()
             };

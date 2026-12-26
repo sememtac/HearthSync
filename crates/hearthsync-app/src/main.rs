@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod config;
+mod icons;
 mod updater;
 mod worker;
 
@@ -69,6 +70,8 @@ fn open_settings(app: &AppHandle) {
     }
     let _ = WebviewWindowBuilder::new(app, "settings", WebviewUrl::App("index.html".into()))
         .title("HearthSync")
+        .theme(Some(tauri::Theme::Dark))
+        .decorations(false)
         .inner_size(600.0, 720.0)
         .min_inner_size(480.0, 480.0)
         .build();
@@ -106,6 +109,7 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         .collect();
     json!({
         "signedIn": auth::signed_in(),
+        "driveFolder": shared.drive_folder.lock().unwrap().clone().unwrap_or_else(|| hearthsync_drive::drive::FOLDER_NAME.into()),
         "hasClient": shared.client.is_some(),
         "machineName": config.machine.name,
         "gameRoot": config.game_root,
@@ -118,6 +122,15 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "status": shared.status.lock().unwrap().clone(),
     })
+}
+
+/// Icon URLs for a flavour's addons, keyed by folder.
+#[tauri::command]
+async fn addon_icons(app: AppHandle, flavour: String) -> Result<Value, String> {
+    let dir = app.state::<Arc<Shared>>().config.lock().unwrap().flavour_dir(&flavour).ok_or("no such flavour")?;
+    tauri::async_runtime::spawn_blocking(move || json!(app.state::<icons::Cache>().for_flavour(&dir, &flavour)))
+        .await
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Deserialize)]
@@ -167,7 +180,7 @@ fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String>
     let mut config = shared.config.lock().unwrap().clone();
     let root = PathBuf::from(path);
     if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
-        return Err("That folder has no World of Warcraft game folders (_retail_, _classic_, ...) in it.".into());
+        return Err("No game folders (_retail_, _classic_, …) in that folder.".into());
     }
     config.game_root = Some(root);
     config.refresh_flavours();
@@ -176,13 +189,45 @@ fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String>
 
 #[tauri::command]
 async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+    let client = shared.client.clone().ok_or("No Google client in this build")?;
     tauri::async_runtime::spawn_blocking(move || auth::sign_in(&client))
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))?;
     send(&app);
     Ok(())
+}
+
+/// Renames the Drive folder; every computer keeps finding it.
+#[tauri::command]
+async fn rename_drive_folder(app: AppHandle, shared: State<'_, Arc<Shared>>, name: String) -> Result<String, String> {
+    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+    let shared = shared.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = hearthsync_drive::drive::DriveRemote::new(hearthsync_drive::auth::Tokens::new(client));
+        remote.rename_folder(&name)?;
+        let current = remote.folder_name()?;
+        *shared.drive_folder.lock().unwrap() = Some(current.clone());
+        let _ = tauri::Emitter::emit(&app, "state", ());
+        Ok::<_, anyhow::Error>(current)
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
+}
+
+/// Opens the Drive folder in the browser.
+#[tauri::command]
+async fn open_drive_folder(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = hearthsync_drive::drive::DriveRemote::new(hearthsync_drive::auth::Tokens::new(client));
+        open::that(remote.folder_url()?)?;
+        Ok::<_, anyhow::Error>(())
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| format!("{e:#}"))
 }
 
 #[tauri::command]
@@ -239,7 +284,8 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve])
+        .manage(icons::Cache::default())
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -321,6 +367,7 @@ fn main() {
                 status: Mutex::new("Starting…".into()),
                 flavours: Mutex::new(Default::default()),
                 busy: Default::default(),
+                drive_folder: Default::default(),
             });
             let (tx, rx) = channel();
             app.manage(shared.clone());

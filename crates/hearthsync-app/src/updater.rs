@@ -33,7 +33,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         Ok(Some(update)) => update,
         Ok(None) => {
             if manual {
-                notify(app, &format!("You're on the latest version ({}).", app.package_info().version));
+                notify(app, &format!("Up to date ({}).", app.package_info().version));
             }
             return;
         }
@@ -46,7 +46,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
     };
     let auto = shared.config.lock().unwrap().auto_update;
     if !auto && !manual {
-        notify(app, &format!("HearthSync {} is available. Choose Check for updates in the menu to install it.", update.version));
+        notify(app, &format!("HearthSync {} available. Install via Check for updates.", update.version));
         return;
     }
     while !safe_to_restart(shared) {
@@ -56,7 +56,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
     let installed = tauri::async_runtime::block_on(update.download_and_install(|_, _| {}, || {}));
     match installed {
         Ok(()) => app.restart(),
-        Err(e) => notify(app, &format!("The update didn't install: {e}")),
+        Err(e) => notify(app, &format!("Update didn't install: {e}")),
     }
 }
 

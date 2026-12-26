@@ -16,8 +16,11 @@ use std::sync::Mutex;
 
 const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
-const FOLDER_NAME: &str = "HearthSync";
+/// The Drive folder holding the sync files, at the top of My Drive.
+pub const FOLDER_NAME: &str = "HearthSync";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
+/// The appProperties key that marks the app's own folder.
+const FOLDER_TAG: &str = "hearthsync";
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -90,26 +93,68 @@ impl DriveRemote {
         }
     }
 
+    /// The app's folder, found by a hidden tag rather than its name, so the user can rename it or move it
+    /// anywhere in their Drive and every computer still finds it. A folder from before the tag (found by the
+    /// default name) gets tagged; with none, one is created under the default name.
     fn folder(&self) -> Result<String> {
         let mut folder = self.folder.lock().unwrap();
         if let Some(id) = folder.as_ref() {
             return Ok(id.clone());
         }
-        let query = format!("name = {} and mimeType = '{FOLDER_MIME}' and trashed = false", quoted(FOLDER_NAME));
-        let id = match self.query(&query)?.into_iter().next() {
-            Some(f) => f.id,
-            None => {
-                let created: FileRef = ureq::post(API)
-                    .header("Authorization", &self.auth()?)
-                    .query("fields", "id")
-                    .send_json(serde_json::json!({ "name": FOLDER_NAME, "mimeType": FOLDER_MIME }))?
-                    .body_mut()
-                    .read_json()?;
-                created.id
-            }
+        let tagged = format!(
+            "appProperties has {{ key = '{FOLDER_TAG}' and value = 'root' }} and mimeType = '{FOLDER_MIME}' and trashed = false"
+        );
+        let by_name = format!("name = {} and mimeType = '{FOLDER_MIME}' and trashed = false", quoted(FOLDER_NAME));
+        let id = if let Some(f) = self.query(&tagged)?.into_iter().next() {
+            f.id
+        } else if let Some(f) = self.query(&by_name)?.into_iter().next() {
+            ureq::patch(format!("{API}/{}", f.id))
+                .header("Authorization", &self.auth()?)
+                .send_json(serde_json::json!({ "appProperties": { FOLDER_TAG: "root" } }))?;
+            f.id
+        } else {
+            let created: FileRef = ureq::post(API)
+                .header("Authorization", &self.auth()?)
+                .query("fields", "id")
+                .send_json(serde_json::json!({
+                    "name": FOLDER_NAME,
+                    "mimeType": FOLDER_MIME,
+                    "appProperties": { FOLDER_TAG: "root" },
+                }))?
+                .body_mut()
+                .read_json()?;
+            created.id
         };
         *folder = Some(id.clone());
         Ok(id)
+    }
+
+    /// The folder's current name, as the user may have renamed it in Drive.
+    pub fn folder_name(&self) -> Result<String> {
+        let file: FileRef = ureq::get(format!("{API}/{}", self.folder()?))
+            .header("Authorization", &self.auth()?)
+            .query("fields", "id,name")
+            .call()?
+            .body_mut()
+            .read_json()?;
+        Ok(file.name)
+    }
+
+    /// The folder's page on drive.google.com.
+    pub fn folder_url(&self) -> Result<String> {
+        Ok(format!("https://drive.google.com/drive/folders/{}", self.folder()?))
+    }
+
+    /// Renames the folder; other computers keep finding it by its tag.
+    pub fn rename_folder(&self, name: &str) -> Result<()> {
+        let name = name.trim();
+        if name.is_empty() || name.len() > 100 {
+            anyhow::bail!("The folder name must be 1 to 100 characters.");
+        }
+        ureq::patch(format!("{API}/{}", self.folder()?))
+            .header("Authorization", &self.auth()?)
+            .send_json(serde_json::json!({ "name": name }))?;
+        Ok(())
     }
 
     /// Every file in the HearthSync folder whose name starts with `prefix`.

@@ -1,130 +1,377 @@
-:root {
-  color-scheme: light dark;
-  --bg: #f7f6f3;
-  --card: #ffffff;
-  --text: #1f1d1a;
-  --muted: #6b665e;
-  --line: #e3dfd8;
-  --accent: #c2571a;
-  --accent-text: #ffffff;
-  --error: #b3261e;
+/* Modelled on WoW Forever's own panels (Legacy Challenges, PortraitFrameTemplate): bronze rim, title
+   strip, portrait ring, header band, dark leather body, steel buttons with gold text, brown list bars.
+   Drawn in CSS: Blizzard's art and fonts can't be shipped. Marcellus (OFL) stands in for Friz Quadrata. */
+@font-face {
+  font-family: "Marcellus";
+  src: url("fonts/Marcellus-Regular.ttf") format("truetype");
+}
+/* Marcellus' titling 1 reads as I ("IO min ago"): digits come from Palatino. */
+@font-face {
+  font-family: "HearthDigits";
+  src: local("Palatino Linotype"), local("Palatino"), local("Book Antiqua");
+  unicode-range: U+0030-0039;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #1c1b19;
-    --card: #262522;
-    --text: #eceae6;
-    --muted: #a39e95;
-    --line: #3a3834;
-    --accent: #e07a3c;
-    --accent-text: #1c1b19;
-    --error: #f2b8b5;
-  }
+:root {
+  color-scheme: dark;
+  --gold: #ffd100;
+  --white: #ffffff;
+  --muted: #a8a8a8;
+  --bronze: #8a6238;
+  --bronze-dark: #56402a;
+  --rim: #6a4824;
+  --body: #140d09;
+  --green: #1eff00;
+  --error: #ff2020;
+  --font: "Friz Quadrata TT", "HearthDigits", "Marcellus", "Palatino Linotype", Georgia, serif;
+  accent-color: var(--gold);
 }
 
 * { box-sizing: border-box; }
 [hidden] { display: none !important; }
 
+html, body { height: 100%; }
 body {
   margin: 0;
-  padding: 20px 24px 80px;
-  background: var(--bg);
-  color: var(--text);
-  font: 14px/1.45 system-ui, -apple-system, "Segoe UI", sans-serif;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  background: url("img/grain.png"), radial-gradient(ellipse at 55% 45%, #231711 0%, #160e0a 55%, #0a0604 100%);
+  color: var(--white);
+  font: 14px/1.4 var(--font);
+  text-shadow: 1px 1px 0 #000;
 }
 
-header h1 { margin: 0; font-size: 22px; }
-.status { margin: 4px 0 0; color: var(--muted); }
-
-section {
-  margin-top: 16px;
-  padding: 14px 16px;
-  background: var(--card);
-  border: 1px solid var(--line);
-  border-radius: 10px;
+/* Bronze rim around the whole window. */
+body::after {
+  content: "";
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  border: 3px solid var(--rim);
+  box-shadow: inset 0 0 0 1px #2c1c0d, inset 0 0 0 2px #000, inset 0 0 18px rgba(0, 0, 0, 0.8);
+  z-index: 10;
 }
 
-h2 { margin: 0 0 8px; font-size: 15px; }
-.hint { margin: 0 0 10px; color: var(--muted); }
-.error { color: var(--error); margin: 8px 0 0; }
-
-.row { display: flex; gap: 10px; align-items: center; }
-.row code { flex: 1; overflow-wrap: anywhere; }
-
-button {
-  padding: 6px 14px;
-  border: 1px solid var(--line);
-  border-radius: 7px;
-  background: var(--card);
-  color: var(--text);
-  font: inherit;
-  cursor: pointer;
-}
-button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-text); }
-button:disabled { opacity: 0.6; cursor: default; }
-
-label.check { display: flex; gap: 8px; align-items: flex-start; margin: 6px 0; }
-label.check input { margin-top: 3px; }
-label.field { display: grid; gap: 4px; }
-
-input[type="text"], input[type="search"] {
-  padding: 6px 8px;
-  border: 1px solid var(--line);
-  border-radius: 6px;
-  background: var(--bg);
-  color: var(--text);
-  font: inherit;
+/* Portrait ring over the top-left corner. */
+.portrait {
+  object-fit: cover;
+  position: fixed;
+  top: 3px; left: 3px;
+  width: 66px; height: 66px;
+  padding: 0;
+  border-radius: 50%;
+  background: radial-gradient(circle, #3a2a1a 0%, #120b06 70%);
+  border: 3px solid var(--bronze);
+  box-shadow: 0 0 0 2px #000, inset 0 0 0 2px #2a1a0c, inset 0 0 10px #000, 2px 3px 6px rgba(0, 0, 0, 0.8);
+  z-index: 20;
 }
 
-.flavour + .flavour { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.flavour-body { margin-left: 24px; }
-.flavour.off .flavour-body { opacity: 0.5; pointer-events: none; }
+/* Sync badge on the portrait's rim, where the level circle sits on a unit frame. */
+.portrait-badge {
+  position: fixed;
+  top: 47px; left: 49px;
+  width: 28px; height: 28px;
+  border-radius: 50%;
+  box-shadow: 0 0 0 1px #000, 1px 2px 4px rgba(0, 0, 0, 0.9);
+  z-index: 21;
+}
 
-.addon-list summary { cursor: pointer; color: var(--muted); margin: 4px 0; }
-.addon-list .filter { width: 100%; margin: 6px 0; }
-.addon-items { max-height: 240px; overflow: auto; columns: 2; }
-.addon-items label.check { margin: 2px 0; break-inside: avoid; }
+/* Title strip: thin, dark, small centred gold title, red close box. */
+.titlebar {
+  position: relative;
+  flex: none;
+  height: 26px;
+  display: flex; align-items: center; justify-content: center;
+  background: linear-gradient(180deg, #2b170d, #1c0d06);
+  border-bottom: 2px solid #68421b;
+  box-shadow: 0 1px 0 #000;
+  user-select: none;
+}
+.title { color: var(--gold); font-size: 13px; letter-spacing: 0.02em; }
+.close {
+  position: absolute;
+  right: 6px; top: 4px;
+  width: 19px; height: 18px;
+  min-width: 0;
+  padding: 0;
+  border: 1px solid #a07040;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #a8241a 0%, #6a0c06 55%, #4a0500 100%);
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 180, 120, 0.3);
+}
+.close::before, .close::after {
+  content: "";
+  position: absolute;
+  left: 3px; right: 3px; top: 7px;
+  height: 2.5px;
+  border-radius: 1px;
+  background: #f0c200;
+  box-shadow: 0 0 1px #000;
+  transform: rotate(45deg);
+}
+.close::after { transform: rotate(-45deg); }
+.close:hover { background: linear-gradient(180deg, #c83428 0%, #8a140c 55%, #5a0800 100%); }
+.close:hover::before, .close:hover::after { background: #fff2a0; }
+
+/* Header band under the title, like the band holding Legacy Points. */
+.headband {
+  flex: none;
+  min-height: 46px;
+  display: flex; align-items: center;
+  padding: 4px 14px 4px 84px;
+  background: url("img/grain.png"), linear-gradient(180deg, #2a221e, #1c1613);
+  border-bottom: 2px solid var(--bronze-dark);
+  box-shadow: 0 1px 0 #000, 0 3px 6px rgba(0, 0, 0, 0.6);
+  user-select: none;
+}
+.status p { margin: 0; font-size: 13px; }
+.status .status-source { margin-top: 1px; color: var(--muted); font-size: 12px; }
+
+main {
+  flex: 1;
+  overflow-y: auto;
+  /* Keeps the scrollbar inside the rim. */
+  margin-right: 5px;
+  padding: 10px 5px 14px 14px;
+}
 
 footer {
-  position: fixed;
-  left: 0; right: 0; bottom: 0;
-  display: flex; gap: 10px; align-items: center; justify-content: flex-end;
-  padding: 12px 24px;
-  background: var(--bg);
-  border-top: 1px solid var(--line);
+  flex: none;
+  display: flex; gap: 8px; align-items: center; justify-content: flex-end;
+  padding: 8px 12px 10px;
+  background: url("img/grain.png"), linear-gradient(180deg, #221a16, #15100d);
+  border-top: 2px solid var(--bronze-dark);
+  box-shadow: 0 -1px 0 #000;
 }
-.saved { color: var(--muted); }
+.saved { color: var(--green); margin-right: auto; padding-left: 4px; }
 
-.card + .card { margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--line); }
-.card p { margin: 4px 0 0; }
-.card .detail { color: var(--muted); }
-.badge {
-  margin-left: 6px;
-  padding: 1px 8px;
-  border-radius: 999px;
-  font-size: 12px;
-  background: var(--line);
-  color: var(--text);
+section + section { margin-top: 14px; }
+
+/* Section titles as brown list bars, like the Classes / Tradeskills rows. */
+h2 {
+  margin: 0 0 8px;
+  padding: 3px 9px 2px;
+  font: 400 15px/1.35 var(--font);
+  color: var(--gold);
+  background: linear-gradient(180deg, #2c1f14 0%, #22150c 50%, #1a100a 100%);
+  border: 1px solid #3a2a1b;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 220, 160, 0.08);
 }
-.badge.source { background: var(--accent); color: var(--accent-text); }
-.badge:empty { display: none; }
-.progress { margin-top: 8px; }
-.progress progress {
-  width: 100%;
-  height: 8px;
+section > :not(h2) { margin-left: 6px; margin-right: 6px; }
+
+p { margin: 0 0 8px; }
+.hint { color: var(--muted); font-size: 13px; }
+.version { margin: 10px 6px 0; font-size: 12px; }
+.account-text:has(+ .folder-row:not([hidden])) { margin-bottom: 2px; }
+.folder-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
+.folder-row .hint { margin: 0; }
+.folder-row input { flex: 1; min-width: 0; }
+#folder-edit:not([hidden]) + #folder-hint { margin-top: -4px; }
+button.small { min-width: 0; padding: 1px 10px 2px; font-size: 12px; }
+.error { color: var(--error); margin: 8px 6px 0; }
+
+.row { display: flex; gap: 8px; align-items: center; }
+.row code {
+  flex: 1;
+  overflow-wrap: anywhere;
+  padding: 4px 9px;
+  background: #0b0708;
+  border: 2px solid #4a3f36;
+  border-radius: 6px;
+  font: 13px/1.4 Consolas, "SF Mono", monospace;
+}
+
+/* Steel button, gold text (the Filter button). */
+button {
+  min-width: 100px;
+  padding: 3px 14px 4px;
+  border: 1px solid #5a4528;
+  border-radius: 4px;
+  background: linear-gradient(180deg, #5a5855 0%, #3a3936 40%, #29292b 60%, #221c16 100%);
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.18), inset 0 -1px 2px rgba(0, 0, 0, 0.6);
+  color: var(--gold);
+  font: 400 14px/1.4 var(--font);
+  text-shadow: 1px 1px 0 #000;
+  cursor: pointer;
+}
+button:hover {
+  background: linear-gradient(180deg, #6c6a66 0%, #474542 40%, #333336 60%, #2a231b 100%);
+  box-shadow: 0 0 0 1px #000, inset 0 1px 0 rgba(255, 255, 255, 0.25), inset 0 0 6px rgba(255, 210, 120, 0.15);
+  color: #fff;
+}
+button:active { background: linear-gradient(180deg, #1e1a15 0%, #29292b 50%, #3a3936 100%); }
+button:disabled {
+  background: linear-gradient(180deg, #3a3a3a, #222);
+  border-color: #3a3a3a;
+  color: #7f7f7f;
+  cursor: default;
+}
+button:focus-visible { outline: 1px solid var(--gold); outline-offset: 1px; }
+
+/* Check buttons: dark square, gold tick. */
+input[type="checkbox"] {
+  -webkit-appearance: none;
   appearance: none;
-  border: none;
-  border-radius: 999px;
-  background: var(--line);
+  flex: none;
+  width: 17px; height: 17px;
+  margin: 1px 0 0;
+  border: 1px solid #6f6150;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #050403, #1e1915);
+  box-shadow: 0 0 0 1px #000, inset 0 0 3px #000;
+  display: grid; place-content: center;
+  cursor: pointer;
+}
+input[type="checkbox"]::after {
+  content: "";
+  width: 10px; height: 5px;
+  margin-top: -3px;
+  border: solid var(--gold);
+  border-width: 0 0 3px 3px;
+  transform: rotate(-48deg) scale(0);
+  filter: drop-shadow(1px 1px 0 #000);
+}
+input[type="checkbox"]:checked::after { transform: rotate(-48deg) scale(1); }
+input[type="checkbox"]:hover { border-color: #b89a62; }
+input[type="checkbox"]:focus-visible { outline: 1px solid var(--gold); outline-offset: 1px; }
+
+label.check { display: flex; gap: 8px; align-items: flex-start; margin: 5px 0; cursor: pointer; }
+label.field { display: grid; gap: 4px; margin-bottom: 8px; color: var(--gold); }
+
+/* Rounded edit boxes, like the Search box. */
+input[type="text"], input[type="search"] {
+  padding: 3px 9px;
+  border: 2px solid #4a3f36;
+  border-radius: 6px;
+  background: #0b0708;
+  box-shadow: 0 0 0 1px #000, inset 0 1px 3px #000;
+  color: var(--white);
+  font: 14px/1.4 var(--font);
+}
+input[type="search"] { padding-left: 26px; background: url("img/search.svg") 8px center no-repeat, #0b0708; }
+input::placeholder { color: #6f6f6f; }
+input[type="text"]:focus, input[type="search"]:focus { outline: none; border-color: #7a6a58; }
+
+.flavour + .flavour { margin-top: 10px; }
+.flavour-title .label { color: var(--gold); font-size: 15px; font-weight: 400; }
+.flavour-body { margin-left: 25px; }
+.flavour.off .flavour-body { opacity: 0.4; pointer-events: none; }
+
+/* Addon chooser as an expandable list row with the gold plus. */
+.addon-list summary {
+  display: flex; justify-content: space-between; align-items: center;
+  margin: 4px 0;
+  padding: 2px 9px;
+  list-style: none;
+  color: var(--gold);
+  background: linear-gradient(180deg, #2c1f14 0%, #22150c 50%, #1a100a 100%);
+  border: 1px solid #3a2a1b;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #000;
+  cursor: pointer;
+}
+.addon-list summary::-webkit-details-marker { display: none; }
+.addon-list summary::after { content: "+"; font: 700 20px/1 Arial, sans-serif; color: #ffc300; }
+.addon-list[open] summary::after { content: "\2212"; }
+.addon-list summary:hover { color: #fff; }
+.addon-list .filter { width: 100%; margin: 6px 0; }
+.addon-items {
+  max-height: 240px;
+  overflow-y: auto;
+  /* A grid, not CSS columns: columns with a height limit overflow sideways. Rows are set by app.js. */
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  grid-auto-flow: column;
+  column-gap: 12px;
+  padding: 4px 8px;
+  background: rgba(0, 0, 0, 0.45);
+  border: 1px solid #2e2218;
+  border-radius: 4px;
+}
+.addon-items label.check { margin: 0; padding: 2px 0; align-items: center; }
+.addon-items input[type="checkbox"] { margin: 0; }
+/* Game icons carry a bevel at the edge; WoW's own lists show them small with a black edge. */
+.addon-icon {
+  flex: none;
+  width: 20px; height: 20px;
+  object-fit: cover;
+  border-radius: 2px;
+  box-shadow: 0 0 0 1px #000;
+}
+
+/* Status cards: dark insets with a thin bronze edge. */
+.card {
+  padding: 7px 10px 9px;
+  background: rgba(0, 0, 0, 0.42);
+  border: 1px solid #3b2c1c;
+  border-radius: 4px;
+  box-shadow: 0 0 0 1px #000, inset 0 0 10px rgba(0, 0, 0, 0.6);
+}
+.card + .card { margin-top: 8px; }
+.card-head { display: flex; align-items: center; }
+.card-head .label { color: var(--gold); font-size: 15px; font-weight: 400; }
+.card p { margin: 2px 0 0; }
+.card .detail { color: var(--muted); }
+.card .detail.error { color: var(--error); }
+.badge {
+  margin-left: auto;
+  padding: 0 7px;
+  border: 1px solid #4a3f36;
+  border-radius: 4px;
+  background: #0b0708;
+  font-size: 12px;
+  color: var(--muted);
+}
+.badge.source { color: var(--green); }
+.badge:empty { display: none; }
+
+/* Status bar with its label centred on it, like Legacy Points. */
+.progress { position: relative; margin-top: 7px; }
+.progress progress {
+  display: block;
+  width: 100%;
+  height: 18px;
+  -webkit-appearance: none;
+  appearance: none;
+  border: 1px solid #000;
+  border-radius: 3px;
+  outline: 2px solid #3a2614;
+  background: #000;
   overflow: hidden;
 }
-.progress progress::-webkit-progress-bar { background: var(--line); border-radius: 999px; }
-.progress progress::-webkit-progress-value { background: var(--accent); border-radius: 999px; }
-.progress progress::-moz-progress-bar { background: var(--accent); }
-.progress-text { display: block; margin-top: 4px; color: var(--muted); font-size: 13px; }
+.progress progress::-webkit-progress-bar { background: #000; }
+.progress progress::-webkit-progress-value {
+  background: linear-gradient(180deg, #2f7a1c 0%, #18c018 30%, #14b014 65%, #2a6a20 100%);
+}
+.progress progress::-moz-progress-bar { background: linear-gradient(180deg, #2f7a1c, #18c018 30%, #14b014 65%, #2a6a20); }
+.progress-text {
+  position: absolute;
+  inset: 0;
+  display: flex; align-items: center; justify-content: center;
+  font: 12px/1 Arial, "Helvetica Neue", sans-serif;
+  color: #fff;
+  white-space: nowrap;
+  overflow: hidden;
+}
+
 .approve {
   display: flex; gap: 10px; align-items: center; justify-content: space-between;
-  margin-top: 10px; padding: 8px 10px;
-  border: 1px solid var(--accent); border-radius: 8px;
+  margin-top: 8px; padding: 6px 8px 6px 10px;
+  background: rgba(40, 30, 0, 0.35);
+  border: 1px solid #8a6a1a;
+  border-radius: 4px;
 }
+
+/* Thin scroll track with chevron ends. */
+::-webkit-scrollbar { width: 14px; height: 14px; }
+::-webkit-scrollbar-corner { background: transparent; }
+::-webkit-scrollbar-track:vertical { background: linear-gradient(90deg, transparent 5px, #000 5px, #0c0805 6px, #0c0805 8px, #000 8px, transparent 9px); }
+::-webkit-scrollbar-track:horizontal { background: linear-gradient(180deg, transparent 5px, #000 5px, #0c0805 6px, #0c0805 8px, #000 8px, transparent 9px); }
+::-webkit-scrollbar-thumb { border-radius: 3px; }
+::-webkit-scrollbar-thumb:vertical { background: linear-gradient(90deg, transparent 4px, #4a3a28 4px, #7a5e3a 7px, #4a3a28 10px, transparent 10px); }
+::-webkit-scrollbar-thumb:horizontal { background: linear-gradient(180deg, transparent 4px, #4a3a28 4px, #7a5e3a 7px, #4a3a28 10px, transparent 10px); }
+::-webkit-scrollbar-button:single-button { height: 14px; background: center no-repeat; }
+::-webkit-scrollbar-button:single-button:vertical:decrement { background-image: url("img/chevron-up.svg"); }
+::-webkit-scrollbar-button:single-button:vertical:increment { background-image: url("img/chevron-down.svg"); }

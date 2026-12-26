@@ -55,4 +55,5 @@ The test CLI drives the same engine by hand:
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](LICENSE). Includes the Marcellus font by Astigmatic, under the SIL Open Font License 1.1
+([crates/hearthsync-app/ui/fonts/Marcellus-OFL.txt](crates/hearthsync-app/ui/fonts/Marcellus-OFL.txt)).

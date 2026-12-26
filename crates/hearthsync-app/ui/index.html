@@ -7,64 +7,82 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <header>
-    <h1>HearthSync</h1>
-    <p id="status" class="status">Loading…</p>
+  <img class="portrait" src="hearth.png" alt="">
+  <img class="portrait-badge" src="img/sync-badge.png" alt="">
+  <header class="titlebar" data-tauri-drag-region>
+    <span class="title" data-tauri-drag-region>HearthSync</span>
+    <button id="close" class="close" title="Close" aria-label="Close"></button>
   </header>
-
-  <section id="sync-state" hidden>
-    <h2>Sync status</h2>
-    <div id="sync-cards"></div>
-  </section>
-
-  <section>
-    <h2>Google account</h2>
-    <p id="account-text"></p>
-    <button id="sign-in" class="primary">Sign in with Google</button>
-    <button id="sign-out" hidden>Sign out</button>
-    <p id="account-error" class="error" hidden></p>
-  </section>
-
-  <section>
-    <h2>World of Warcraft folder</h2>
-    <div class="row">
-      <code id="game-root">Not found</code>
-      <button id="browse">Change…</button>
+  <div class="headband" data-tauri-drag-region>
+    <div class="status" data-tauri-drag-region>
+      <p id="status" data-tauri-drag-region>Loading…</p>
+      <p id="status-source" class="status-source" data-tauri-drag-region hidden></p>
     </div>
-    <p id="root-error" class="error" hidden></p>
-  </section>
+  </div>
 
-  <section>
-    <h2>What to sync</h2>
-    <p class="hint">Everything is on by default. What you turn off here is neither downloaded to this computer
-      nor removed from your other computers.</p>
-    <div id="flavours"></div>
-  </section>
+  <main>
+    <section id="sync-state" hidden>
+      <h2>Status</h2>
+      <div id="sync-cards"></div>
+    </section>
 
-  <section>
-    <h2>This computer</h2>
-    <label class="field">Name shown on your other computers
-      <input id="machine-name" type="text" maxlength="40">
-    </label>
-    <label class="check"><input id="autostart" type="checkbox"> Start HearthSync when I log in</label>
-    <label class="check"><input id="ask-download" type="checkbox"> Ask me before downloading settings from
-      another computer</label>
-    <label class="check"><input id="ask-upload" type="checkbox"> Ask me before uploading this computer's
-      settings</label>
-    <label class="check"><input id="auto-update" type="checkbox"> Install HearthSync updates automatically</label>
-    <p id="version" class="hint"></p>
-  </section>
+    <section>
+      <h2>Google account</h2>
+      <p id="account-text" class="account-text"></p>
+      <div id="folder-row" class="folder-row" hidden>
+        <span id="account-folder" class="hint"></span>
+        <button id="rename-folder" class="small">Change…</button>
+        <button id="open-folder" class="small">Open</button>
+      </div>
+      <div id="folder-edit" class="folder-row" hidden>
+        <input id="folder-name" type="text" maxlength="100" aria-label="Drive folder name">
+        <button id="folder-save" class="small">Save</button>
+        <button id="folder-cancel" class="small">Cancel</button>
+      </div>
+      <p id="folder-hint" class="hint" hidden>Rename only once every computer runs HearthSync 0.3.3 or later.</p>
+      <p id="folder-error" class="error" hidden></p>
+      <button id="sign-in">Sign in with Google</button>
+      <button id="sign-out" hidden>Sign out</button>
+      <p id="account-error" class="error" hidden></p>
+    </section>
+
+    <section>
+      <h2>Game folder</h2>
+      <div class="row">
+        <code id="game-root">Not found</code>
+        <button id="browse">Change…</button>
+      </div>
+      <p id="root-error" class="error" hidden></p>
+    </section>
+
+    <section>
+      <h2>Available Clients</h2>
+      <div id="flavours"></div>
+    </section>
+
+    <section>
+      <h2>Configuration</h2>
+      <label class="field">Name seen on other computers
+        <input id="machine-name" type="text" maxlength="40">
+      </label>
+      <label class="check"><input id="autostart" type="checkbox"> Start at login</label>
+      <label class="check"><input id="ask-download" type="checkbox"> Ask before downloading</label>
+      <label class="check"><input id="ask-upload" type="checkbox"> Ask before uploading</label>
+      <label class="check"><input id="auto-update" type="checkbox"> Install updates automatically</label>
+      <p id="version" class="hint version"></p>
+    </section>
+  </main>
 
   <footer>
-    <button id="sync-now">Sync now</button>
-    <button id="save" class="primary">Save</button>
     <span id="saved" class="saved" hidden>Saved</span>
+    <button id="sync-now">Sync now</button>
+    <button id="save">Save</button>
   </footer>
 
   <template id="card-template">
     <div class="card">
       <div class="card-head"><strong class="label"></strong> <span class="badge"></span></div>
-      <p class="source"></p>
+      <p class="last-upload"></p>
       <p class="detail"></p>
       <div class="progress" hidden>
         <progress max="100" value="0"></progress>
@@ -72,7 +90,7 @@
       </div>
       <div class="approve" hidden>
         <span class="approve-text"></span>
-        <button class="approve-button primary"></button>
+        <button class="approve-button"></button>
       </div>
     </div>
   </template>
@@ -81,12 +99,12 @@
     <div class="flavour">
       <label class="check flavour-title"><input class="enabled" type="checkbox"> <strong class="label"></strong></label>
       <div class="flavour-body">
-        <label class="check"><input class="settings" type="checkbox"> Settings: every addon's settings and which
-          addons each character has turned on</label>
+        <label class="check"><input class="settings" type="checkbox"> Settings: global and character specific addon
+          settings</label>
         <label class="check"><input class="addons" type="checkbox"> Addons</label>
         <details class="addon-list">
-          <summary>Choose addons (<span class="addon-count"></span>)</summary>
-          <input class="filter" type="search" placeholder="Filter">
+          <summary><span>Choose addons (<span class="addon-count"></span>)</span></summary>
+          <input class="filter" type="search" placeholder="Search">
           <div class="addon-items"></div>
         </details>
       </div>

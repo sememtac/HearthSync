@@ -121,7 +121,7 @@ pub fn sign_in(client: &Client) -> Result<()> {
         .append_pair("prompt", "consent")
         .append_pair("state", &state)
         .finish();
-    open::that(format!("{AUTH_URI}?{query}")).context("opening the browser")?;
+    open::that(format!("{AUTH_URI}?{query}")).context("opening browser")?;
 
     let (mut stream, _) = listener.accept()?;
     let mut request_line = String::new();
@@ -134,9 +134,9 @@ pub fn sign_in(client: &Client) -> Result<()> {
     let param = |name: &str| params.iter().find(|(k, _)| k == name).map(|(_, v)| v.clone());
     let ok = param("state").as_deref() == Some(state.as_str()) && param("code").is_some();
     let page = if ok {
-        "Signed in to HearthSync. You can close this tab."
+        "HearthSync: signed in. You can close this tab."
     } else {
-        "HearthSync sign-in didn't complete. You can close this tab and try again."
+        "HearthSync: sign-in didn't complete. Close this tab and try again."
     };
     write!(
         stream,
