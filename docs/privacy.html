@@ -1,0 +1,111 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Privacy policy · HearthSync</title>
+  <meta name="description" content="What HearthSync does and doesn't do with your data.">
+  <link rel="icon" href="img/favicon.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <nav class="sitenav">
+    <a class="brand" href="index.html"><img src="img/icon.png" alt=""> HearthSync</a>
+    <div class="links">
+      <a href="index.html#features">Features</a>
+      <a href="index.html#download">Download</a>
+      <a href="https://github.com/sememtac/HearthSync">GitHub</a>
+    </div>
+  </nav>
+
+  <main class="doc">
+    <h1>Privacy policy</h1>
+    <p class="doc-date">Effective 25 December 2026</p>
+
+    <p>HearthSync is a free, open-source desktop app for Windows and macOS that keeps World of Warcraft settings and
+      addons in step between your computers. This page explains what it does and doesn't do with your data. The
+      short version: <b>HearthSync has no servers and collects nothing.</b> Your files go only to the storage you
+      choose, under your own account.</p>
+
+    <h2>What HearthSync handles</h2>
+    <ul>
+      <li><b>Your World of Warcraft settings:</b> the game's <code>WTF/Account</code> folder, which holds your addons'
+        saved settings, each character's list of enabled addons, and the game's own caches stored there.
+        <code>Config.wtf</code> (graphics and sound) is never read for syncing.</li>
+      <li><b>Your addon folders</b>, unless you turn addons off or leave some out in the app's settings.</li>
+      <li><b>A small status file</b> per game client: the name you give each computer, when it last uploaded or
+        started playing, and fingerprints (hashes) of the files, so computers can tell what changed.</li>
+      <li><b>Backups</b> you make on request, in the same storage.</li>
+    </ul>
+
+    <h2>Where it goes</h2>
+    <p>Only to the storage you choose in the app, signed in with your own account:</p>
+    <ul>
+      <li><b>Google Drive:</b> a "HearthSync" folder in your Drive. HearthSync asks only for the
+        <code>drive.file</code> permission, so it can see and change only the files it created, nothing else in your
+        Drive.</li>
+      <li><b>OneDrive:</b> the <code>Apps/HearthSync</code> folder, with the app-folder permission
+        (<code>Files.ReadWrite.AppFolder</code>), so it can't see the rest of your OneDrive.</li>
+      <li><b>Dropbox:</b> the <code>Apps/HearthSync</code> folder, with app-folder access, so it can't see the rest
+        of your Dropbox.</li>
+      <li><b>iCloud Drive, or another synced folder</b> on your computer. HearthSync writes there; the
+        program that syncs that folder handles it from then on.</li>
+    </ul>
+    <p>HearthSync never sends your files, settings or account details to its developer or to anyone else. There are
+      no HearthSync accounts, no analytics, no tracking and no advertising.</p>
+
+    <h2>Sign-in</h2>
+    <p>You sign in to Google, Microsoft or Dropbox on their own pages, in your browser; HearthSync never sees your
+      password. The sign-in they give back (a refresh token) is kept on your computer: in Windows Credential Manager
+      on Windows, and in a file only your user account can read on macOS. It's used only to talk to that provider.
+      Signing out in the app deletes it.</p>
+
+    <h2>Other connections</h2>
+    <ul>
+      <li><b>Updates:</b> HearthSync checks HearthSync's GitHub releases for new versions (you can turn automatic
+        installs off). GitHub sees that request like any download.</li>
+      <li><b>Addon icons:</b> to show icons in the addon list, HearthSync may load icon images from Blizzard's
+        public icon server (<code>render.worldofwarcraft.com</code>), which sees the icon names requested.</li>
+    </ul>
+
+    <h2>On your computer</h2>
+    <p>HearthSync keeps its settings, a record of what it last synced, and copies of files it replaced (the last ten
+      downloads) in its data folder on your computer. Uninstalling HearthSync and deleting that folder removes
+      them.</p>
+
+    <h2>Removing your data</h2>
+    <ul>
+      <li>Delete the HearthSync folder from your storage (for example from Google Drive's website).</li>
+      <li>Sign out in the app, and revoke HearthSync's access in your account:
+        <a href="https://myaccount.google.com/connections">Google</a>,
+        <a href="https://account.live.com/consent/Manage">Microsoft</a>,
+        <a href="https://www.dropbox.com/account/connected_apps">Dropbox</a>.</li>
+    </ul>
+
+    <h2>Google user data</h2>
+    <p>HearthSync's use and transfer of information received from Google APIs to any other app will adhere to the
+      <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data
+      Policy</a>, including the Limited Use requirements. It uses Google Drive data only to store and retrieve your
+      own HearthSync files, as described above.</p>
+
+    <h2>Children</h2>
+    <p>HearthSync isn't directed at children and collects no personal information from anyone.</p>
+
+    <h2>Changes and contact</h2>
+    <p>If this policy changes, the new version will be posted on this page with a new date. Questions? Open an issue
+      on <a href="https://github.com/sememtac/HearthSync/issues">HearthSync's GitHub</a>.</p>
+  </main>
+
+  <footer class="footer">
+    <div class="footer-links">
+      <a href="https://github.com/sememtac/HearthSync">GitHub</a>
+      <a href="https://github.com/sememtac/HearthSync/releases">Releases</a>
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/sememtac/HearthSync/blob/main/LICENSE">MIT License</a>
+    </div>
+    <p class="legal">HearthSync is a fan project, not made or endorsed by Blizzard Entertainment. World of Warcraft is a
+      trademark of Blizzard Entertainment, Inc. Google Drive is a trademark of Google Inc. OneDrive is a trademark of
+      Microsoft. Dropbox is a trademark of Dropbox, Inc.</p>
+  </footer>
+</body>
+</html>

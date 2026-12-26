@@ -1,3 +1,12 @@
+// The visitor's own platform gets the gold download buttons (and goes first in the hero); Windows when unsure.
+const onMac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
+if (onMac) {
+  document.querySelectorAll(".download-mac").forEach((a) => a.classList.replace("btn-steel", "btn-gold"));
+  document.querySelectorAll(".download-win").forEach((a) => a.classList.replace("btn-gold", "btn-steel"));
+  const actions = document.querySelector(".hero .actions");
+  actions.prepend(actions.querySelector(".download-mac"));
+}
+
 // Points the download buttons straight at the latest published release's installers. Without this (or if
 // GitHub's API is unreachable) they open the release page instead.
 fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
