@@ -1,0 +1,12 @@
+[package]
+name = "hearthsync-net"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+
+[dependencies]
+anyhow = "1.0.105"
+hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
+keyring = "4.2.0"
+serde_json = "1.0.157"
+ureq = { version = "3.6.0", features = ["json"] }

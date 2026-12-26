@@ -6,9 +6,8 @@
 use crate::config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Remote, Step};
-use hearthsync_drive::auth::{self, Client, Tokens};
-use hearthsync_drive::drive::DriveRemote;
+use hearthsync_core::sync::{Action, Engine, Head, Outcome, Progress, ProgressFn, Step};
+use hearthsync_core::storage::Provider;
 use serde::Serialize;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -54,16 +53,17 @@ pub struct FlavourStatus {
 }
 
 pub struct Shared {
+    /// The storage provider (Google Drive...).
+    pub provider: Arc<dyn Provider>,
     pub config: Mutex<Config>,
     pub config_path: PathBuf,
     pub data_dir: PathBuf,
-    pub client: Option<Client>,
     pub status: Mutex<String>,
     pub flavours: Mutex<BTreeMap<String, FlavourStatus>>,
     /// A sync is running; the updater waits for it.
     pub busy: AtomicBool,
-    /// The Drive folder's current name (the user can rename it, here or in Drive).
-    pub drive_folder: Mutex<Option<String>>,
+    /// Where the storage keeps the files, as the user knows it (the Drive folder's current name).
+    pub location: Mutex<Option<String>>,
 }
 
 /// What the worker reports: a status line, notifications, and "the picture changed".
@@ -120,26 +120,27 @@ struct Failure {
     back_off: bool,
 }
 
-fn describe(e: &anyhow::Error, what: &str) -> Failure {
+fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
+    let name = provider.name();
     match errors::kind_of(e) {
         ErrorKind::Offline => Failure { text: "Offline; will retry".into(), notify: None, back_off: true },
-        ErrorKind::Busy => Failure { text: "Google Drive is busy; will retry".into(), notify: None, back_off: true },
+        ErrorKind::Busy => Failure { text: format!("{name} is busy; will retry"), notify: None, back_off: true },
         ErrorKind::SignedOut => {
-            let _ = auth::sign_out();
+            let _ = provider.sign_out();
             Failure {
-                text: "Signed out of Google: sign in again".into(),
-                notify: Some("Your Google sign-in expired. Open HearthSync and sign in again.".into()),
+                text: format!("Signed out of {name}: sign in again"),
+                notify: Some(format!("Your {name} sign-in expired. Open HearthSync and sign in again.")),
                 back_off: false,
             }
         }
         ErrorKind::Full => Failure {
-            text: "Google Drive is full".into(),
-            notify: Some("Google Drive is full. Free up space and HearthSync carries on.".into()),
+            text: format!("{name} is full"),
+            notify: Some(format!("{name} is full. Free up space and HearthSync carries on.")),
             back_off: true,
         },
         ErrorKind::Damaged => Failure {
             text: format!("{what}: {e:#}"),
-            notify: Some(format!("{what}: a sync file on Google Drive is damaged. {e:#}")),
+            notify: Some(format!("{what}: a sync file on {name} is damaged. {e:#}")),
             back_off: true,
         },
         ErrorKind::NotFound | ErrorKind::Other => {
@@ -179,7 +180,6 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     // checks (longer while offline).
     let mut announced_error: HashMap<String, String> = HashMap::new();
     let mut wait: HashMap<String, Duration> = HashMap::new();
-    let mut remote: Option<DriveRemote> = None;
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -212,16 +212,22 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             set_status("Paused".into());
             continue;
         }
-        let Some(client) = &shared.client else {
-            set_status("No Google client in this build".into());
-            continue;
-        };
-        if !auth::signed_in() {
-            remote = None;
-            set_status("Sign in to Google to sync".into());
+        let provider = &shared.provider;
+        if let Some(reason) = provider.unavailable() {
+            set_status(reason);
             continue;
         }
-        let remote = remote.get_or_insert_with(|| DriveRemote::new(Tokens::new(client.clone())));
+        if provider.needs_sign_in() && !provider.signed_in() {
+            set_status(format!("Sign in to {} to sync", provider.name()));
+            continue;
+        }
+        let remote = match provider.storage() {
+            Ok(storage) => storage,
+            Err(e) => {
+                set_status(format!("Can't use {}: {e:#}", provider.name()));
+                continue;
+            }
+        };
         let flavours = config.enabled();
         if flavours.is_empty() {
             set_status("Nothing to sync: choose a game folder in Settings".into());
@@ -229,8 +235,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
         }
 
         if force || last_idle.values().all(|t| t.elapsed() >= IDLE_EVERY) {
-            if let Ok(folder) = remote.folder_name() {
-                *shared.drive_folder.lock().unwrap() = Some(folder);
+            if let Ok(location) = remote.location() {
+                *shared.location.lock().unwrap() = Some(location);
             }
         }
 
@@ -278,7 +284,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     }
                     Err(e) => {
                         let what = if restore { "Couldn't load the backup" } else { "Couldn't back up" };
-                        let failure = describe(&e, what);
+                        let failure = describe(&e, what, provider.as_ref());
                         // Asked for by the user just now, so always say what happened.
                         ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
                         failure.text
@@ -412,7 +418,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     };
                 }
                 Err(e) => {
-                    let failure = describe(&e, "Couldn't sync");
+                    let failure = describe(&e, "Couldn't sync", provider.as_ref());
                     if failure.back_off {
                         let next = wait.get(&name).copied().unwrap_or(IDLE_EVERY) * 2;
                         wait.insert(name.clone(), next.min(IDLE_MAX));

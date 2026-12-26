@@ -40,6 +40,13 @@ pub struct Config {
     /// Install new HearthSync versions without asking.
     #[serde(default = "yes")]
     pub auto_update: bool,
+    /// The storage provider's id (see main.rs `make_provider`).
+    #[serde(default = "default_provider")]
+    pub provider: String,
+}
+
+fn default_provider() -> String {
+    "google-drive".into()
 }
 
 fn yes() -> bool {
@@ -88,6 +95,7 @@ impl Config {
             ask_before_download: false,
             ask_before_upload: false,
             auto_update: true,
+            provider: default_provider(),
         };
         config.refresh_flavours();
         config

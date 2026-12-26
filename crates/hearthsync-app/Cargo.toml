@@ -15,6 +15,7 @@ base64 = "0.22"
 getrandom = "0.4.4"
 hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
 hearthsync-drive = { version = "0.1.0", path = "../hearthsync-drive" }
+hearthsync-net = { version = "0.1.0", path = "../hearthsync-net" }
 image = { version = "0.25", default-features = false, features = ["png", "tga", "jpeg", "ico"] }
 open = "5.4.5"
 pelite = "0.10"

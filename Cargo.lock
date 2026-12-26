@@ -1688,6 +1688,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hearthsync-core",
  "hearthsync-drive",
+ "hearthsync-net",
  "image",
  "open",
  "pelite",
@@ -1737,11 +1738,22 @@ dependencies = [
  "form_urlencoded",
  "getrandom 0.4.4",
  "hearthsync-core",
- "keyring",
+ "hearthsync-net",
  "open",
  "serde",
  "serde_json",
  "sha2",
+ "ureq",
+]
+
+[[package]]
+name = "hearthsync-net"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "hearthsync-core",
+ "keyring",
+ "serde_json",
  "ureq",
 ]
 

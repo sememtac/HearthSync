@@ -185,7 +185,7 @@ function renderCard(flavour) {
   if (s.suggestBackup && !s.progress) {
     node.querySelector(".suggest").hidden = false;
     rows(node.querySelector(".suggest-text"), [
-      `Nothing on Drive yet for ${flavour.label}.`,
+      `Nothing on ${state.providerName} yet for ${flavour.label}.`,
       "We recommend backing up this computer's files first, so you can always get back to them.",
     ]);
     node.querySelector(".suggest-backup").addEventListener("click", (e) => {
@@ -315,7 +315,7 @@ It will overwrite this computer's ${flavour.label} settings and addons.
 let editingFolder = false;
 
 function renderFolder() {
-  $("account-folder").textContent = `/${state.driveFolder}`;
+  $("account-folder").textContent = `/${state.location}`;
   show($("folder-row"), state.signedIn && !editingFolder);
   show($("folder-edit"), state.signedIn && editingFolder);
   show($("folder-hint"), state.signedIn && editingFolder);
@@ -326,7 +326,7 @@ function editFolder(on) {
   show($("folder-error"), false);
   renderFolder();
   if (on) {
-    $("folder-name").value = state.driveFolder;
+    $("folder-name").value = state.location;
     $("folder-name").select();
   }
 }
@@ -335,7 +335,7 @@ async function saveFolder() {
   const save = $("folder-save");
   save.disabled = true;
   try {
-    state.driveFolder = await invoke("rename_drive_folder", { name: $("folder-name").value });
+    state.location = await invoke("rename_location", { name: $("folder-name").value });
     editFolder(false);
   } catch (e) {
     $("folder-error").textContent = String(e);
@@ -348,7 +348,7 @@ $("rename-folder").addEventListener("click", () => editFolder(true));
 $("open-folder").addEventListener("click", async () => {
   show($("folder-error"), false);
   try {
-    await invoke("open_drive_folder");
+    await invoke("open_location");
   } catch (e) {
     $("folder-error").textContent = String(e);
     show($("folder-error"), true);
@@ -381,14 +381,19 @@ function render() {
   $("ask-upload").checked = state.askBeforeUpload;
   $("auto-update").checked = state.autoUpdate;
   $("version").textContent = `HearthSync ${state.version}`;
-  $("account-text").textContent = !state.hasClient
-    ? "Can't sign in: this build has no Google client."
+  const provider = state.providerName;
+  $("account-heading").textContent = provider;
+  $("account-text").textContent = state.unavailable
+    ? `Can't use ${provider}: ${state.unavailable}.`
     : state.signedIn
       ? "Signed in."
-      : "Sign in to keep settings on your own Google Drive. HearthSync sees only files it creates.";
+      : `Sign in to keep settings on your own ${provider}. HearthSync sees only files it creates.`;
+  $("sign-in").textContent = `Sign in to ${provider}`;
+  document.querySelectorAll(".provider-name").forEach((el) => (el.textContent = provider));
   renderFolder();
-  show($("sign-in"), state.hasClient && !state.signedIn);
-  show($("sign-out"), state.signedIn);
+  show($("rename-folder"), state.canRename);
+  show($("sign-in"), !state.unavailable && state.needsSignIn && !state.signedIn);
+  show($("sign-out"), state.needsSignIn && state.signedIn);
   $("game-root").textContent = state.gameRoot || "Not found. Choose a folder containing _retail_, _classic_, etc.";
   $("machine-name").value = state.machineName;
   $("autostart").checked = state.autostart;
@@ -441,7 +446,7 @@ $("sign-in").addEventListener("click", async () => {
     show($("account-error"), true);
   }
   button.disabled = false;
-  button.textContent = "Sign in with Google";
+  button.textContent = `Sign in to ${state.providerName}`;
   await load();
 });
 
@@ -485,7 +490,7 @@ listen("state", async () => {
   state.status = fresh.status;
   setStatus(state.status);
   // Picks up a rename made here, on another computer, or on Drive's website.
-  state.driveFolder = fresh.driveFolder;
+  state.location = fresh.location;
   renderFolder();
   const cards = state.flavours.filter((f) => f.enabled && f.status);
   show($("sync-state"), cards.length > 0);

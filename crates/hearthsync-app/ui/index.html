@@ -27,7 +27,7 @@
     </section>
 
     <section>
-      <h2>Google account</h2>
+      <h2 id="account-heading">Storage</h2>
       <p id="account-text" class="account-text"></p>
       <div id="folder-row" class="folder-row" hidden>
         <span id="account-folder" class="hint"></span>
@@ -35,13 +35,13 @@
         <button id="open-folder" class="small">Open</button>
       </div>
       <div id="folder-edit" class="folder-row" hidden>
-        <input id="folder-name" type="text" maxlength="100" aria-label="Drive folder name">
+        <input id="folder-name" type="text" maxlength="100" aria-label="Storage folder name">
         <button id="folder-save" class="small">Save</button>
         <button id="folder-cancel" class="small">Cancel</button>
       </div>
       <p id="folder-hint" class="hint" hidden>Rename only once every computer runs HearthSync 0.3.3 or later.</p>
       <p id="folder-error" class="error" hidden></p>
-      <button id="sign-in">Sign in with Google</button>
+      <button id="sign-in">Sign in</button>
       <button id="sign-out" hidden>Sign out</button>
       <p id="account-error" class="error" hidden></p>
     </section>
@@ -137,7 +137,7 @@
   <div id="backup-modal" class="modal" hidden>
     <div class="modal-box" role="dialog" aria-modal="true" aria-labelledby="backup-modal-title">
       <h2 id="backup-modal-title">Back up first?</h2>
-      <p class="modal-text">Nothing is on Google Drive yet for the games below. We recommend backing up this
+      <p class="modal-text">Nothing is on <span class="provider-name">your storage</span> yet for the games below. We recommend backing up this
         computer's files first, so you can always get back to them.</p>
       <div id="backup-modal-list"></div>
       <div class="modal-actions"><button id="backup-modal-later">Later</button></div>

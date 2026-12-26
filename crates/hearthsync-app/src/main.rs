@@ -10,7 +10,9 @@ mod worker;
 use config::{Config, flavour_label};
 use hearthsync_core::game;
 use hearthsync_core::sync::Options;
-use hearthsync_drive::auth::{self, Client};
+use hearthsync_core::storage::Provider;
+use hearthsync_drive::auth::Client;
+use hearthsync_drive::provider::GoogleDrive;
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -30,6 +32,14 @@ fn client() -> Option<Client> {
         return Some(Client { client_id: id.into(), client_secret: secret.into() });
     }
     Client::from_json_file(&PathBuf::from(std::env::var_os("HEARTHSYNC_CLIENT_FILE")?)).ok()
+}
+
+/// The storage provider named in the settings. Google Drive is the only one so far, and the fallback for an
+/// id this build doesn't know.
+fn make_provider(id: &str) -> Arc<dyn Provider> {
+    match id {
+        _ => Arc::new(GoogleDrive::new(client())),
+    }
 }
 
 struct Tray {
@@ -120,10 +130,15 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
             })
         })
         .collect();
+    let provider = &shared.provider;
+    let storage = provider.storage().ok();
     json!({
-        "signedIn": auth::signed_in(),
-        "driveFolder": shared.drive_folder.lock().unwrap().clone().unwrap_or_else(|| hearthsync_drive::drive::FOLDER_NAME.into()),
-        "hasClient": shared.client.is_some(),
+        "providerName": provider.name(),
+        "needsSignIn": provider.needs_sign_in(),
+        "unavailable": provider.unavailable(),
+        "signedIn": provider.signed_in(),
+        "location": shared.location.lock().unwrap().clone().unwrap_or_else(|| hearthsync_drive::drive::FOLDER_NAME.into()),
+        "canRename": storage.as_ref().is_some_and(|s| s.can_rename()),
         "machineName": config.machine.name,
         "gameRoot": config.game_root,
         "flavours": flavours,
@@ -213,8 +228,8 @@ fn set_game_root(shared: State<Arc<Shared>>, path: String) -> Result<(), String>
 
 #[tauri::command]
 async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let client = shared.client.clone().ok_or("No Google client in this build")?;
-    tauri::async_runtime::spawn_blocking(move || auth::sign_in(&client))
+    let provider = shared.provider.clone();
+    tauri::async_runtime::spawn_blocking(move || provider.sign_in())
         .await
         .map_err(|e| e.to_string())?
         .map_err(|e| format!("{e:#}"))?;
@@ -222,16 +237,15 @@ async fn sign_in(app: AppHandle, shared: State<'_, Arc<Shared>>) -> Result<(), S
     Ok(())
 }
 
-/// Renames the Drive folder; every computer keeps finding it.
+/// Renames the storage folder; every computer keeps finding it.
 #[tauri::command]
-async fn rename_drive_folder(app: AppHandle, shared: State<'_, Arc<Shared>>, name: String) -> Result<String, String> {
-    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+async fn rename_location(app: AppHandle, shared: State<'_, Arc<Shared>>, name: String) -> Result<String, String> {
     let shared = shared.inner().clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let remote = hearthsync_drive::drive::DriveRemote::new(hearthsync_drive::auth::Tokens::new(client));
-        remote.rename_folder(&name)?;
-        let current = remote.folder_name()?;
-        *shared.drive_folder.lock().unwrap() = Some(current.clone());
+        let storage = shared.provider.storage()?;
+        storage.rename_location(&name)?;
+        let current = storage.location()?;
+        *shared.location.lock().unwrap() = Some(current.clone());
         let _ = tauri::Emitter::emit(&app, "state", ());
         Ok::<_, anyhow::Error>(current)
     })
@@ -240,13 +254,13 @@ async fn rename_drive_folder(app: AppHandle, shared: State<'_, Arc<Shared>>, nam
     .map_err(|e| format!("{e:#}"))
 }
 
-/// Opens the Drive folder in the browser.
+/// Opens the storage folder (in the browser for an online provider).
 #[tauri::command]
-async fn open_drive_folder(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
-    let client = shared.client.clone().ok_or("This build has no Google client configured")?;
+async fn open_location(shared: State<'_, Arc<Shared>>) -> Result<(), String> {
+    let provider = shared.provider.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let remote = hearthsync_drive::drive::DriveRemote::new(hearthsync_drive::auth::Tokens::new(client));
-        open::that(remote.folder_url()?)?;
+        let url = provider.storage()?.location_url()?.ok_or_else(|| anyhow::anyhow!("This storage has no folder to open"))?;
+        open::that(url)?;
         Ok::<_, anyhow::Error>(())
     })
     .await
@@ -255,8 +269,8 @@ async fn open_drive_folder(shared: State<'_, Arc<Shared>>) -> Result<(), String>
 }
 
 #[tauri::command]
-fn sign_out() -> Result<(), String> {
-    auth::sign_out().map_err(|e| e.to_string())
+fn sign_out(shared: State<Arc<Shared>>) -> Result<(), String> {
+    shared.provider.sign_out().map_err(|e| e.to_string())
 }
 
 #[tauri::command]
@@ -333,7 +347,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
@@ -341,7 +355,7 @@ fn main() {
             let data_dir = data_dir(app.path().app_data_dir()?);
             // An unsigned macOS app can't keep a Keychain item across updates without a password prompt.
             if cfg!(target_os = "macos") {
-                auth::use_token_file(data_dir.join("google-sign-in"));
+                hearthsync_net::credentials::use_files_in(data_dir.clone());
             }
             let config_path = data_dir.join("config.json");
             let first_run = !config_path.exists();
@@ -407,15 +421,17 @@ fn main() {
                 .build(app)?;
             app.manage(Tray { status, paused });
 
+            let provider = make_provider(&config.provider);
+            let signed_in = provider.signed_in() || !provider.needs_sign_in();
             let shared = Arc::new(Shared {
+                provider,
                 config: Mutex::new(config),
                 config_path,
                 data_dir,
-                client: client(),
                 status: Mutex::new("Starting…".into()),
                 flavours: Mutex::new(Default::default()),
                 busy: Default::default(),
-                drive_folder: Default::default(),
+                location: Default::default(),
             });
             let (tx, rx) = channel();
             app.manage(shared.clone());
@@ -424,7 +440,7 @@ fn main() {
             updater::spawn(app.handle().clone(), shared.clone());
             std::thread::spawn(move || worker::run(shared, rx, ui));
 
-            if first_run || !config_reviewed || !auth::signed_in() {
+            if first_run || !config_reviewed || !signed_in {
                 open_settings(app.handle());
             }
             Ok(())

@@ -14,14 +14,15 @@
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
+use hearthsync_core::storage::Storage;
 use hearthsync_core::sync::{Head, Remote, SyncState};
+use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
 use std::sync::Mutex;
-use std::time::Duration;
 
 const API: &str = "https://www.googleapis.com/drive/v3/files";
 const UPLOAD: &str = "https://www.googleapis.com/upload/drive/v3/files";
@@ -30,70 +31,21 @@ pub const FOLDER_NAME: &str = "HearthSync";
 const FOLDER_MIME: &str = "application/vnd.google-apps.folder";
 /// The appProperties key that marks the app's own folder.
 const FOLDER_TAG: &str = "hearthsync";
-/// Waits before the 2nd, 3rd and 4th try of a request that failed in a way worth retrying.
-const BACKOFF: [Duration; 3] = [Duration::from_secs(1), Duration::from_secs(4), Duration::from_secs(12)];
-
-type Response = ureq::http::Response<ureq::Body>;
-
-/// Timeouts on every request, and HTTP error statuses handed back as responses so their reason can be read.
-fn agent() -> ureq::Agent {
-    ureq::Agent::config_builder()
-        .http_status_as_error(false)
-        .timeout_resolve(Some(Duration::from_secs(20)))
-        .timeout_connect(Some(Duration::from_secs(20)))
-        .timeout_recv_response(Some(Duration::from_secs(120)))
-        .timeout_per_read(Some(Duration::from_secs(60)))
-        .timeout_per_write(Some(Duration::from_secs(60)))
-        .build()
-        .into()
-}
-
-/// Google's reason for an error response ("storageQuotaExceeded", "userRateLimitExceeded"...).
-fn google_reason(body: &str) -> String {
+/// Google's own error reasons: a full Drive and rate limits come back as 403 with a reason in the body.
+fn google_errors(status: u16, body: &str) -> Option<(bool, StorageError)> {
     let json: serde_json::Value = serde_json::from_str(body).unwrap_or_default();
     let error = &json["error"];
-    error["errors"][0]["reason"]
-        .as_str()
-        .or_else(|| error["status"].as_str())
-        .or_else(|| error["message"].as_str())
-        .unwrap_or("")
-        .to_string()
-}
-
-/// Sorts a failed request into a kind, and says whether trying again may help.
-fn classify(what: &str, result: std::result::Result<Response, ureq::Error>) -> std::result::Result<Response, (bool, StorageError)> {
-    let mut response = match result {
-        Ok(response) => response,
-        Err(e) => {
-            let offline = matches!(
-                e,
-                ureq::Error::Io(_)
-                    | ureq::Error::Timeout(_)
-                    | ureq::Error::HostNotFound
-                    | ureq::Error::ConnectionFailed
-                    | ureq::Error::Protocol(_)
-            );
-            let kind = if offline { ErrorKind::Offline } else { ErrorKind::Other };
-            return Err((offline, StorageError::new(kind, format!("{what}: {e}"))));
-        }
-    };
-    let status = response.status().as_u16();
-    if status < 400 {
-        return Ok(response);
+    let reason = error["errors"][0]["reason"].as_str().or_else(|| error["status"].as_str()).unwrap_or("");
+    if status != 403 {
+        return None;
     }
-    let reason = google_reason(&response.body_mut().read_to_string().unwrap_or_default());
-    let detail = format!("{what}: HTTP {status} {reason}");
-    let rate_limited = reason.contains("RateLimit") || reason.contains("rateLimit");
-    Err(match status {
-        401 => (true, StorageError::new(ErrorKind::SignedOut, detail)),
-        403 if reason.contains("storageQuotaExceeded") || reason.contains("quotaExceeded") => {
-            (false, StorageError::new(ErrorKind::Full, "Google Drive is full"))
-        }
-        403 if rate_limited => (true, StorageError::new(ErrorKind::Busy, detail)),
-        404 => (false, StorageError::new(ErrorKind::NotFound, detail)),
-        408 | 429 | 500..=599 => (true, StorageError::new(ErrorKind::Busy, detail)),
-        _ => (false, StorageError::new(ErrorKind::Other, detail)),
-    })
+    if reason.contains("storageQuotaExceeded") || reason.contains("quotaExceeded") {
+        return Some((false, StorageError::new(ErrorKind::Full, "Google Drive is full")));
+    }
+    if reason.contains("RateLimit") || reason.contains("rateLimit") {
+        return Some((true, StorageError::new(ErrorKind::Busy, format!("Google Drive rate limit ({reason})"))));
+    }
+    None
 }
 
 #[derive(Deserialize)]
@@ -114,23 +66,6 @@ struct FileRef {
     size: Option<String>,
 }
 
-/// Passes reads through and reports how many bytes have gone by.
-struct Counting<'a> {
-    inner: &'a mut dyn Read,
-    done: u64,
-    total: u64,
-    bytes: &'a dyn Fn(u64, u64),
-}
-
-impl Read for Counting<'_> {
-    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
-        let n = self.inner.read(buf)?;
-        self.done += n as u64;
-        (self.bytes)(self.done, self.total);
-        Ok(n)
-    }
-}
-
 pub struct DriveRemote {
     tokens: Tokens,
     agent: ureq::Agent,
@@ -145,7 +80,7 @@ fn quoted(s: &str) -> String {
 
 impl DriveRemote {
     pub fn new(tokens: Tokens) -> DriveRemote {
-        DriveRemote { tokens, agent: agent(), folder: Mutex::new(None), subfolders: Mutex::new(HashMap::new()) }
+        DriveRemote { tokens, agent: http::agent(), folder: Mutex::new(None), subfolders: Mutex::new(HashMap::new()) }
     }
 
     fn auth(&self) -> Result<String> {
@@ -163,7 +98,7 @@ impl DriveRemote {
         let mut attempt = 0;
         loop {
             let auth = self.auth()?;
-            match classify(what, request(&self.agent, &auth)) {
+            match classify(what, request(&self.agent, &auth), google_errors) {
                 Ok(response) => return Ok(response),
                 Err((retry, error)) => {
                     if error.kind == ErrorKind::SignedOut {
@@ -396,16 +331,7 @@ impl DriveRemote {
         open: &dyn Fn() -> Result<Box<dyn Read + 'a>>,
         bytes: &dyn Fn(u64, u64),
     ) -> Result<()> {
-        let mut attempt = 0;
-        loop {
-            match self.upload_once(parent, name, mime, len, open, bytes) {
-                Err(e) if matches!(kind_of(&e), ErrorKind::Offline | ErrorKind::Busy) && attempt < BACKOFF.len() => {
-                    std::thread::sleep(BACKOFF[attempt]);
-                    attempt += 1;
-                }
-                other => return other,
-            }
-        }
+        http::retry(&[ErrorKind::Offline, ErrorKind::Busy], || self.upload_once(parent, name, mime, len, open, bytes))
     }
 
     fn upload_once<'a>(
@@ -439,13 +365,13 @@ impl DriveRemote {
             .context("Drive returned no upload session")?
             .to_string();
         let mut reader = open()?;
-        let mut counting = Counting { inner: &mut *reader, done: 0, total: len, bytes };
+        let mut counting = Counting::new(&mut *reader, len, bytes);
         let sent = self.agent
             .put(&session)
             .header("Content-Type", mime)
             .header("Content-Length", len.to_string())
             .send(ureq::SendBody::from_reader(&mut counting));
-        classify(&format!("uploading {name}"), sent).map_err(|(_, e)| anyhow::Error::from(e))?;
+        classify(&format!("uploading {name}"), sent, google_errors).map_err(|(_, e)| anyhow::Error::from(e))?;
         Ok(())
     }
 
@@ -609,8 +535,7 @@ impl Remote for DriveRemote {
 
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         // A download cut off midway starts again, up to four times.
-        let mut attempt = 0;
-        loop {
+        http::retry(&[ErrorKind::Offline], || {
             let once = || -> Result<()> {
                 let dir = self.path(&format!("{flavour}/pieces"), false)?.context("no pieces on Drive")?;
                 let body = self
@@ -618,19 +543,13 @@ impl Remote for DriveRemote {
                     .ok_or_else(|| StorageError::new(ErrorKind::NotFound, format!("piece {hash} is missing on Drive")))?;
                 let total = body.content_length().unwrap_or(0);
                 let mut reader = body.into_reader();
-                let mut counting = Counting { inner: &mut reader, done: 0, total, bytes };
+                let mut counting = Counting::new(&mut reader, total, bytes);
                 std::io::copy(&mut counting, &mut fs::File::create(dest)?)
                     .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading a piece: {e}")))?;
                 Ok(())
             };
-            match self.again(once) {
-                Err(e) if kind_of(&e) == ErrorKind::Offline && attempt < BACKOFF.len() => {
-                    std::thread::sleep(BACKOFF[attempt]);
-                    attempt += 1;
-                }
-                other => return other,
-            }
-        }
+            self.again(once)
+        })
     }
 
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
@@ -699,5 +618,23 @@ impl Remote for DriveRemote {
             let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a folder")?;
             self.upload_in(&dir, "backup.json", "application/json", &data)
         })
+    }
+}
+
+impl Storage for DriveRemote {
+    fn location(&self) -> Result<String> {
+        self.folder_name()
+    }
+
+    fn can_rename(&self) -> bool {
+        true
+    }
+
+    fn rename_location(&self, name: &str) -> Result<()> {
+        self.rename_folder(name)
+    }
+
+    fn location_url(&self) -> Result<Option<String>> {
+        Ok(Some(self.folder_url()?))
     }
 }

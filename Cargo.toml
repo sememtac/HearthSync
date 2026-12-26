@@ -1,3 +1,3 @@
 [workspace]
 resolver = "3"
-members = ["crates/hearthsync-core", "crates/hearthsync-drive", "crates/hearthsync-cli", "crates/hearthsync-app"]
+members = ["crates/hearthsync-core", "crates/hearthsync-net", "crates/hearthsync-drive", "crates/hearthsync-cli", "crates/hearthsync-app"]
