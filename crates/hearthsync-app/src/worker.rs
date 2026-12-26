@@ -24,6 +24,19 @@ pub enum Msg {
     Backup(String),
     /// Load a flavour's backup onto this computer.
     Restore(String),
+    /// Delete everything uploaded for a flavour (syncs, pieces, backup) from the storage.
+    Remove(String),
+    /// Delete a flavour's backup (and the pieces only it used) from the storage.
+    RemoveBackup(String),
+}
+
+/// A job the user asked for in the window, run on its flavour's next pass.
+#[derive(Clone, Copy, PartialEq)]
+enum Job {
+    Backup,
+    Restore,
+    Remove,
+    RemoveBackup,
 }
 
 /// What the window and tray show for one flavour.
@@ -190,7 +203,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     // Clients whose backup suggestion has already opened the window this run.
     let mut suggested: HashSet<String> = HashSet::new();
     // A backup (false) or restore (true) the user asked for, by flavour.
-    let mut job: Option<(bool, String)> = None;
+    let mut job: Option<(Job, String)> = None;
     // Per client: the failure already announced (so it's announced once), and how long to wait between
     // checks (longer while offline).
     let mut announced_error: HashMap<String, String> = HashMap::new();
@@ -210,11 +223,19 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 true
             }
             Ok(Msg::Backup(flavour)) => {
-                job = Some((false, flavour));
+                job = Some((Job::Backup, flavour));
                 true
             }
             Ok(Msg::Restore(flavour)) => {
-                job = Some((true, flavour));
+                job = Some((Job::Restore, flavour));
+                true
+            }
+            Ok(Msg::Remove(flavour)) => {
+                job = Some((Job::Remove, flavour));
+                true
+            }
+            Ok(Msg::RemoveBackup(flavour)) => {
+                job = Some((Job::RemoveBackup, flavour));
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,
@@ -280,8 +301,60 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
 
-            if let Some((restore, _)) = job.as_ref().filter(|(_, f)| *f == name) {
-                let restore = *restore;
+            if let Some((Job::Remove, _)) = job.as_ref().filter(|(_, f)| *f == name) {
+                job = None;
+                shared.busy.store(true, Ordering::SeqCst);
+                let done = remote.delete_flavour(&name);
+                shared.busy.store(false, Ordering::SeqCst);
+                let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
+                status.text = match done {
+                    Ok(()) => {
+                        // The storage is empty for this client again: the backup popup may come back.
+                        suggested.remove(&name);
+                        ui.notify(&title, &format!("Removed the uploaded files from {}.", provider.name()));
+                        "Uploaded files removed".into()
+                    }
+                    Err(e) => {
+                        let failure = describe(&e, "Couldn't remove the files", provider.as_ref());
+                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
+                        failure.text
+                    }
+                };
+                set_status(format!("{label}: {}", status.text));
+                shared.flavours.lock().unwrap().insert(name.clone(), status);
+                ui.changed();
+                continue;
+            }
+
+            if let Some((Job::RemoveBackup, _)) = job.as_ref().filter(|(_, f)| *f == name) {
+                job = None;
+                shared.busy.store(true, Ordering::SeqCst);
+                let done = engine.remove_backup();
+                shared.busy.store(false, Ordering::SeqCst);
+                let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+                status.label = label.clone();
+                status.progress = None;
+                status.text = match done {
+                    Ok(()) => {
+                        status.backup_machine = None;
+                        status.backup_time = None;
+                        ui.notify(&title, &format!("Removed the backup from {}.", provider.name()));
+                        "Backup removed".into()
+                    }
+                    Err(e) => {
+                        let failure = describe(&e, "Couldn't remove the backup", provider.as_ref());
+                        ui.notify(&title, failure.notify.as_deref().unwrap_or(&failure.text));
+                        failure.text
+                    }
+                };
+                set_status(format!("{label}: {}", status.text));
+                shared.flavours.lock().unwrap().insert(name.clone(), status);
+                ui.changed();
+                continue;
+            }
+
+            if let Some((kind, _)) = job.as_ref().filter(|(_, f)| *f == name) {
+                let restore = *kind == Job::Restore;
                 job = None;
                 shared.busy.store(true, Ordering::SeqCst);
                 let done = if restore { engine.restore() } else { engine.backup() };
@@ -332,15 +405,15 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     status.label = label.clone();
                     status.progress = None;
                     status.suggest_backup = true;
-                    // "on Dropbox", or "in the directory" for a shared directory (iCloud Drive included).
+                    // "on Dropbox", or "in directory" for a shared directory (iCloud Drive included).
                     let place =
-                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in the directory".into() };
-                    status.text = format!("Nothing {place} yet");
+                        if provider.needs_sign_in() { format!("on {}", provider.name()) } else { "in directory".into() };
+                    status.text = format!("No files found {place}");
                     set_status(format!("{label}: back up first (recommended)"));
                     shared.flavours.lock().unwrap().insert(name.clone(), status);
                     ui.changed();
                     if suggested.insert(name.clone()) {
-                        ui.notify(&title, &format!("Nothing {place} yet. Back up this computer's files first?"));
+                        ui.notify(&title, &format!("No files found {place}. Back up this computer's files first?"));
                         ui.attention();
                     }
                     continue;

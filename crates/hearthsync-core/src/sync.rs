@@ -60,6 +60,8 @@ pub trait Remote {
     /// The client's backup, made on request and loaded on request; it never syncs by itself.
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>>;
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()>;
+    /// Deletes the backup's record (its pieces go in the next cleanup); fine when there's none.
+    fn delete_backup(&self, flavour: &str) -> Result<()>;
 }
 
 /// Lets an engine borrow a remote shared with other engines (one Drive client for every flavour).
@@ -96,6 +98,9 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
         (**self).put_backup(flavour, backup)
+    }
+    fn delete_backup(&self, flavour: &str) -> Result<()> {
+        (**self).delete_backup(flavour)
     }
 }
 
@@ -425,6 +430,12 @@ impl<R: Remote> Engine<R> {
         }
         let head = self.remote.head(&self.flavour)?;
         Ok(head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref())
+    }
+
+    /// Deletes the client's backup and the pieces only it used; the synced files stay.
+    pub fn remove_backup(&self) -> Result<()> {
+        self.remote.delete_backup(&self.flavour)?;
+        self.collect_garbage()
     }
 
     /// The client's backup, if one was made.

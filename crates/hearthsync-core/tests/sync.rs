@@ -386,3 +386,23 @@ fn remote_news_only_when_another_computer_synced_or_a_session_waits() {
     pc.launch().unwrap();
     assert!(pc.remote_news().unwrap(), "a session still to upload");
 }
+
+#[test]
+fn removing_the_backup_keeps_the_synced_files() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = backed up");
+    pc.backup().unwrap();
+    let with_backup = w.piece_count();
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    // The new settings piece replaces the old synced one; the backup's own piece stays.
+    assert_eq!(w.piece_count(), with_backup);
+
+    pc.remove_backup().unwrap();
+    assert!(pc.backup_info().unwrap().is_none());
+    assert_eq!(w.piece_count(), with_backup - 1, "the backup-only piece went with it");
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+    pc.remove_backup().unwrap(); // nothing left to remove is fine
+}

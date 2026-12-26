@@ -621,6 +621,16 @@ impl Remote for DriveRemote {
             self.upload_in(&dir, "backup.json", "application/json", &data)
         })
     }
+
+    fn delete_backup(&self, flavour: &str) -> Result<()> {
+        self.again(|| {
+            let Some(dir) = self.path(&format!("{flavour}/backup"), false)? else { return Ok(()) };
+            match self.file_in(&dir, "backup.json")? {
+                Some(id) => self.delete_id(&id),
+                None => Ok(()),
+            }
+        })
+    }
 }
 
 impl Storage for DriveRemote {

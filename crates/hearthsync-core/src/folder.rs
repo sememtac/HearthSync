@@ -158,6 +158,12 @@ impl Remote for FolderRemote {
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
         write_atomic(&self.dir(flavour, "backup")?.join("backup.json"), &serde_json::to_vec_pretty(backup)?)
     }
+    fn delete_backup(&self, flavour: &str) -> Result<()> {
+        match fs::remove_file(self.dir(flavour, "backup")?.join("backup.json")) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e.into()),
+            _ => Ok(()),
+        }
+    }
 }
 
 impl Storage for FolderRemote {

@@ -364,6 +364,25 @@ fn load_backup(app: AppHandle, flavour: String) {
     let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Restore(flavour));
 }
 
+/// Deletes everything uploaded for a flavour from the storage (the window has already confirmed). Its backup
+/// suggestion comes back, so this computer doesn't upload again before the user decides.
+#[tauri::command]
+fn remove_uploads(app: AppHandle, shared: State<Arc<Shared>>, flavour: String) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    if let Some(f) = config.flavours.get_mut(&flavour) {
+        f.skip_backup_suggestion = false;
+    }
+    save_config(&shared, &config)?;
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Remove(flavour));
+    Ok(())
+}
+
+/// Deletes a flavour's backup from the storage (the window has already confirmed).
+#[tauri::command]
+fn remove_backup(app: AppHandle, flavour: String) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::RemoveBackup(flavour));
+}
+
 /// The user OK'd a flavour's pending upload or download.
 #[tauri::command]
 fn approve(app: AppHandle, flavour: String) {
@@ -409,7 +428,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion, set_folded_sections, open_page])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion, set_folded_sections, open_page, remove_uploads, remove_backup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

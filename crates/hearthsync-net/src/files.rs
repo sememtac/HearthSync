@@ -112,6 +112,9 @@ impl<F: FileStore> Remote for Layout<F> {
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
         self.write_json(&format!("{flavour}/backup/backup.json"), serde_json::to_vec_pretty(backup)?)
     }
+    fn delete_backup(&self, flavour: &str) -> Result<()> {
+        self.0.delete(&format!("{flavour}/backup/backup.json"))
+    }
 }
 
 impl<F: FileStore> Storage for Layout<F> {

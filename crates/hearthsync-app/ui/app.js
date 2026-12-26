@@ -149,7 +149,7 @@ function renderCard(flavour) {
   }
   rows(
     node.querySelector(".last-upload"),
-    !s.source ? ["Nothing uploaded yet"] : [`Last upload: ${s.sourceIsMe ? "this computer" : s.source}`, ago(s.sourceTime)],
+    !s.source ? ["Nothing uploaded"] : [`Last upload: ${s.sourceIsMe ? "this computer" : s.source}`, ago(s.sourceTime)],
   );
   const detail = node.querySelector(".detail");
   detail.textContent = s.text;
@@ -184,10 +184,7 @@ function renderCard(flavour) {
   // Nothing on Drive yet for this client: recommend a backup before the first upload.
   if (s.suggestBackup && !s.progress) {
     node.querySelector(".suggest").hidden = false;
-    rows(node.querySelector(".suggest-text"), [
-      `Nothing on ${storageName()} yet for ${flavour.label}.`,
-      "We recommend backing up this computer's files first, so you can always get back to them.",
-    ]);
+    rows(node.querySelector(".suggest-text"), ["We recommend backing up this computer's files first."]);
     node.querySelector(".suggest-backup").addEventListener("click", (e) => {
       e.target.disabled = true;
       invoke("make_backup", { flavour: flavour.name });
@@ -258,19 +255,28 @@ function renderBackup(node, flavour) {
   // "PC 3 min ago", or "PC on 12/23/2026" once ago() gives a date.
   const old = has && Date.now() / 1000 - s.backupTime >= 86400;
   const made = has ? `${s.backupMachine} ${old ? "on " : ""}${ago(s.backupTime)}` : "";
-  rows(node.querySelector(".backup-text"), has ? [`Backup: ${s.backupMachine}`, ago(s.backupTime)] : ["No backup yet"]);
+  rows(node.querySelector(".backup-text"), has ? [`Backup: ${s.backupMachine}`, ago(s.backupTime)] : ["No backup found"]);
   const busy = !!s.progress;
   const make = node.querySelector(".backup-make");
   const load = node.querySelector(".backup-load");
   make.disabled = busy;
   load.disabled = busy || !has || s.playingHere || !!s.playingOn;
   load.title = !has
-    ? "No backup yet"
+    ? "No backup found"
     : s.playingHere
       ? "Quit WoW on this computer first"
       : s.playingOn
         ? `${s.playingOn} is playing`
         : "";
+  // Remove: only when something is uploaded, and not mid-transfer.
+  const remove = node.querySelector(".backup-remove");
+  remove.hidden = !s.source && !has;
+  remove.disabled = busy;
+  remove.addEventListener("click", () => askRemove(flavour, "all"));
+  const removeBackup = node.querySelector(".backup-remove-backup");
+  removeBackup.hidden = !has;
+  removeBackup.disabled = busy;
+  removeBackup.addEventListener("click", () => askRemove(flavour, "backup"));
   const run = (what) => {
     confirming = null;
     invoke(what === "make" ? "make_backup" : "load_backup", { flavour: flavour.name });
@@ -662,4 +668,35 @@ document.querySelector(".portrait").addEventListener("keydown", (e) => {
 $("privacy-link").addEventListener("click", (e) => {
   e.preventDefault();
   openPage("privacy");
+});
+
+// Remove and Remove backup: a popup asks before deleting a client's uploaded files or its backup.
+let removing = null;
+
+function askRemove(flavour, what) {
+  removing = { flavour: flavour.name, what };
+  const all = what === "all";
+  $("remove-modal-title").textContent = all ? "Remove uploaded files?" : "Remove backup?";
+  $("remove-modal-yes").textContent = all ? "Remove" : "Remove backup";
+  $("remove-modal-text").textContent = all
+    ? `This deletes everything HearthSync uploaded for ${flavour.label} from ${storageName()}, including the backup. ` +
+      "Files on your computers stay. HearthSync can't undo this."
+    : `This deletes the ${flavour.label} backup from ${storageName()}. Synced files stay. HearthSync can't undo this.`;
+  show($("remove-modal"), true);
+  $("remove-modal-cancel").focus();
+}
+
+function closeRemove() {
+  removing = null;
+  show($("remove-modal"), false);
+}
+
+$("remove-modal-cancel").addEventListener("click", closeRemove);
+$("remove-modal-yes").addEventListener("click", () => {
+  const job = removing;
+  closeRemove();
+  if (job) invoke(job.what === "all" ? "remove_uploads" : "remove_backup", { flavour: job.flavour }).catch(() => {});
+});
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape" && removing) closeRemove();
 });

@@ -445,7 +445,10 @@ section:has(> .box):not(.collapsed) > h2 { margin-bottom: 0; border-radius: 4px 
 .modal-text { margin: 0 0 12px; color: var(--muted); }
 .modal-row { display: flex; gap: 8px; align-items: center; padding: 6px 0; border-top: 1px solid var(--bronze-dark); }
 .modal-row strong { flex: 1; }
-.modal-actions { display: flex; justify-content: flex-end; margin-top: 12px; }
+.modal-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 12px; }
+/* Buttons that delete files: red text, so they don't read like the others. */
+button.danger { color: #ff6b57; }
+button.danger:hover:not(:disabled) { color: #ff8f7f; }
 
 /* Storage picker. */
 .storage-label { margin: 0 0 6px; color: var(--muted); }
