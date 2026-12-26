@@ -162,6 +162,7 @@ fn get_state(app: AppHandle, shared: State<Arc<Shared>>) -> Value {
         "askBeforeDownload": config.ask_before_download,
         "askBeforeUpload": config.ask_before_upload,
         "autoUpdate": config.auto_update,
+        "foldedSections": config.folded_sections,
         "version": app.package_info().version.to_string(),
         "autostart": app.autolaunch().is_enabled().unwrap_or(false),
         "status": shared.status.lock().unwrap().clone(),
@@ -320,6 +321,25 @@ fn sync_now(app: AppHandle) {
     send(&app);
 }
 
+/// Opens one of HearthSync's own pages in the browser; the window names a page, never a URL.
+#[tauri::command]
+fn open_page(page: String) -> Result<(), String> {
+    let url = match page.as_str() {
+        "site" => "https://sememtac.github.io/HearthSync/",
+        "privacy" => "https://sememtac.github.io/HearthSync/privacy.html",
+        _ => return Err(format!("Unknown page {page}")),
+    };
+    open::that(url).map_err(|e| e.to_string())
+}
+
+/// Remembers which window sections are folded, the moment one is folded or unfolded.
+#[tauri::command]
+fn set_folded_sections(shared: State<Arc<Shared>>, sections: Vec<String>) -> Result<(), String> {
+    let mut config = shared.config.lock().unwrap().clone();
+    config.folded_sections = sections;
+    save_config(&shared, &config)
+}
+
 /// Syncs a client without the suggested first backup.
 #[tauri::command]
 fn skip_backup_suggestion(app: AppHandle, shared: State<Arc<Shared>>, flavour: String) -> Result<(), String> {
@@ -389,7 +409,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_location, open_location, set_storage, addon_icons, client_icons, make_backup, load_backup, skip_backup_suggestion, set_folded_sections, open_page])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);

@@ -7,7 +7,7 @@
   <script src="app.js" defer></script>
 </head>
 <body>
-  <img class="portrait" src="hearth.png" alt="">
+  <img class="portrait" src="hearth.png" alt="HearthSync website" title="HearthSync website" role="link" tabindex="0">
   <img class="portrait-badge" src="img/sync-badge.png" alt="">
   <header class="titlebar" data-tauri-drag-region>
     <span class="title" data-tauri-drag-region>HearthSync</span>
@@ -91,7 +91,7 @@
         <label class="check"><input id="ask-download" type="checkbox"> Ask before downloading</label>
         <label class="check"><input id="ask-upload" type="checkbox"> Ask before uploading</label>
         <label class="check"><input id="auto-update" type="checkbox"> Install updates automatically</label>
-        <p id="version" class="hint version"></p>
+        <p class="hint version"><span id="version"></span> · <a href="#" id="privacy-link">Privacy policy</a></p>
       </div>
     </section>
   </main>

@@ -65,7 +65,9 @@ body::after {
   border: 3px solid var(--bronze);
   box-shadow: 0 0 0 2px #000, inset 0 0 0 2px #2a1a0c, inset 0 0 10px #000, 2px 3px 6px rgba(0, 0, 0, 0.8);
   z-index: 20;
+  cursor: pointer;
 }
+.portrait:hover { border-color: var(--gold); }
 
 /* Sync badge on the portrait's rim, where the level circle sits on a unit frame. */
 .portrait-badge {
@@ -75,6 +77,7 @@ body::after {
   border-radius: 50%;
   box-shadow: 0 0 0 1px #000, 1px 2px 4px rgba(0, 0, 0, 0.9);
   z-index: 21;
+  pointer-events: none; /* clicks go through to the portrait */
 }
 
 /* Title strip: thin, dark, small centred gold title, red close box. */
@@ -172,6 +175,8 @@ section.collapsed > :not(h2) { display: none; }
 p { margin: 0 0 8px; }
 .hint { color: var(--muted); font-size: 13px; }
 .version { margin: 10px 6px 0; font-size: 12px; }
+.version a { color: var(--muted); }
+.version a:hover { color: var(--gold); }
 .account-text:has(+ .folder-row:not([hidden])) { margin-bottom: 2px; }
 .folder-row { display: flex; gap: 8px; align-items: center; margin-bottom: 10px; }
 .folder-row .hint { margin: 0; }

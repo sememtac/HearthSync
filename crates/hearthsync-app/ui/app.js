@@ -502,6 +502,7 @@ function render() {
 
 async function load() {
   state = await invoke("get_state");
+  restoreFolds();
   render();
   try {
     clientIcons = (await invoke("client_icons")) || {};
@@ -607,9 +608,20 @@ load();
 // The window draws its own title strip, so it needs its own close box.
 $("close").addEventListener("click", () => window.__TAURI__.window.getCurrentWindow().close());
 
-// Sections fold from their title bars; which ones are folded is remembered between starts.
-const FOLDED = "folded-sections";
-const folded = new Set(JSON.parse(localStorage.getItem(FOLDED) || "[]"));
+// Sections fold from their title bars; which ones are folded is kept in the settings, so it lasts when the
+// window closes and when HearthSync restarts.
+const folded = new Set();
+const foldAppliers = [];
+let foldsRestored = false;
+
+// Takes the saved folds from the first state the window gets.
+function restoreFolds() {
+  if (foldsRestored) return;
+  foldsRestored = true;
+  (state.foldedSections || []).forEach((key) => folded.add(key));
+  foldAppliers.forEach((apply) => apply());
+}
+
 document.querySelectorAll("section[data-section]").forEach((section) => {
   const key = section.dataset.section;
   const title = section.querySelector(":scope > h2");
@@ -620,7 +632,7 @@ document.querySelectorAll("section[data-section]").forEach((section) => {
   const toggle = () => {
     if (folded.has(key)) folded.delete(key);
     else folded.add(key);
-    localStorage.setItem(FOLDED, JSON.stringify([...folded]));
+    invoke("set_folded_sections", { sections: [...folded] }).catch(() => {});
     apply();
   };
   title.setAttribute("role", "button");
@@ -632,10 +644,22 @@ document.querySelectorAll("section[data-section]").forEach((section) => {
       toggle();
     }
   });
+  foldAppliers.push(apply);
   apply();
 });
 
 // No browser menu on right-click (Back, Refresh, Print...); text boxes keep theirs for copy and paste.
 document.addEventListener("contextmenu", (e) => {
   if (!e.target.closest("input, textarea")) e.preventDefault();
+});
+
+// The hearthstone portrait opens the product page; the Settings footer links the privacy policy.
+const openPage = (page) => invoke("open_page", { page }).catch(() => {});
+document.querySelector(".portrait").addEventListener("click", () => openPage("site"));
+document.querySelector(".portrait").addEventListener("keydown", (e) => {
+  if (e.key === "Enter" || e.key === " ") openPage("site");
+});
+$("privacy-link").addEventListener("click", (e) => {
+  e.preventDefault();
+  openPage("privacy");
 });

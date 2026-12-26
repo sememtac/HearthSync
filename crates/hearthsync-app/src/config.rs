@@ -46,6 +46,9 @@ pub struct Config {
     /// For the synced-folder provider: the folder another program syncs (HearthSync works inside it).
     #[serde(default)]
     pub folder_path: Option<PathBuf>,
+    /// The window sections the user folded away ("status", "storage", ...), kept across restarts.
+    #[serde(default)]
+    pub folded_sections: Vec<String>,
 }
 
 fn default_provider() -> String {
@@ -100,6 +103,7 @@ impl Config {
             auto_update: true,
             provider: default_provider(),
             folder_path: None,
+            folded_sections: Vec::new(),
         };
         config.refresh_flavours();
         config
