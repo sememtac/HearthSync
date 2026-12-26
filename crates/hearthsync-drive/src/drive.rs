@@ -6,6 +6,7 @@
 //!     _forever_/head.json               who holds the settings, and which pieces make up the sync
 //!     _forever_/superseded/<name>.json  sessions cut off by a newer login
 //!     _forever_/pieces/<hash>.zip       one zip per addon folder, plus one for the settings
+//!     _forever_/backup/backup.json      the backup the user made on request (it shares the pieces)
 //!
 //! Versions up to 0.3.5 kept everything flat in the folder (`<flavour>.head.json`, `<flavour>.piece.<hash>.zip`,
 //! `<flavour>.superseded.<name>.json`); the first look at a flavour moves those into this layout.
@@ -430,5 +431,18 @@ impl Remote for DriveRemote {
             }
         }
         Ok(())
+    }
+
+    fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
+        let Some(dir) = self.path(&format!("{flavour}/backup"), false)? else { return Ok(None) };
+        match self.download_in(&dir, "backup.json")? {
+            Some(body) => Ok(Some(serde_json::from_reader(body.into_reader())?)),
+            None => Ok(None),
+        }
+    }
+
+    fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
+        let dir = self.path(&format!("{flavour}/backup"), true)?.context("creating a folder")?;
+        self.upload_in(&dir, "backup.json", "application/json", &serde_json::to_vec_pretty(backup)?)
     }
 }

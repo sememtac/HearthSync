@@ -20,6 +20,10 @@ pub enum Msg {
     SyncNow,
     /// The user OK'd the pending upload or download of a flavour.
     Approve(String),
+    /// Back up this computer's files of a flavour, replacing the backup on Drive.
+    Backup(String),
+    /// Load a flavour's backup onto this computer.
+    Restore(String),
 }
 
 /// What the window and tray show for one flavour.
@@ -41,6 +45,9 @@ pub struct FlavourStatus {
     pub pending_download: Option<String>,
     /// A check, upload or download in progress.
     pub progress: Option<Progress>,
+    /// The client's backup on Drive: which computer made it and when (unix seconds).
+    pub backup_machine: Option<String>,
+    pub backup_time: Option<i64>,
 }
 
 pub struct Shared {
@@ -121,6 +128,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut approved: HashSet<String> = HashSet::new();
     let mut announced_pending: HashMap<String, String> = HashMap::new();
     let mut seen_claims: HashMap<String, i64> = HashMap::new();
+    // A backup (false) or restore (true) the user asked for, by flavour.
+    let mut job: Option<(bool, String)> = None;
     let mut last_error = String::new();
     let mut remote: Option<DriveRemote> = None;
     let set_status = |text: String| {
@@ -133,6 +142,14 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             Ok(Msg::SyncNow) => true,
             Ok(Msg::Approve(flavour)) => {
                 approved.insert(flavour);
+                true
+            }
+            Ok(Msg::Backup(flavour)) => {
+                job = Some((false, flavour));
+                true
+            }
+            Ok(Msg::Restore(flavour)) => {
+                job = Some((true, flavour));
                 true
             }
             Err(RecvTimeoutError::Timeout) => false,
@@ -190,6 +207,43 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Action::Upload => ok || !config.ask_before_upload,
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
+
+            if let Some((restore, _)) = job.as_ref().filter(|(_, f)| *f == name) {
+                let restore = *restore;
+                job = None;
+                shared.busy.store(true, Ordering::SeqCst);
+                let done = if restore { engine.restore() } else { engine.backup() };
+                shared.busy.store(false, Ordering::SeqCst);
+                let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+                status.label = label.clone();
+                status.progress = None;
+                status.text = match done {
+                    Ok(backup) if restore => {
+                        ui.notify(&title, &format!("Loaded the backup from {}. Your other computers get it next.", backup.machine.name));
+                        format!("Loaded the backup from {}", backup.machine.name)
+                    }
+                    Ok(_) => {
+                        ui.notify(&title, "Backed up this computer's files.");
+                        "Backed up".into()
+                    }
+                    Err(e) => {
+                        let what = if restore { "Couldn't load the backup" } else { "Couldn't back up" };
+                        ui.notify(&title, &format!("{what}: {e:#}"));
+                        format!("{what}: {e:#}")
+                    }
+                };
+                if let Ok(backup) = engine.backup_info() {
+                    status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
+                    status.backup_time = backup.as_ref().map(|b| b.created_at);
+                }
+                if let Ok(head) = engine.remote.head(&name) {
+                    read_head(&mut status, &head, &config, now_running);
+                }
+                set_status(format!("{label}: {}", status.text));
+                shared.flavours.lock().unwrap().insert(name.clone(), status);
+                ui.changed();
+                continue;
+            }
 
             shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
@@ -288,6 +342,12 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
             }
 
+            if due || force {
+                if let Ok(backup) = engine.backup_info() {
+                    status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
+                    status.backup_time = backup.as_ref().map(|b| b.created_at);
+                }
+            }
             if let Ok(head) = engine.remote.head(&name) {
                 if let Some(claim) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != config.machine.id) {
                     if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)

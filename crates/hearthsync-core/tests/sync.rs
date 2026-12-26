@@ -228,3 +228,44 @@ fn nothing_happens_until_the_action_is_allowed() {
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "untouched while pending");
     assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
 }
+
+#[test]
+fn a_backup_can_be_loaded_later_and_reaches_the_other_computer() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let backup = pc.backup().unwrap();
+    assert_eq!(backup.machine.name, "PC");
+    assert_eq!(mac.backup_info().unwrap().unwrap().machine.name, "PC");
+
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = broken");
+    pc.exit().unwrap();
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = broken"));
+
+    // The old pieces survive the cleanup because the backup uses them.
+    pc.restore().unwrap();
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"));
+    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 1 });
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"));
+}
+
+#[test]
+fn a_backup_cannot_be_loaded_while_another_computer_plays() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    mac.launch().unwrap();
+    let err = pc.restore().unwrap_err().to_string();
+    assert!(err.contains("Mac is playing"), "{err}");
+}
+
+#[test]
+fn a_new_backup_replaces_the_old_one() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    let second = mac.backup().unwrap();
+    assert_eq!(pc.backup_info().unwrap().unwrap(), second);
+}

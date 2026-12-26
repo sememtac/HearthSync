@@ -57,6 +57,9 @@ pub trait Remote {
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()>;
+    /// The client's backup, made on request and loaded on request; it never syncs by itself.
+    fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>>;
+    fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()>;
 }
 
 /// Lets an engine borrow a remote shared with other engines (one Drive client for every flavour).
@@ -87,6 +90,12 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         (**self).delete_superseded(flavour, name)
+    }
+    fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
+        (**self).get_backup(flavour)
+    }
+    fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
+        (**self).put_backup(flavour, backup)
     }
 }
 
@@ -145,6 +154,16 @@ impl Remote for FolderRemote {
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         Ok(fs::remove_file(self.dir(flavour, "superseded")?.join(format!("{name}.json")))?)
+    }
+    fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
+        match fs::read_to_string(self.dir(flavour, "backup")?.join("backup.json")) {
+            Ok(text) => Ok(Some(serde_json::from_str(&text)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
+        }
+    }
+    fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()> {
+        Ok(fs::write(self.dir(flavour, "backup")?.join("backup.json"), serde_json::to_vec_pretty(backup)?)?)
     }
 }
 
@@ -461,6 +480,55 @@ impl<R: Remote> Engine<R> {
         }
     }
 
+    /// The client's backup, if one was made.
+    pub fn backup_info(&self) -> Result<Option<SyncState>> {
+        self.remote.get_backup(&self.flavour)
+    }
+
+    /// Backs up what this computer syncs, replacing the client's earlier backup. Only pieces Drive doesn't
+    /// have yet are uploaded; the backup shares the sync's pieces.
+    pub fn backup(&self) -> Result<SyncState> {
+        let local = self.local()?;
+        if local.is_empty() {
+            bail!("Nothing to back up on this computer");
+        }
+        self.upload_pieces(&local, &local)?;
+        let backup = self.sync_state(now(), local);
+        self.remote.put_backup(&self.flavour, &backup)?;
+        Ok(backup)
+    }
+
+    /// Loads the backup onto this computer (the parts it syncs; current files go to the local backups
+    /// first), then makes the result the latest sync so the other computers get it too.
+    pub fn restore(&self) -> Result<SyncState> {
+        if game::wow_running(&self.flavour_dir) {
+            bail!("Quit WoW before loading a backup");
+        }
+        let backup = self.remote.get_backup(&self.flavour)?.context("No backup to load")?;
+        let head = self.remote.head(&self.flavour)?;
+        if let Some(c) = head.claim.as_ref().filter(|c| !c.released && c.machine.id != self.me.id) {
+            bail!("{} is playing; load the backup after it quits", c.machine.name);
+        }
+        let local = self.local()?;
+        let todo: Vec<(&String, &String)> = backup
+            .pieces
+            .iter()
+            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
+            .collect();
+        let saved = self.data_dir.join("backups").join(format!("{}-{}", self.flavour, now()));
+        for (i, (key, hash)) in todo.iter().enumerate() {
+            self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
+            let file = self.scratch("incoming.zip")?;
+            let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
+            self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
+            fs::create_dir_all(&saved)?;
+            pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
+        }
+        self.prune_backups()?;
+        self.upload_unseen_session()?;
+        Ok(backup)
+    }
+
     fn upload_unseen_session(&self) -> Result<Outcome> {
         let mut head = self.remote.head(&self.flavour)?;
         let start = now();
@@ -524,10 +592,11 @@ impl<R: Remote> Engine<R> {
         Ok(())
     }
 
-    /// Deletes pieces no longer used by the head or the newest superseded copies.
+    /// Deletes pieces no longer used by the head, the backup or the newest superseded copies.
     fn collect_garbage(&self) -> Result<()> {
         let head = self.remote.head(&self.flavour)?;
         let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
+        keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
         let mut superseded = self.remote.list_superseded(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
         for (i, (name, sync)) in superseded.into_iter().enumerate() {

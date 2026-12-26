@@ -251,6 +251,18 @@ fn sync_now(app: AppHandle) {
     send(&app);
 }
 
+/// Backs up this computer's files of a flavour (the window has already confirmed replacing an old backup).
+#[tauri::command]
+fn make_backup(app: AppHandle, flavour: String) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Backup(flavour));
+}
+
+/// Loads a flavour's backup onto this computer (the window has already confirmed overwriting).
+#[tauri::command]
+fn load_backup(app: AppHandle, flavour: String) {
+    let _ = app.state::<Mutex<Sender<Msg>>>().lock().unwrap().send(Msg::Restore(flavour));
+}
+
 /// The user OK'd a flavour's pending upload or download.
 #[tauri::command]
 fn approve(app: AppHandle, flavour: String) {
@@ -296,7 +308,7 @@ fn main() {
         .plugin(tauri_plugin_autostart::init(MacosLauncher::LaunchAgent, None))
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(icons::Cache::default())
-        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons])
+        .invoke_handler(tauri::generate_handler![get_state, save_settings, set_game_root, sign_in, sign_out, sync_now, approve, rename_drive_folder, open_drive_folder, addon_icons, client_icons, make_backup, load_backup])
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
