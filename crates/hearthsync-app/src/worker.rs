@@ -68,6 +68,8 @@ pub trait Ui: Send + Sync + 'static {
     fn notify(&self, title: &str, body: &str);
     /// A notification asking for the OK an upload or download waits for, with a button that gives it.
     fn ask(&self, flavour: &str, title: &str, body: &str, what: Ask);
+    /// Takes that notification back: the question was answered, or isn't asked any more.
+    fn withdraw(&self, flavour: &str);
     fn changed(&self);
     /// Opens the window and brings it to the front (something needs the user's attention).
     fn attention(&self);
@@ -411,8 +413,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
                         approved.remove(&name);
                     }
+                    if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.remove(&name).is_some() {
+                        ui.withdraw(&name);
+                    }
                     if !matches!(outcome, Outcome::Pending { .. }) {
-                        announced_pending.remove(&name);
                         status.pending_upload = false;
                         status.pending_download = None;
                         status.pending_smaller = None;
@@ -490,6 +494,9 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                                 _ => None,
                             };
                             if announced_pending.get(&name) != Some(&key) {
+                                if announced_pending.contains_key(&name) {
+                                    ui.withdraw(&name);
+                                }
                                 ui.ask(&name, &title, &body, what);
                                 announced_pending.insert(name.clone(), key);
                             }

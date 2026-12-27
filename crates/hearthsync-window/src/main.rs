@@ -754,9 +754,13 @@ impl App {
                 };
                 *value = !*value;
             }
-            // Turning a client's upload off asks first; turning it back on just ticks it.
-            Message::FlavourToggle(name, FlavourField::Upload) if self.edits.flavour(&name).is_some_and(|f| f.upload) => {
-                self.download_only_ask = Some(name);
+            // Turning a client's upload off asks first; back on, it's done at once.
+            Message::FlavourToggle(name, FlavourField::Upload) => {
+                if self.edits.flavour(&name).is_some_and(|f| f.upload) {
+                    self.download_only_ask = Some(name);
+                } else {
+                    return self.set_upload(&name, true);
+                }
             }
             Message::FlavourToggle(name, field) => {
                 if let Some(f) = self.edits.flavour_mut(&name) {
@@ -770,8 +774,8 @@ impl App {
                 }
             }
             Message::DownloadOnlyYes => {
-                if let Some(f) = self.download_only_ask.take().and_then(|name| self.edits.flavour_mut(&name)) {
-                    f.upload = false;
+                if let Some(name) = self.download_only_ask.take() {
+                    return self.set_upload(&name, false);
                 }
             }
             Message::DownloadOnlyNo => self.download_only_ask = None,
@@ -923,6 +927,18 @@ impl App {
             Message::Shot(name, next, shot) => return replay::save(self, &name, next, shot),
         }
         Task::none()
+    }
+
+    /// Turns a client's uploads on or off at once rather than with Save (a waiting upload goes when uploads do): the
+    /// box, the card's badge, and the app's settings.
+    fn set_upload(&mut self, name: &str, upload: bool) -> Task<Message> {
+        if let Some(f) = self.edits.flavour_mut(name) {
+            f.upload = upload;
+        }
+        if let Some(f) = self.state.as_mut().and_then(|s| s.flavours.iter_mut().find(|f| f.name == name)) {
+            f.options.upload = upload;
+        }
+        send("set_upload", json!({ "flavour": name, "upload": upload }))
     }
 
     /// Test scripts: keep the current frame through resizes, to see how it fits another size.

@@ -28,6 +28,10 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
             save_settings(app, shared, settings).map(done)
         }
         "set_game_root" => set_game_root(shared, &text("path")?).map(done),
+        "set_upload" => {
+            let upload = args.get("upload").and_then(Value::as_bool).ok_or_else(|| format!("{cmd}: no upload"))?;
+            set_upload(app, shared, &flavour()?, upload).map(done)
+        }
         "sign_in" => {
             shared.provider().sign_in().map_err(|e| format!("{e:#}"))?;
             sync_now(app);
@@ -166,6 +170,18 @@ fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
         config.refresh_flavours();
     })
     .map(|_| ())
+}
+
+/// Turns a client's uploads from this computer on or off at once, not with Save: an upload waiting for the
+/// user's OK goes when uploads do (the window asks before turning them off).
+fn set_upload(app: &AppHandle, shared: &Shared, flavour: &str, upload: bool) -> Result<(), String> {
+    edit_config(shared, |config| {
+        if let Some(f) = config.flavours.get_mut(flavour) {
+            f.options.upload = upload;
+        }
+    })?;
+    sync_now(app);
+    Ok(())
 }
 
 /// Renames the storage directory; every computer keeps finding it.

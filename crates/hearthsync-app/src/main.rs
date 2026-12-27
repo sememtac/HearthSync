@@ -50,6 +50,10 @@ impl worker::Ui for TrayUi {
         asking::ask(&self.app, flavour, title, body, what);
     }
 
+    fn withdraw(&self, flavour: &str) {
+        asking::withdraw(&self.app, flavour);
+    }
+
     fn changed(&self) {
         window::push(Push::State);
     }

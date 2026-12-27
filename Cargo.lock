@@ -2285,6 +2285,7 @@ dependencies = [
  "hearthsync-net",
  "image",
  "notify-rust",
+ "objc2-foundation 0.3.2",
  "open",
  "pelite",
  "serde",
@@ -2296,6 +2297,7 @@ dependencies = [
  "tauri-plugin-notification",
  "tauri-plugin-single-instance",
  "tauri-plugin-updater",
+ "windows",
 ]
 
 [[package]]

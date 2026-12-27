@@ -1,11 +1,11 @@
 //! Notifications that ask: an upload or download waiting for the user's OK gets a button that gives it, as the
-//! window's own button does, and clicking the notification opens the settings window. Other notifications stay
-//! plain (tauri-plugin-notification): a notification that waits for an answer keeps a thread waiting with it.
+//! window's own button does, and clicking the notification opens the settings window. Once the question is gone
+//! (answered here or in the window, or no longer asked) its notification goes too. Other notifications stay plain
+//! (tauri-plugin-notification): waiting on every notification would keep a thread polling for each on the Mac.
 
 use crate::commands::send_msg;
 use crate::window;
 use crate::worker::{Msg, Shared};
-use notify_rust::{Notification, NotificationResponse};
 use std::sync::Arc;
 use tauri::{AppHandle, Manager};
 
@@ -30,46 +30,36 @@ impl Ask {
 
 const NOT_NOW: &str = "Not now";
 
-/// Shows the question, then acts on the answer when it comes: the button gives the OK (or opens the window when
-/// the client no longer waits for it), a click on the notification opens the window, Not now leaves it waiting.
+/// Shows a client's question, in place of an earlier one; the answer is acted on when it comes.
 pub fn ask(app: &AppHandle, flavour: &str, title: &str, body: &str, what: Ask) {
-    let (app, flavour, title, body) = (app.clone(), flavour.to_string(), title.to_string(), body.to_string());
-    std::thread::spawn(move || {
-        let identifier = app.config().identifier.clone();
-        let mut notification = Notification::new();
-        notification.summary(&title).body(&body).action(what.button(), what.button());
-        #[cfg(windows)]
-        {
-            // A reminder stays on screen until answered: in the notification centre its buttons no longer reach
-            // HearthSync.
-            notification.urgency(notify_rust::Urgency::Critical).action(NOT_NOW, NOT_NOW);
-            if !development_build() {
-                notification.app_id(&identifier);
-            }
-        }
-        #[cfg(target_os = "macos")]
-        {
-            use notify_rust::NsNotificationExt;
-            notification.close_button(NOT_NOW);
-            let _ = notify_rust::set_application(if tauri::is_dev() { "com.apple.Terminal" } else { &identifier });
-        }
-        let Ok(handle) = notification.show() else { return };
-        let _ = handle.wait_for_response(|response: &NotificationResponse| match response {
-            NotificationResponse::Action(button) if button == what.button() => {
-                if still_waiting(&app, &flavour, what) {
-                    send_msg(&app, Msg::Approve(flavour.clone()));
-                } else {
-                    window::open(&app);
-                }
-            }
-            NotificationResponse::Default => window::open(&app),
-            _ => {}
-        });
-    });
+    let reply = {
+        let (app, flavour) = (app.clone(), flavour.to_string());
+        move |button: Option<String>| answer(&app, &flavour, what, button)
+    };
+    platform::show(app, flavour, title, body, what.button(), reply);
 }
 
-/// Whether the client still waits for the OK this button gives: it may have been given in the window since, or the
-/// question changed.
+/// Takes a client's question back: it was answered in the window, or isn't asked any more.
+pub fn withdraw(app: &AppHandle, flavour: &str) {
+    platform::withdraw(app, flavour);
+}
+
+/// The user's answer: a button (its label), or a click on the notification (`None`). The button gives the OK only
+/// while the client still waits for it; otherwise it opens the window, as a click does. Not now leaves it waiting.
+fn answer(app: &AppHandle, flavour: &str, what: Ask, button: Option<String>) {
+    match button.as_deref() {
+        None => window::open(app),
+        Some(b) if b == what.button() => {
+            if still_waiting(app, flavour, what) {
+                send_msg(app, Msg::Approve(flavour.to_string()));
+            } else {
+                window::open(app);
+            }
+        }
+        Some(_) => {}
+    }
+}
+
 fn still_waiting(app: &AppHandle, flavour: &str, what: Ask) -> bool {
     let Some(shared) = app.try_state::<Arc<Shared>>() else { return false };
     let flavours = shared.flavours.lock().unwrap();
@@ -80,10 +70,127 @@ fn still_waiting(app: &AppHandle, flavour: &str, what: Ask) -> bool {
     })
 }
 
-/// A build run from cargo's target directory has no Start menu entry for its notifications to come from: they
-/// borrow PowerShell's, as tauri-plugin-notification's do.
+/// Windows: a toast of HearthSync's own, tagged with the client so it can be replaced and taken back. A reminder,
+/// it stays on screen until answered.
 #[cfg(windows)]
-fn development_build() -> bool {
-    let dev = |dir: &std::path::Path| ["debug", "release"].iter().any(|kind| dir.ends_with(std::path::Path::new("target").join(kind)));
-    std::env::current_exe().ok().and_then(|exe| exe.parent().map(dev)).unwrap_or(false)
+mod platform {
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use tauri::AppHandle;
+    use windows::Data::Xml::Dom::XmlDocument;
+    use windows::Foundation::TypedEventHandler;
+    use windows::UI::Notifications::{ToastActivatedEventArgs, ToastNotification, ToastNotificationManager};
+    use windows::core::{HSTRING, IInspectable, Interface};
+
+    /// The notification centre's group for the questions; each is tagged with its client.
+    const GROUP: &str = "ask";
+    /// A build run from cargo's target directory has no Start menu entry for its notifications to come from: they
+    /// borrow PowerShell's, as tauri-plugin-notification's do.
+    const POWERSHELL: &str = "{1AC14E77-02E7-4E5D-B744-2EB1AE5198B7}\\WindowsPowerShell\\v1.0\\powershell.exe";
+
+    /// The questions shown, to hide them again.
+    static SHOWN: LazyLock<Mutex<HashMap<String, ToastNotification>>> = LazyLock::new(Default::default);
+
+    pub fn show(app: &AppHandle, flavour: &str, title: &str, body: &str, button: &str, reply: impl Fn(Option<String>) + Send + 'static) {
+        let shown = || -> windows::core::Result<ToastNotification> {
+            let doc = XmlDocument::new()?;
+            doc.LoadXml(&HSTRING::from(content(title, body, button)))?;
+            let toast = ToastNotification::CreateToastNotification(&doc)?;
+            toast.SetTag(&HSTRING::from(flavour))?;
+            toast.SetGroup(&HSTRING::from(GROUP))?;
+            toast.Activated(&TypedEventHandler::new(move |_, args| {
+                reply(chosen(&args));
+                Ok(())
+            }))?;
+            ToastNotificationManager::CreateToastNotifierWithId(&HSTRING::from(app_id(app)))?.Show(&toast)?;
+            Ok(toast)
+        };
+        if let Ok(toast) = shown() {
+            SHOWN.lock().unwrap().insert(flavour.to_string(), toast);
+        }
+    }
+
+    pub fn withdraw(app: &AppHandle, flavour: &str) {
+        let id = HSTRING::from(app_id(app));
+        if let Some(toast) = SHOWN.lock().unwrap().remove(flavour)
+            && let Ok(notifier) = ToastNotificationManager::CreateToastNotifierWithId(&id)
+        {
+            let _ = notifier.Hide(&toast);
+        }
+        if let Ok(history) = ToastNotificationManager::History() {
+            let _ = history.RemoveGroupedTagWithId(&HSTRING::from(flavour), &HSTRING::from(GROUP), &id);
+        }
+    }
+
+    /// The button pressed (its label), or `None` for a click on the toast itself.
+    fn chosen(args: &Option<IInspectable>) -> Option<String> {
+        let args = args.as_ref()?.cast::<ToastActivatedEventArgs>().ok()?;
+        Some(args.Arguments().ok()?.to_string()).filter(|a| !a.is_empty())
+    }
+
+    fn content(title: &str, body: &str, button: &str) -> String {
+        let esc = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('>', "&gt;").replace('"', "&quot;");
+        format!(
+            "<toast scenario=\"reminder\"><visual><binding template=\"ToastGeneric\"><text>{}</text><text>{}</text></binding></visual>\
+             <actions><action content=\"{b}\" arguments=\"{b}\"/><action content=\"{n}\" arguments=\"{n}\"/></actions>\
+             <audio silent=\"true\"/></toast>",
+            esc(title),
+            esc(body),
+            b = esc(button),
+            n = super::NOT_NOW,
+        )
+    }
+
+    fn app_id(app: &AppHandle) -> String {
+        let dev = |dir: &std::path::Path| ["debug", "release"].iter().any(|kind| dir.ends_with(std::path::Path::new("target").join(kind)));
+        let development = std::env::current_exe().ok().and_then(|exe| exe.parent().map(dev)).unwrap_or(false);
+        if development { POWERSHELL.to_string() } else { app.config().identifier.clone() }
+    }
+}
+
+/// macOS: notify-rust, whose library waits on a thread for the answer; Not now is its close button. Taken back
+/// from the notification centre by its title (the plain notifications have no button).
+#[cfg(target_os = "macos")]
+mod platform {
+    use notify_rust::{Notification, NotificationResponse, NsNotificationExt};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use tauri::AppHandle;
+
+    /// Each client's question, by its title.
+    static SHOWN: LazyLock<Mutex<HashMap<String, String>>> = LazyLock::new(Default::default);
+
+    pub fn show(app: &AppHandle, flavour: &str, title: &str, body: &str, button: &str, reply: impl Fn(Option<String>) + Send + 'static) {
+        SHOWN.lock().unwrap().insert(flavour.to_string(), title.to_string());
+        let identifier = if tauri::is_dev() { "com.apple.Terminal".to_string() } else { app.config().identifier.clone() };
+        let (title, body, button) = (title.to_string(), body.to_string(), button.to_string());
+        std::thread::spawn(move || {
+            let _ = notify_rust::set_application(&identifier);
+            let mut notification = Notification::new();
+            notification.summary(&title).body(&body).action(&button, &button).close_button(super::NOT_NOW);
+            let Ok(handle) = notification.show() else { return };
+            let _ = handle.wait_for_response(|response: &NotificationResponse| match response {
+                NotificationResponse::Action(chosen) => reply(Some(chosen.clone())),
+                NotificationResponse::Default => reply(None),
+                _ => {}
+            });
+        });
+    }
+
+    pub fn withdraw(app: &AppHandle, flavour: &str) {
+        let Some(title) = SHOWN.lock().unwrap().remove(flavour) else { return };
+        let _ = app.run_on_main_thread(move || remove_delivered(&title));
+    }
+
+    /// Removes the delivered notifications with this title and a button: the waiting thread then ends.
+    #[allow(deprecated)]
+    fn remove_delivered(title: &str) {
+        use objc2_foundation::NSUserNotificationCenter;
+        let center = NSUserNotificationCenter::defaultUserNotificationCenter();
+        for notification in center.deliveredNotifications().iter() {
+            if notification.hasActionButton() && notification.title().is_some_and(|t| t.to_string() == title) {
+                center.removeDeliveredNotification(&notification);
+            }
+        }
+    }
 }
