@@ -25,7 +25,9 @@ jobs:
           - os: windows-latest
             args: ""
             targets: ""
-          - os: macos-latest
+          # An Intel Mac builds the same universal app; GitHub's Apple Silicon machines were too scarce to start
+          # the 0.6.1 build three times running ("not acquired by Runner ... capacity constraints").
+          - os: macos-15-intel
             args: "--target universal-apple-darwin"
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
     runs-on: ${{ matrix.os }}
