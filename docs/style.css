@@ -83,6 +83,8 @@ p { margin: 0; }
 .lede { max-width: 560px; margin: 14px auto 0; color: var(--parchment); }
 .actions { display: flex; flex-wrap: wrap; gap: 14px; justify-content: center; margin-top: 34px; }
 .fineprint { margin-top: 18px; color: var(--muted); font-size: 14px; }
+/* Filled in from GitHub: the version the buttons download. */
+.version { margin-top: 16px; color: var(--parchment); font-size: 15px; }
 
 /* Buttons: gold primary, steel secondary (the app's button). */
 .btn {

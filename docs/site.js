@@ -7,8 +7,9 @@ if (onMac) {
   actions.prepend(actions.querySelector(".download-mac"));
 }
 
-// Points the download buttons straight at the latest published release's installers. Without this (or if
-// GitHub's API is unreachable) they open the release page instead.
+// Points the download buttons straight at the latest published release's installers, and says which version
+// that is and when it came out, with a link to its notes. Without this (or if GitHub's API is unreachable) the
+// buttons open the release page instead and no version shows, so a stale one never does.
 fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
   .then((r) => (r.ok ? r.json() : Promise.reject()))
   .then((release) => {
@@ -17,6 +18,13 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
     const mac = asset((n) => n.endsWith(".dmg"));
     if (win) document.querySelectorAll(".download-win").forEach((a) => (a.href = win));
     if (mac) document.querySelectorAll(".download-mac").forEach((a) => (a.href = mac));
+    if (release.tag_name) {
+      const version = document.getElementById("version");
+      const day = new Date(release.published_at).toLocaleDateString(undefined, { dateStyle: "long" });
+      const notes = Object.assign(document.createElement("a"), { href: release.html_url, textContent: "What's new" });
+      version.append(`Version ${release.tag_name.replace(/^v/, "")} · ${day} · `, notes);
+      version.hidden = false;
+    }
   })
   .catch(() => {});
 
