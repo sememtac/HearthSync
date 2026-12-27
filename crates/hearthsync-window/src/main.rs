@@ -90,6 +90,8 @@ pub enum FlavourField {
     Enabled,
     Settings,
     Addons,
+    /// Off: this computer only downloads the client.
+    Upload,
 }
 
 /// Unsaved choices in the window; Save sends them.
@@ -110,6 +112,7 @@ pub struct FlavourEdit {
     pub settings: bool,
     pub addons: bool,
     pub excluded: BTreeSet<String>,
+    pub upload: bool,
     /// The addon chooser: open, and its Search text.
     pub open: bool,
     pub filter: String,
@@ -132,6 +135,7 @@ impl Edits {
                     settings: f.options.settings,
                     addons: f.options.addons,
                     excluded: f.options.excluded_addons.iter().cloned().collect(),
+                    upload: f.options.upload,
                     open: false,
                     filter: String::new(),
                 })
@@ -152,7 +156,12 @@ impl Edits {
                 .map(|f| FlavourChoice {
                     name: f.name.clone(),
                     enabled: f.enabled,
-                    options: Options { settings: f.settings, addons: f.addons, excluded_addons: f.excluded.iter().cloned().collect() },
+                    options: Options {
+                        settings: f.settings,
+                        addons: f.addons,
+                        excluded_addons: f.excluded.iter().cloned().collect(),
+                        upload: f.upload,
+                    },
                 })
                 .collect(),
         }
@@ -220,6 +229,8 @@ pub struct App {
     pub backup_later: bool,
     pub history: Option<History>,
     pub removing: Option<Removing>,
+    /// The popup asking before a client's upload is turned off: the client.
+    pub download_only_ask: Option<String>,
     pub saved: bool,
     saved_count: u64,
     /// Unix seconds, for "3 min ago".
@@ -324,6 +335,8 @@ pub enum Message {
     AskRemove(String, bool),
     RemoveYes,
     RemoveNo,
+    DownloadOnlyYes,
+    DownloadOnlyNo,
     OpenHistory(String),
     HistoryLoaded(String, Result<Vec<Version>, String>),
     HistoryPick(usize),
@@ -397,6 +410,7 @@ impl App {
             backup_later: false,
             history: None,
             removing: None,
+            download_only_ask: None,
             saved: false,
             saved_count: 0,
             now: when::now(),
@@ -623,6 +637,8 @@ impl App {
                     self.removing = None;
                 } else if self.history.is_some() {
                     self.history = None;
+                } else if self.download_only_ask.is_some() {
+                    self.download_only_ask = None;
                 } else if self.folder_edit.is_some() {
                     self.folder_edit = None;
                 }
@@ -738,16 +754,27 @@ impl App {
                 };
                 *value = !*value;
             }
+            // Turning a client's upload off asks first; turning it back on just ticks it.
+            Message::FlavourToggle(name, FlavourField::Upload) if self.edits.flavour(&name).is_some_and(|f| f.upload) => {
+                self.download_only_ask = Some(name);
+            }
             Message::FlavourToggle(name, field) => {
                 if let Some(f) = self.edits.flavour_mut(&name) {
                     let value = match field {
                         FlavourField::Enabled => &mut f.enabled,
                         FlavourField::Settings => &mut f.settings,
                         FlavourField::Addons => &mut f.addons,
+                        FlavourField::Upload => &mut f.upload,
                     };
                     *value = !*value;
                 }
             }
+            Message::DownloadOnlyYes => {
+                if let Some(f) = self.download_only_ask.take().and_then(|name| self.edits.flavour_mut(&name)) {
+                    f.upload = false;
+                }
+            }
+            Message::DownloadOnlyNo => self.download_only_ask = None,
             Message::AddonToggle(name, addon) => {
                 if let Some(f) = self.edits.flavour_mut(&name) {
                     if !f.excluded.remove(&addon) {

@@ -347,7 +347,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             // session played meanwhile still uploads when WoW quits, since that path isn't held.
             // The head, read once for this pass while WoW is closed; the checks below share it.
             let head = if !now_running && (was_running || due) { engine.remote.head(&name).ok() } else { None };
-            let skip = config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
+            // Not on a computer that only downloads: it puts nothing in the storage.
+            let skip = !engine.options.upload || config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
             if !skip && !now_running && !was_running && due {
                 let empty = head.as_ref().is_some_and(|h| h.sync.is_none() && h.claim.is_none())
                     && engine.backup_info().is_ok_and(|b| b.is_none());
@@ -416,6 +417,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     }
                     status.text = match outcome {
                         Outcome::UpToDate => "Up to date".into(),
+                        Outcome::DownloadOnly { playing: true } => "Download only: this session isn't uploaded".into(),
+                        Outcome::DownloadOnly { playing: false } => "Download only: changes made here aren't uploaded".into(),
                         Outcome::Waiting { reason } => format!("Waiting: {reason}"),
                         Outcome::Claimed { warnings } => {
                             ui.notify(

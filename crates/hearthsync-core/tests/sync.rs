@@ -504,6 +504,61 @@ fn a_downloaded_piece_that_doesnt_match_its_name_is_refused() {
 }
 
 /// The PC with a full settings directory (30 files), synced to the Mac.
+fn download_only(w: &World, name: &str) -> Engine<FolderRemote> {
+    w.machine_with(name, Options { upload: false, ..Options::default() })
+}
+
+#[test]
+fn a_download_only_computer_takes_downloads_and_sends_nothing_back() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let mac = download_only(&w, "Mac");
+    assert_eq!(mac.launch().unwrap(), Outcome::DownloadOnly { playing: true });
+    assert!(!FolderRemote(w.remote()).head("_forever_").unwrap().claim.is_some_and(|c| c.machine.id == "id-Mac"), "nothing claimed");
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert_eq!(mac.idle().unwrap(), Outcome::DownloadOnly { playing: false }, "the change stays here");
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate, "nothing reached the PC");
+
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = pc");
+    pc.exit().unwrap();
+    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 1 });
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = pc"), "the download replaces the change made here");
+    assert!(fs::read_dir(mac.data_dir.join("backups")).unwrap().count() >= 1, "with a copy of what it replaced");
+    let names: Vec<String> = FolderRemote(w.remote()).list_superseded("_forever_").unwrap().into_iter().map(|(n, _)| n).collect();
+    assert!(!names.iter().any(|n| n.starts_with("Mac")), "no spare copy of the Mac's change: {names:?}");
+    assert_eq!(mac.idle().unwrap(), Outcome::UpToDate);
+}
+
+#[test]
+fn turning_upload_off_drops_a_waiting_session_and_lets_the_others_go_on() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    // The session waits for an OK ("Ask before uploading"); then upload is turned off.
+    assert!(matches!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload, .. }));
+    let mac = download_only(&w, "Mac");
+    mac.preview().unwrap();
+    assert!(mac.marker().unwrap().session_start.is_some(), "a dry run changes nothing");
+    assert_eq!(mac.idle().unwrap(), Outcome::DownloadOnly { playing: false });
+    assert!(mac.marker().unwrap().session_start.is_none());
+    assert!(FolderRemote(w.remote()).head("_forever_").unwrap().claim.is_some_and(|c| c.released), "claim let go");
+    write(&pc.flavour_dir, SV, "x = pc");
+    assert!(matches!(pc.idle().unwrap(), Outcome::Uploaded { .. }), "the PC isn't held back by the Mac");
+    assert_eq!(mac.idle().unwrap(), Outcome::Pulled { from: "PC".into(), pieces: 1 });
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = pc"));
+}
+
+#[test]
+fn a_download_only_computer_puts_nothing_into_an_empty_storage() {
+    let w = World::new();
+    let mac = download_only(&w, "Mac");
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Waiting { .. }));
+    assert!(FolderRemote(w.remote()).head("_forever_").unwrap().sync.is_none());
+}
+
 fn rich_pair(w: &World) -> (Engine<FolderRemote>, Engine<FolderRemote>) {
     let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
     for i in 0..30 {

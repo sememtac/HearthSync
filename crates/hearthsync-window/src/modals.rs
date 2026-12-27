@@ -1,4 +1,5 @@
-//! Popups over the darkened window: the backup recommendation, History, and the question before Remove.
+//! Popups over the darkened window: the backup recommendation, History, and the questions before Remove and
+//! before a client's upload is turned off.
 
 use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button};
 use crate::{App, Message, when};
@@ -11,6 +12,8 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         remove(app, removing)
     } else if let Some(history) = &app.history {
         history_box(app, history)
+    } else if let Some(flavour) = &app.download_only_ask {
+        download_only(app, flavour)
     } else {
         backup(app)?
     };
@@ -143,6 +146,25 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
     let _ = app;
     body = body.push(actions(vec![wow_button("Close", Size::Regular, false, Some(Message::HistoryClose))]));
     theme::modal_box(body, 560.0)
+}
+
+/// Before a client's upload is turned off on this computer: what download only means.
+fn download_only<'a>(app: &'a App, flavour: &str) -> Element<'a, Message> {
+    let explain = format!(
+        "Changes made on this computer to {} won't be uploaded. It only downloads what your other computers upload, and \
+         each download replaces the changes made here (copies of the replaced files stay on this computer).",
+        app.label(flavour)
+    );
+    let body = column![
+        theme::modal_title("Stop uploading from this computer?"),
+        space().height(8),
+        text(explain, Look::new(14.0, MUTED)),
+        actions(vec![
+            wow_button("Cancel", Size::Regular, false, Some(Message::DownloadOnlyNo)),
+            wow_button("Download only", Size::Regular, false, Some(Message::DownloadOnlyYes)),
+        ]),
+    ];
+    theme::modal_box(body, 440.0)
 }
 
 fn remove<'a>(app: &'a App, removing: &'a crate::Removing) -> Element<'a, Message> {

@@ -78,6 +78,10 @@ the other computer's newer versions, and the other session is kept as a spare co
 **Ask first.** With "Ask before downloading" or "Ask before uploading" on, HearthSync shows what would change and
 waits for your OK; `hearthsync-cli sync --dry-run` shows the same without changing anything.
 
+**One way only.** Untick "Upload changes made on this computer" under a client, and that computer only downloads
+it: changes made there aren't uploaded (and it doesn't count as playing), and each download replaces them, keeping
+copies of the replaced files on that computer. Leave it ticked on one computer to make that one the only source.
+
 ## Command line
 
 `hearthsync-cli` comes with the app, for scripts and AI agents. It's next to `HearthSync.exe` in the install
@@ -94,7 +98,7 @@ records, so the two always agree; they take turns, never syncing at once.
     hearthsync-cli remove-backup <client> --yes  # delete the backup
     hearthsync-cli download-instead <client> --yes  # much smaller settings held? get the latest instead
     hearthsync-cli remove <client> --yes         # delete everything uploaded for the client
-    hearthsync-cli clients [enable|disable <client>]
+    hearthsync-cli clients [enable|disable|download-only|upload <client>]
     hearthsync-cli storage [set <provider> [--dir <directory>]]
     hearthsync-cli sign-in | sign-out
 

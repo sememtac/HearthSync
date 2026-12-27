@@ -196,11 +196,19 @@ pub struct Options {
     pub addons: bool,
     /// Addon folders this machine leaves out.
     pub excluded_addons: Vec<String>,
+    /// Off: this machine only downloads. It never uploads its own changes or marks itself as playing; the next
+    /// download replaces them (keeping copies of the files it replaces).
+    #[serde(default = "on")]
+    pub upload: bool,
+}
+
+fn on() -> bool {
+    true
 }
 
 impl Default for Options {
     fn default() -> Self {
-        Options { settings: true, addons: true, excluded_addons: Vec::new() }
+        Options { settings: true, addons: true, excluded_addons: Vec::new(), upload: true }
     }
 }
 
@@ -262,6 +270,9 @@ pub enum Outcome {
     Waiting { reason: String },
     /// The action wasn't allowed yet; nothing changed. `changes`: what it would change, as people read it.
     Pending { action: Action, changes: Vec<String> },
+    /// This machine only downloads (`Options::upload` off) and has nothing to download: WoW started here
+    /// (`playing`; nothing was claimed), or changes made here stay here.
+    DownloadOnly { playing: bool },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -469,8 +480,12 @@ impl<R: Remote> Engine<R> {
         Ok((files * 2 < previous).then_some(Action::UploadSmaller { files, previous }))
     }
 
-    /// WoW started here: this machine becomes the authority.
+    /// WoW started here: this machine becomes the authority. One that only downloads claims nothing: its session
+    /// is never uploaded, so no other computer waits on it.
     pub fn launch(&self) -> Result<Outcome> {
+        if !self.options.upload {
+            return Ok(Outcome::DownloadOnly { playing: true });
+        }
         let mut head = self.remote.head(&self.flavour)?;
         let mut marker = self.marker()?;
         let mut warnings = Vec::new();
@@ -598,11 +613,17 @@ impl<R: Remote> Engine<R> {
         let pending = |action: Action, changes: Vec<String>| Ok(Outcome::Pending { action, changes });
         let mut marker = self.marker()?;
         if marker.session_start.is_some() {
-            if allow(&Action::Upload) {
+            if !self.options.upload {
+                // Turned to download only before this session was uploaded: it stays on this computer.
+                if repair {
+                    self.drop_session(&mut marker)?;
+                }
+            } else if allow(&Action::Upload) {
                 return self.exit_with(allow);
+            } else {
+                let head = self.remote.head(&self.flavour)?;
+                return pending(Action::Upload, self.upload_changes(&self.local()?, &marker, &head));
             }
-            let head = self.remote.head(&self.flavour)?;
-            return pending(Action::Upload, self.upload_changes(&self.local()?, &marker, &head));
         }
         let mut head = self.remote.head(&self.flavour)?;
         if repair {
@@ -621,6 +642,9 @@ impl<R: Remote> Engine<R> {
             if local.is_empty() {
                 return Ok(Outcome::UpToDate);
             }
+            if !self.options.upload {
+                return Ok(Outcome::Waiting { reason: "nothing uploaded yet, and this computer only downloads".into() });
+            }
             if allow(&Action::Upload) {
                 return self.upload_unseen_session(allow);
             }
@@ -630,6 +654,8 @@ impl<R: Remote> Engine<R> {
         let download = Action::Download { from: remote.machine.name.clone() };
         match (local_changed, remote_changed) {
             (false, false) => Ok(Outcome::UpToDate),
+            // This computer only downloads: its own changes stay here until a download replaces them.
+            (true, false) if !self.options.upload => Ok(Outcome::DownloadOnly { playing: false }),
             (true, false) => match open_elsewhere {
                 Some(c) => waiting(c),
                 None if allow(&Action::Upload) => self.upload_unseen_session(allow),
@@ -641,8 +667,9 @@ impl<R: Remote> Engine<R> {
             }
             // A local session the app missed collides with a claimed one elsewhere: the claimed session
             // wins; the local pieces go up as a superseded copy and into the backup before the pull. A
-            // machine that has nothing yet (a fresh install) just pulls.
-            (true, true) => {
+            // machine that has nothing yet (a fresh install) just pulls, and so does one that only downloads
+            // (the pull keeps copies of the files it replaces, on this computer).
+            (true, true) if self.options.upload => {
                 if !local.is_empty() {
                     let wanted = self.merged(&local, &marker, &head);
                     self.upload_pieces(&wanted, &local)?;
@@ -651,8 +678,20 @@ impl<R: Remote> Engine<R> {
                 }
                 self.pull(&head, &local, &marker)
             }
-            (false, true) => self.pull(&head, &local, &marker),
+            (_, true) => self.pull(&head, &local, &marker),
         }
+    }
+
+    /// Forgets a session this computer won't upload (it only downloads now) and lets go of its claim, so no other
+    /// computer waits on it.
+    fn drop_session(&self, marker: &mut Marker) -> Result<()> {
+        let mut head = self.remote.head(&self.flavour)?;
+        if let Some(claim) = head.claim.as_mut().filter(|c| c.machine.id == self.me.id && !c.released) {
+            claim.released = true;
+            self.remote.put_head(&self.flavour, &head)?;
+        }
+        marker.session_start = None;
+        self.save_marker(marker)
     }
 
     /// Whether a full idle check has anything to find from the storage's side: a session here still to

@@ -63,6 +63,9 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         let playing = if s.playing_here { "Playing here".to_string() } else { format!("Playing on {}", s.playing_on.as_deref().unwrap_or("")) };
         head = head.push(theme::badge(&playing, MUTED));
     }
+    if !f.options.upload {
+        head = head.push(space().width(6)).push(theme::tip(theme::badge("Download only", MUTED), "This computer doesn't upload this client's changes"));
+    }
 
     let last_upload = match (&s.source, s.source_time) {
         (Some(source), time) => vec![

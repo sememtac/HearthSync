@@ -107,6 +107,10 @@ enum ClientChange {
     Enable { client: String },
     /// Stops syncing this client on this computer.
     Disable { client: String },
+    /// This computer only downloads this client: changes made here aren't uploaded.
+    DownloadOnly { client: String },
+    /// This computer uploads this client's changes again (the default).
+    Upload { client: String },
 }
 
 #[derive(Subcommand)]
@@ -263,6 +267,7 @@ fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storag
         "client": flavour,
         "label": flavour_label(flavour),
         "enabled": f.enabled,
+        "downloadOnly": !f.options.upload,
         "found": app.config.flavour_dir(flavour).is_some(),
     });
     let (Some(remote), Some(dir)) = (remote, app.config.flavour_dir(flavour)) else { return out };
@@ -349,6 +354,11 @@ fn status(app: &App, client: Option<&str>) -> Res<Value> {
 fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
     match o {
         Outcome::UpToDate => (format!("{label}: up to date"), json!({ "result": "up-to-date" }), false),
+        Outcome::DownloadOnly { playing } => (
+            format!("{label}: download only: {}", if *playing { "this session isn't uploaded" } else { "changes made here aren't uploaded" }),
+            json!({ "result": "download-only", "playing": playing }),
+            false,
+        ),
         Outcome::Uploaded { pieces } => (format!("{label}: uploaded ({pieces} changed)"), json!({ "result": "uploaded", "pieces": pieces }), false),
         Outcome::Pulled { from, pieces } => (format!("{label}: downloaded from {from} ({pieces} changed)"), json!({ "result": "downloaded", "from": from, "pieces": pieces }), false),
         Outcome::Claimed { .. } => (format!("{label}: playing here; uploads when WoW quits"), json!({ "result": "claimed" }), false),
@@ -508,14 +518,20 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
 fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
     if let Some(change) = change {
         app.settings_free()?;
-        let (name, on) = match change {
-            ClientChange::Enable { client } => (client, true),
-            ClientChange::Disable { client } => (client, false),
+        let name = match &change {
+            ClientChange::Enable { client } | ClientChange::Disable { client } | ClientChange::DownloadOnly { client } | ClientChange::Upload { client } => client,
         };
-        let flavour = app.client(&name)?;
-        app.config.flavours.get_mut(&flavour).expect("known client").enabled = on;
+        let flavour = app.client(name)?;
+        let f = app.config.flavours.get_mut(&flavour).expect("known client");
+        let (now, said) = match change {
+            ClientChange::Enable { .. } => ((true, f.options.upload), "on"),
+            ClientChange::Disable { .. } => ((false, f.options.upload), "off"),
+            ClientChange::DownloadOnly { .. } => ((f.enabled, false), "download only on this computer"),
+            ClientChange::Upload { .. } => ((f.enabled, true), "uploads from this computer"),
+        };
+        (f.enabled, f.options.upload) = now;
         app.save()?;
-        app.say(&format!("{}: {}", flavour_label(&flavour), if on { "on" } else { "off" }));
+        app.say(&format!("{}: {said}", flavour_label(&flavour)));
     }
     let list: Vec<Value> = app
         .config
@@ -523,13 +539,15 @@ fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
         .iter()
         .map(|(name, f)| {
             json!({ "client": name, "label": flavour_label(name), "enabled": f.enabled, "found": app.config.flavour_dir(name).is_some(),
-                    "settings": f.options.settings, "addons": f.options.addons, "excludedAddons": f.options.excluded_addons })
+                    "settings": f.options.settings, "addons": f.options.addons, "excludedAddons": f.options.excluded_addons,
+                    "upload": f.options.upload })
         })
         .collect();
     if !app.json {
         for c in &list {
             let found = if c["found"] == json!(true) { "" } else { " (game directory not found)" };
-            println!("{:12} {}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
+            let only = if c["upload"] == json!(false) { ", download only" } else { "" };
+            println!("{:12} {}{only}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
         }
     }
     Ok(json!({ "clients": list }))

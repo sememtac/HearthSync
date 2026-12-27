@@ -45,6 +45,12 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
     if edit.addons {
         body = body.push(addon_chooser(app, f, dim));
     }
+    body = body.push(theme::check(
+        edit.upload,
+        text("Upload changes made on this computer", Look::new(14.0, faded(WHITE, dim))),
+        toggle(FlavourField::Upload),
+        dim,
+    ));
     column![title, container(body).padding(Padding { top: 5.0, left: 25.0, ..Padding::ZERO })].into()
 }
 
