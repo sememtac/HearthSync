@@ -29,5 +29,9 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2.14.1"
 
+# Notifications with buttons (asking.rs); the same library tauri-plugin-notification uses.
+[target.'cfg(any(windows, target_os = "macos"))'.dependencies]
+notify-rust = "4.19.1"
+
 [build-dependencies]
 tauri-build = { version = "2.8.1", features = [] }

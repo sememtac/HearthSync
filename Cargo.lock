@@ -2284,6 +2284,7 @@ dependencies = [
  "hearthsync-drive",
  "hearthsync-net",
  "image",
+ "notify-rust",
  "open",
  "pelite",
  "serde",

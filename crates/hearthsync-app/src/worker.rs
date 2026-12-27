@@ -3,7 +3,8 @@
 //! It keeps a per-flavour picture for the window and tray: which computer has the latest settings, who is
 //! playing, and what is waiting for the user's OK.
 
-use hearthsync_config::window::FlavourStatus;
+use crate::asking::Ask;
+use hearthsync_config::window::{FlavourStatus, changes_summary};
 use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
@@ -65,6 +66,8 @@ pub struct Shared {
 pub trait Ui: Send + Sync + 'static {
     fn status(&self, text: &str);
     fn notify(&self, title: &str, body: &str);
+    /// A notification asking for the OK an upload or download waits for, with a button that gives it.
+    fn ask(&self, flavour: &str, title: &str, body: &str, what: Ask);
     fn changed(&self);
     /// Opens the window and brings it to the front (something needs the user's attention).
     fn attention(&self);
@@ -454,22 +457,27 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                             format!("Downloaded from {from}")
                         }
                         Outcome::Pending { action, changes } => {
+                            let summary = changes_summary(&changes);
+                            let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
                             status.pending_changes = changes;
-                            let (key, body, text) = match &action {
+                            let (key, body, text, what) = match &action {
                                 Action::Upload => (
                                     "upload".to_string(),
-                                    "Ready to upload. Open HearthSync to confirm.".to_string(),
+                                    format!("Ready to upload.{changes_line}"),
                                     "Upload waiting for your OK".to_string(),
+                                    Ask::Upload,
                                 ),
                                 Action::Download { from } => (
                                     format!("download:{from}"),
-                                    format!("{from} has newer settings. Open HearthSync to confirm."),
+                                    format!("{from} has newer settings.{changes_line}"),
                                     format!("Newer settings from {from} waiting for your OK"),
+                                    Ask::Download,
                                 ),
                                 Action::UploadSmaller { files, previous } => (
                                     "upload-smaller".to_string(),
-                                    format!("This computer's settings are much smaller than the last upload ({files} files, was {previous}). Open HearthSync to choose."),
+                                    format!("This computer's settings are much smaller than the last upload ({files} files, was {previous})."),
                                     format!("Settings shrank to {files} files (were {previous}): waiting for your choice"),
+                                    Ask::Choose,
                                 ),
                             };
                             status.pending_upload = action == Action::Upload;
@@ -482,7 +490,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                                 _ => None,
                             };
                             if announced_pending.get(&name) != Some(&key) {
-                                ui.notify(&title, &body);
+                                ui.ask(&name, &title, &body, what);
                                 announced_pending.insert(name.clone(), key);
                             }
                             text

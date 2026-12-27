@@ -155,10 +155,31 @@ pub struct FlavourChoice {
     pub options: Options,
 }
 
+/// What an upload or download would change, as people read it: "settings and 3 addons".
+pub fn changes_summary(names: &[String]) -> String {
+    let settings = names.iter().any(|n| n == "settings");
+    let addons = names.len() - usize::from(settings);
+    let count = format!("{addons} addon{}", if addons == 1 { "" } else { "s" });
+    [if settings { "settings".to_string() } else { String::new() }, if addons > 0 { count } else { String::new() }]
+        .into_iter()
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>()
+        .join(" and ")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn changes_read_as_settings_and_a_count_of_addons() {
+        let names = |n: &[&str]| n.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+        assert_eq!(changes_summary(&names(&["settings", "WeakAuras", "Details"])), "settings and 2 addons");
+        assert_eq!(changes_summary(&names(&["WeakAuras"])), "1 addon");
+        assert_eq!(changes_summary(&names(&["settings"])), "settings");
+        assert_eq!(changes_summary(&[]), "");
+    }
 
     #[test]
     fn lines_read_and_write_as_the_window_expects() {

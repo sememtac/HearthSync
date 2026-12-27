@@ -2,6 +2,7 @@
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod asking;
 mod commands;
 mod icons;
 mod updater;
@@ -43,6 +44,10 @@ impl worker::Ui for TrayUi {
 
     fn notify(&self, title: &str, body: &str) {
         let _ = self.app.notification().builder().title(title).body(body).show();
+    }
+
+    fn ask(&self, flavour: &str, title: &str, body: &str, what: asking::Ask) {
+        asking::ask(&self.app, flavour, title, body, what);
     }
 
     fn changed(&self) {

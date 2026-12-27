@@ -2,7 +2,7 @@
 
 use crate::theme::{self, GOLD, Look, MUTED, Size, WHITE, rows, text, tip, wow_button};
 use crate::{App, Click, Confirm, Message, frame, when};
-use hearthsync_config::window::{FlavourStatus, FlavourView};
+use hearthsync_config::window::{FlavourStatus, FlavourView, changes_summary};
 use hearthsync_core::sync::Step;
 use iced::widget::{Column, column, container, image, mouse_area, row, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -145,17 +145,6 @@ fn progress<'a>(p: &hearthsync_core::sync::Progress) -> Element<'a, Message> {
 }
 
 /// What a held upload or download changes, by count: "settings and 3 addons", "3 addons", "settings".
-pub fn changes_summary(names: &[String]) -> String {
-    let settings = names.iter().any(|n| n == "settings");
-    let addons = names.len() - usize::from(settings);
-    let count = format!("{addons} addon{}", if addons == 1 { "" } else { "s" });
-    [if settings { "settings".to_string() } else { String::new() }, if addons > 0 { count } else { String::new() }]
-        .into_iter()
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join(" and ")
-}
-
 /// The question a card puts when the worker holds an upload or download for the user's OK.
 fn approval<'a>(app: &App, name: &str, s: &FlavourStatus) -> Option<Element<'a, Message>> {
     let pressed = app.clicked.contains(&(name.to_string(), Click::Approve)) || app.clicked.contains(&(name.to_string(), Click::KeepRemote));

@@ -76,7 +76,9 @@ the other computer's newer versions, and the other session is kept as a spare co
 - `Config.wtf` (graphics and sound) never syncs.
 
 **Ask first.** With "Ask before downloading" or "Ask before uploading" on, HearthSync shows what would change and
-waits for your OK; `hearthsync-cli sync --dry-run` shows the same without changing anything.
+waits for your OK: Download or Upload in its window, or on the notification it shows (clicking the notification
+opens the window). `hearthsync-cli sync --dry-run` shows the same without changing anything. On macOS the
+notification's button shows when you point at it, or always with HearthSync's notifications set to Alerts.
 
 **One way only.** Untick "Upload changes made on this computer" under a client, and that computer only downloads
 it: changes made there aren't uploaded (and it doesn't count as playing), and each download replaces them, keeping
