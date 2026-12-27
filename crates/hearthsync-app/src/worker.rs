@@ -8,7 +8,7 @@ use hearthsync_config::window::{FlavourStatus, changes_summary};
 use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
-use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Step};
+use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Remote, Step, SyncState};
 use hearthsync_core::storage::{Provider, Storage};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::PathBuf;
@@ -172,6 +172,32 @@ fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
     }
 }
 
+/// What each client's latest sync and backup take up in the storage. Working it out lists the pieces (a request),
+/// so it's done again only when either of them changed.
+#[derive(Default)]
+struct Sizes(HashMap<String, (String, LatestAndBackup)>);
+
+/// Bytes the latest sync and the backup take up, where known.
+type LatestAndBackup = (Option<u64>, Option<u64>);
+
+impl Sizes {
+    fn of<R: Remote>(&mut self, engine: &Engine<R>, head: &Head, backup: Option<&SyncState>) -> LatestAndBackup {
+        let key = format!("{}/{}", head.sync.as_ref().map_or("", |s| s.hash.as_str()), backup.map_or("", |b| b.hash.as_str()));
+        if let Some((seen, sizes)) = self.0.get(&engine.flavour)
+            && *seen == key
+        {
+            return *sizes;
+        }
+        match engine.sizes(head, backup) {
+            Ok(sizes) => {
+                self.0.insert(engine.flavour.clone(), (key, sizes));
+                sizes
+            }
+            Err(_) => (None, None),
+        }
+    }
+}
+
 fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_here: bool) {
     let me = &config.machine;
     if let Some(sync) = &head.sync {
@@ -193,6 +219,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut running: HashMap<String, bool> = HashMap::new();
     let mut last_idle: HashMap<String, Instant> = HashMap::new();
     let mut approved: HashSet<String> = HashSet::new();
+    let mut sizes = Sizes::default();
     let mut announced_pending: HashMap<String, String> = HashMap::new();
     let mut seen_claims: HashMap<String, i64> = HashMap::new();
     // Clients whose backup suggestion has already opened the window this run.
@@ -335,12 +362,16 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         failure.text
                     }
                 };
-                if let Ok(backup) = engine.backup_info() {
+                let backup = engine.backup_info().ok();
+                if let Some(backup) = &backup {
                     status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
                     status.backup_time = backup.as_ref().map(|b| b.created_at);
                 }
                 if let Ok(head) = engine.remote.head(&name) {
                     read_head(&mut status, &head, &config, now_running);
+                    if let Some(backup) = &backup {
+                        (status.latest_size, status.backup_size) = sizes.of(&engine, &head, backup.as_ref());
+                    }
                 }
                 set_status(format!("{label}: {}", status.text));
                 shared.flavours.lock().unwrap().insert(name.clone(), status);
@@ -530,15 +561,19 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
             }
 
-            // The backup changes only by request (here or on another computer): refreshed with each full check.
+            // A check that ran may have changed the head; a skipped one already read it.
+            let head = if checked { engine.remote.head(&name).ok() } else { head };
+            // The backup changes only by request (here or on another computer): refreshed with each full check, with
+            // what it and the latest sync take up in the storage.
             if force || checked {
                 if let Ok(backup) = engine.backup_info() {
                     status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
                     status.backup_time = backup.as_ref().map(|b| b.created_at);
+                    if let Some(head) = &head {
+                        (status.latest_size, status.backup_size) = sizes.of(&engine, head, backup.as_ref());
+                    }
                 }
             }
-            // A check that ran may have changed the head; a skipped one already read it.
-            let head = if checked { engine.remote.head(&name).ok() } else { head };
             if let Some(head) = head {
                 if let Some(claim) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != config.machine.id) {
                     if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)

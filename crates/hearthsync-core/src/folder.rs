@@ -17,7 +17,7 @@ use crate::errors::{ErrorKind, StorageError, damaged};
 use crate::storage::{self, Provider, Storage};
 use crate::sync::{Head, Remote, SyncState};
 use anyhow::{Result, bail};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -123,6 +123,12 @@ impl Remote for FolderRemote {
         Ok(entries(&self.dir(flavour, "pieces")?)?
             .iter()
             .filter_map(|p| piece_hash(&p.file_name()?.to_string_lossy()).map(str::to_string))
+            .collect())
+    }
+    fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
+        Ok(entries(&self.dir(flavour, "pieces")?)?
+            .iter()
+            .filter_map(|p| Some((piece_hash(&p.file_name()?.to_string_lossy())?.to_string(), fs::metadata(p).ok()?.len())))
             .collect())
     }
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {

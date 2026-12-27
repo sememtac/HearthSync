@@ -559,6 +559,18 @@ fn a_download_only_computer_puts_nothing_into_an_empty_storage() {
     assert!(FolderRemote(w.remote()).head("_forever_").unwrap().sync.is_none());
 }
 
+#[test]
+fn the_latest_sync_and_the_backup_have_sizes() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let pieces: u64 = fs::read_dir(w.remote().join("_forever_").join("pieces")).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    assert_eq!(pc.sizes(&head, None).unwrap(), (Some(pieces), None), "both pieces are in the latest sync");
+    pc.backup().unwrap();
+    let backup = pc.backup_info().unwrap();
+    assert_eq!(pc.sizes(&head, backup.as_ref()).unwrap(), (Some(pieces), Some(pieces)), "the backup shares them");
+}
+
 fn upload_only(w: &World, name: &str) -> Engine<FolderRemote> {
     w.machine_with(name, Options { download: false, ..Options::default() })
 }

@@ -164,7 +164,7 @@ impl FileStore for DropboxFiles {
         })
     }
 
-    fn list(&self, dir: &str) -> Result<Vec<String>> {
+    fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>> {
         #[derive(Deserialize)]
         struct Page {
             entries: Vec<Entry>,
@@ -174,6 +174,7 @@ impl FileStore for DropboxFiles {
         #[derive(Deserialize)]
         struct Entry {
             name: String,
+            size: Option<u64>,
         }
         let Some(response) = self.api.send_opt("listing files", |agent, auth| {
             agent.post(format!("{API}/files/list_folder")).header("Authorization", auth).send_json(serde_json::json!({ "path": full(dir) }))
@@ -182,7 +183,7 @@ impl FileStore for DropboxFiles {
             return Ok(Vec::new());
         };
         let mut page: Page = response.into_body().read_json()?;
-        let mut out: Vec<String> = page.entries.drain(..).map(|e| e.name).collect();
+        let mut out: Vec<(String, Option<u64>)> = page.entries.drain(..).map(|e| (e.name, e.size)).collect();
         while page.has_more {
             let cursor = page.cursor.clone();
             page = self
@@ -192,7 +193,7 @@ impl FileStore for DropboxFiles {
                 })?
                 .body_mut()
                 .read_json()?;
-            out.extend(page.entries.drain(..).map(|e| e.name));
+            out.extend(page.entries.drain(..).map(|e| (e.name, e.size)));
         }
         Ok(out)
     }

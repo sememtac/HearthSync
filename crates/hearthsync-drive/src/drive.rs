@@ -20,7 +20,7 @@ use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -532,6 +532,14 @@ impl Remote for DriveRemote {
         self.again(|| {
             let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
             Ok(self.children(&dir)?.into_iter().filter_map(|f| piece_hash(&f.name).map(str::to_string)).collect())
+        })
+    }
+
+    fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
+        self.again(|| {
+            let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeMap::new()) };
+            let sized = |f: FileRef| Some((piece_hash(&f.name)?.to_string(), f.size?.parse().ok()?));
+            Ok(self.children(&dir)?.into_iter().filter_map(sized).collect())
         })
     }
 

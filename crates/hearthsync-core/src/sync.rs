@@ -132,6 +132,8 @@ pub trait Remote {
     fn head(&self, flavour: &str) -> Result<Head>;
     fn put_head(&self, flavour: &str, head: &Head) -> Result<()>;
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>>;
+    /// Each piece's size in bytes, by hash, as the storage keeps it (compressed), for showing what a sync takes up.
+    fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>>;
     /// `bytes(done, total)` is called as the transfer goes.
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
@@ -156,6 +158,9 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         (**self).list_pieces(flavour)
+    }
+    fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
+        (**self).piece_sizes(flavour)
     }
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         (**self).get_piece(flavour, hash, dest, bytes)
@@ -751,6 +756,14 @@ impl<R: Remote> Engine<R> {
     /// The client's backup, if one was made.
     pub fn backup_info(&self) -> Result<Option<SyncState>> {
         self.remote.get_backup(&self.flavour)
+    }
+
+    /// What the latest sync and the backup take up in the storage: their pieces' sizes added up (pieces they share
+    /// count in both). None where there's no such sync, or a piece's size isn't known.
+    pub fn sizes(&self, head: &Head, backup: Option<&SyncState>) -> Result<(Option<u64>, Option<u64>)> {
+        let sizes = self.remote.piece_sizes(&self.flavour)?;
+        let total = |sync: &SyncState| sync.pieces.values().map(|hash| sizes.get(hash).copied()).sum::<Option<u64>>();
+        Ok((head.sync.as_ref().and_then(total), backup.and_then(total)))
     }
 
     /// Backs up what this computer syncs, replacing the client's earlier backup. Only pieces Drive doesn't

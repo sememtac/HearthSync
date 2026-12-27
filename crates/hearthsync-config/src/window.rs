@@ -131,6 +131,11 @@ pub struct FlavourStatus {
     /// The client's backup on Drive: which computer made it and when (unix seconds).
     pub backup_machine: Option<String>,
     pub backup_time: Option<i64>,
+    /// What the latest sync and the backup take up in the storage, in bytes, where known.
+    #[serde(default)]
+    pub latest_size: Option<u64>,
+    #[serde(default)]
+    pub backup_size: Option<u64>,
     /// Nothing is on Drive for this client yet: the window suggests a backup before the first upload.
     pub suggest_backup: bool,
 }

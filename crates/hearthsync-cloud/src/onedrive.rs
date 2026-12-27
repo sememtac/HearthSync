@@ -136,7 +136,7 @@ impl FileStore for OneDriveFiles {
         })
     }
 
-    fn list(&self, dir: &str) -> Result<Vec<String>> {
+    fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>> {
         #[derive(Deserialize)]
         struct Page {
             value: Vec<Named>,
@@ -146,15 +146,16 @@ impl FileStore for OneDriveFiles {
         #[derive(Deserialize)]
         struct Named {
             name: String,
+            size: Option<u64>,
         }
         let mut out = Vec::new();
-        let mut url = format!("{}/children?$select=name&$top=999", item(dir));
+        let mut url = format!("{}/children?$select=name,size&$top=999", item(dir));
         loop {
             let Some(response) = self.api.send_opt("listing files", |agent, auth| agent.get(&url).header("Authorization", auth).call())? else {
                 return Ok(out);
             };
             let page: Page = response.into_body().read_json()?;
-            out.extend(page.value.into_iter().map(|n| n.name));
+            out.extend(page.value.into_iter().map(|n| (n.name, n.size)));
             match page.next {
                 Some(next) => url = next,
                 None => return Ok(out),

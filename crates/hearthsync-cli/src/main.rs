@@ -291,12 +291,16 @@ fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storag
         }
     };
     let me = &app.config.machine.id;
+    let backup = engine.backup_info().ok().flatten();
+    // What the latest sync and the backup take up in the storage (bytes), where known.
+    let (latest_size, backup_size) = engine.sizes(&head, backup.as_ref()).unwrap_or((None, None));
     if let Some(sync) = &head.sync {
-        out["lastUpload"] = json!({ "computer": sync.machine.name, "thisComputer": &sync.machine.id == me, "time": sync.created_at });
+        out["lastUpload"] =
+            json!({ "computer": sync.machine.name, "thisComputer": &sync.machine.id == me, "time": sync.created_at, "bytes": latest_size });
     }
     out["playingOn"] = json!(head.claim.as_ref().filter(|c| c.active() && &c.machine.id != me).map(|c| c.machine.name.clone()));
-    if let Ok(Some(backup)) = engine.backup_info() {
-        out["backup"] = json!({ "computer": backup.machine.name, "time": backup.created_at });
+    if let Some(backup) = &backup {
+        out["backup"] = json!({ "computer": backup.machine.name, "time": backup.created_at, "bytes": backup_size });
     }
     let marker = engine.marker().ok();
     out["state"] = json!(match (&head.sync, marker) {

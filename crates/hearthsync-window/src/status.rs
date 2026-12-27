@@ -77,7 +77,7 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
     let last_upload = match (&s.source, s.source_time) {
         (Some(source), time) => vec![
             format!("Last upload: {}", if s.source_is_me { "this computer" } else { source }),
-            time.map(|t| when::ago(t, app.now)).unwrap_or_default(),
+            with_size(time.map(|t| when::ago(t, app.now)), s.latest_size),
         ],
         (None, _) => vec!["Nothing uploaded".to_string()],
     };
@@ -153,6 +153,25 @@ fn progress<'a>(p: &hearthsync_core::sync::Progress) -> Element<'a, Message> {
 }
 
 /// What a held upload or download changes, by count: "settings and 3 addons", "3 addons", "settings".
+/// A size as people read it: "850 KB", "6.6 MB", "175 MB", "1.2 GB".
+pub fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else if mb >= 10.0 {
+        format!("{mb:.0} MB")
+    } else if mb >= 0.1 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{} KB", (bytes as f64 / 1e3).ceil() as u64)
+    }
+}
+
+/// "2 min ago · 175 MB": when, and what it takes up in the storage, where known.
+fn with_size(when: Option<String>, size: Option<u64>) -> String {
+    [when, size.map(size_text)].into_iter().flatten().collect::<Vec<_>>().join(" · ")
+}
+
 /// The question a card puts when the worker holds an upload or download for the user's OK.
 fn approval<'a>(app: &App, name: &str, s: &FlavourStatus) -> Option<Element<'a, Message>> {
     let pressed = app.clicked.contains(&(name.to_string(), Click::Approve)) || app.clicked.contains(&(name.to_string(), Click::KeepRemote));
@@ -228,7 +247,11 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
         return column![space().height(8), theme::question_box(content, what == Confirm::Load, Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 })].into();
     }
 
-    let made = if has { vec![format!("Backup: {machine}"), when::ago(s.backup_time.unwrap_or_default(), app.now)] } else { vec!["No backup found".into()] };
+    let made = if has {
+        vec![format!("Backup: {machine}"), with_size(s.backup_time.map(|t| when::ago(t, app.now)), s.backup_size)]
+    } else {
+        vec!["No backup found".into()]
+    };
     let load_hint = if !has {
         "No backup found".to_string()
     } else if s.playing_here {

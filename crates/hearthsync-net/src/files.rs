@@ -11,7 +11,7 @@ use crate::http;
 use hearthsync_core::errors::{ErrorKind, damaged};
 use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, Remote, SyncState};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
 use std::path::Path;
@@ -27,7 +27,11 @@ pub trait FileStore: Send + Sync {
     /// Creates or replaces the file (making folders as needed) from `open`, `len` bytes long.
     fn write(&self, path: &str, len: u64, open: &Open<'_>, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     /// The names directly inside a folder; empty when the folder isn't there.
-    fn list(&self, dir: &str) -> Result<Vec<String>>;
+    fn list(&self, dir: &str) -> Result<Vec<String>> {
+        Ok(self.list_sized(dir)?.into_iter().map(|(name, _)| name).collect())
+    }
+    /// The same, with each file's size where the storage gives one.
+    fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>>;
     /// Deletes the file or folder (with everything in it); fine when it's already gone.
     fn delete(&self, path: &str) -> Result<()>;
     /// Where the files are, as people know it ("Apps/HearthSync").
@@ -67,6 +71,10 @@ impl<F: FileStore> Remote for Layout<F> {
     }
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         Ok(self.0.list(&format!("{flavour}/pieces"))?.iter().filter_map(|n| piece_hash(n).map(str::to_string)).collect())
+    }
+    fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
+        let listed = self.0.list_sized(&format!("{flavour}/pieces"))?;
+        Ok(listed.into_iter().filter_map(|(name, size)| Some((piece_hash(&name)?.to_string(), size?))).collect())
     }
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let path = format!("{flavour}/pieces/{hash}.zip");
