@@ -33,6 +33,7 @@ pub const SECTIONS: [&str; 5] = ["status", "storage", "game", "clients", "config
 fn main() -> iced::Result {
     let icon = window::icon::from_file_data(include_bytes!("../../hearthsync-app/icons/128x128.png"), None).ok();
     iced::application(App::new, App::update, App::view)
+        .scale_factor(|app: &App| app.zoom)
         .subscription(App::subscription)
         .title("HearthSync")
         .font(include_bytes!("../assets/fonts/Marcellus-Regular.ttf").as_slice())
@@ -233,6 +234,8 @@ pub struct App {
     script: Option<replay::Script>,
     /// How many times the script has waited on its current step.
     pub waited: u32,
+    /// `HEARTHSYNC_WINDOW_ZOOM`: drawn this much larger than the display's scale (screenshots at another scale).
+    zoom: f32,
 }
 
 /// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up; after 120 frames to settle
@@ -392,6 +395,7 @@ impl App {
             bench,
             script,
             waited: 0,
+            zoom: std::env::var("HEARTHSYNC_WINDOW_ZOOM").ok().and_then(|z| z.parse().ok()).filter(|z: &f32| *z > 0.0).unwrap_or(1.0),
         };
         (app, load())
     }
@@ -518,7 +522,8 @@ impl App {
                     return self.paint();
                 }
             }
-            Message::Scale(scale) => {
+            Message::Scale(display) => {
+                let scale = display * self.zoom;
                 theme::set_scale(scale);
                 if scale != self.scale || self.frame.is_none() {
                     self.scale = scale;
