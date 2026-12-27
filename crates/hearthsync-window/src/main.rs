@@ -29,6 +29,8 @@ use std::time::{Duration, Instant};
 use theme::Look;
 
 pub const MAIN: &str = "main";
+/// The smallest the window goes.
+const MIN_SIZE: Size = Size::new(480.0, 480.0);
 /// The sections, in window order, by the names their folds are saved under.
 pub const SECTIONS: [&str; 5] = ["status", "storage", "game", "clients", "config"];
 
@@ -42,7 +44,7 @@ fn main() -> iced::Result {
         .default_font(theme::MARCELLUS)
         .window(window::Settings {
             size: Size::new(600.0, 720.0),
-            min_size: Some(Size::new(480.0, 480.0)),
+            min_size: Some(MIN_SIZE),
             decorations: false,
             icon,
             #[cfg(target_os = "windows")]
@@ -238,6 +240,8 @@ pub struct App {
     pub waited: u32,
     /// `HEARTHSYNC_WINDOW_ZOOM`: drawn this much larger than the display's scale (screenshots at another scale).
     zoom: f32,
+    #[cfg(target_os = "macos")]
+    edge_drag: Option<mac::EdgeDrag>,
 }
 
 /// `HEARTHSYNC_WINDOW_BENCH=<file>`: scrolls 40 px every frame, alternately down and up; after 120 frames to settle
@@ -265,6 +269,13 @@ pub enum Message {
     Drag,
     /// Resizing from an edge or corner (the window has no system frame to grab).
     Resize(window::Direction),
+    /// The Mac: an edge drag began, the mouse moved, the button came up (`mac::EdgeDrag`).
+    #[cfg(target_os = "macos")]
+    EdgeDragStarted(Option<mac::EdgeDrag>),
+    #[cfg(target_os = "macos")]
+    EdgeDragMoved,
+    #[cfg(target_os = "macos")]
+    EdgeDragEnded,
     Close,
     PortraitHover(bool),
     OpenPage(&'static str),
@@ -398,6 +409,8 @@ impl App {
             script,
             waited: 0,
             zoom: std::env::var("HEARTHSYNC_WINDOW_ZOOM").ok().and_then(|z| z.parse().ok()).filter(|z: &f32| *z > 0.0).unwrap_or(1.0),
+            #[cfg(target_os = "macos")]
+            edge_drag: None,
         };
         (app, load())
     }
@@ -562,9 +575,24 @@ impl App {
             }
             Message::Resize(direction) => {
                 if let Some(id) = self.window {
+                    #[cfg(target_os = "macos")]
+                    return window::run(id, move |w| mac::EdgeDrag::start(w, direction)).map(Message::EdgeDragStarted);
+                    #[cfg(not(target_os = "macos"))]
                     return window::drag_resize(id, direction);
                 }
             }
+            #[cfg(target_os = "macos")]
+            Message::EdgeDragStarted(drag) => self.edge_drag = drag,
+            #[cfg(target_os = "macos")]
+            Message::EdgeDragMoved => {
+                if let (Some(id), Some(drag)) = (self.window, self.edge_drag) {
+                    let min = (f64::from(MIN_SIZE.width), f64::from(MIN_SIZE.height));
+                    return window::run(id, move |w| drag.follow(w, min.0, min.1))
+                        .then(|held| if held { Task::none() } else { Task::done(Message::EdgeDragEnded) });
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Message::EdgeDragEnded => self.edge_drag = None,
             Message::Close => {
                 if let Some(id) = self.window {
                     return window::close(id);
@@ -609,7 +637,10 @@ impl App {
                 }
                 return self.set_storage(&id, None);
             }
-            Message::BrowseFolder => return Task::perform(pick_directory("Shared directory"), Message::FolderChosen),
+            Message::BrowseFolder => {
+                let start = self.state.as_ref().and_then(|s| s.folder_path.clone());
+                return Task::perform(pick_directory("Shared directory", start), Message::FolderChosen);
+            }
             Message::FolderChosen(Some(path)) => return self.set_storage("folder", Some(path)),
             Message::FolderChosen(None) | Message::GameChosen(None) => {}
             Message::StorageSet(Ok(_)) => {
@@ -664,7 +695,10 @@ impl App {
                 return Task::perform(ipc::request("open_location", Value::Null), Message::LocationOpened);
             }
             Message::LocationOpened(result) => self.folder_error = result.err(),
-            Message::BrowseGame => return Task::perform(pick_directory("Game directory"), Message::GameChosen),
+            Message::BrowseGame => {
+                let start = self.state.as_ref().and_then(|s| s.game_root.clone());
+                return Task::perform(pick_directory("Game directory", start), Message::GameChosen);
+            }
             Message::GameChosen(Some(path)) => {
                 self.root_error = None;
                 return Task::perform(ipc::request("set_game_root", json!({ "path": path })), Message::GameSet);
@@ -884,6 +918,15 @@ impl App {
         if self.bench.is_some() {
             subs.push(window::frames().map(Message::Frame));
         }
+        // Following the mouse while an edge is dragged on the Mac, out of the window too.
+        #[cfg(target_os = "macos")]
+        if self.edge_drag.is_some() {
+            subs.push(iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Mouse(iced::mouse::Event::CursorMoved { .. }) => Some(Message::EdgeDragMoved),
+                iced::Event::Mouse(iced::mouse::Event::ButtonReleased(iced::mouse::Button::Left)) => Some(Message::EdgeDragEnded),
+                _ => None,
+            }));
+        }
         Subscription::batch(subs)
     }
 
@@ -997,7 +1040,11 @@ fn close_button<'a>() -> Element<'a, Message> {
     theme::tip(theme::close_box(Message::Close), "Close")
 }
 
-/// The system's directory picker.
-async fn pick_directory(title: &'static str) -> Option<PathBuf> {
-    rfd::AsyncFileDialog::new().set_title(title).pick_folder().await.map(|h| h.path().to_path_buf())
+/// The system's directory picker, opening at the directory chosen now.
+async fn pick_directory(title: &'static str, start: Option<PathBuf>) -> Option<PathBuf> {
+    let mut dialog = rfd::AsyncFileDialog::new().set_title(title);
+    if let Some(start) = start.filter(|s| s.is_dir()) {
+        dialog = dialog.set_directory(start);
+    }
+    dialog.pick_folder().await.map(|h| h.path().to_path_buf())
 }

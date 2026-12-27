@@ -12,10 +12,11 @@ path = "src/main.rs"
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3.7"
 
-# src/mac.rs: rounded corners, and coming back after Cmd+H.
+# src/mac.rs: rounded corners, resizing from the edges, and coming back after Cmd+H.
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.3"
-objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSResponder", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSEvent", "NSResponder", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "objc2-core-foundation"] }
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer"] }
 raw-window-handle = "0.6.2"
 
