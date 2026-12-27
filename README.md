@@ -125,6 +125,31 @@ Exit codes: 0 done; 1 failed; 2 nothing could be done yet (WoW running, another 
 needed, or the app is running for a settings change); 3 not set up (no settings, signed out, unknown client);
 4 busy (the app is syncing right now; try again shortly).
 
+## What HearthSync trusts
+
+**Your storage.** What's in it is what your computers download, so whoever can write to it can change your addons
+and settings on all of them: someone signed in to your account, or, for a shared directory, everyone with write
+access to it. HearthSync checks that each download arrived whole, against its fingerprint, but a fingerprint can't
+tell who made a file.
+
+**What that's limited to.** HearthSync only ever writes inside a client's `WTF/Account` and `Interface/AddOns`: a
+download that names any other place is refused, links are never followed (see below), and files far larger than
+any HearthSync makes are refused. Addons run inside WoW's addon sandbox, which has no access to your files or the
+network.
+
+**Linked folders.** HearthSync never follows a link (a symlink, or a junction on Windows). An addon folder that is
+a link or holds one, like a developer's working copy linked into AddOns, is left alone on that computer as if
+unticked: it isn't uploaded, a download never replaces it, and your other computers keep their own copy. Its
+settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's `AddOns` or
+`WTF` directory may itself be a link (a test client sharing another's addons, say).
+
+**Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
+Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your
+user can read.
+
+**Updates.** Each update is signed, and checked against HearthSync's public key before it installs; Windows builds
+are code-signed as well.
+
 ## Development
 
     cargo test -p hearthsync-core
