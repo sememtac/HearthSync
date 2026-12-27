@@ -108,7 +108,8 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
     if let Some(p) = &s.progress {
         body = body.push(space().height(5)).push(progress(p));
     }
-    if let Some(question) = approval(app, name, s) {
+    // Not while it runs: the question was answered (by the button here or the notification).
+    if let Some(question) = approval(app, name, s).filter(|_| !busy) {
         body = body.push(space().height(8)).push(question);
     }
     if s.suggest_backup && !busy {
