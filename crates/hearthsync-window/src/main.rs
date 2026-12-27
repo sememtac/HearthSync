@@ -6,6 +6,8 @@
 mod clients;
 mod frame;
 mod ipc;
+#[cfg(target_os = "macos")]
+mod mac;
 mod modals;
 mod replay;
 mod settings;
@@ -497,8 +499,11 @@ impl App {
             }
             Message::App(ipc::Event::Push(Push::Focus)) => {
                 if let Some(id) = self.window {
-                    // Focusing a minimized window does nothing: it's restored first.
-                    return window::minimize(id, false).chain(window::gain_focus(id));
+                    // Focusing a minimized window does nothing: it's restored first (on the Mac, shown after Cmd+H).
+                    let show = window::minimize(id, false).chain(window::gain_focus(id));
+                    #[cfg(target_os = "macos")]
+                    let show = window::run(id, |_| mac::unhide()).discard().chain(show);
+                    return show;
                 }
             }
             Message::App(ipc::Event::Gone) => return iced::exit(),
@@ -519,6 +524,8 @@ impl App {
                 self.window = Some(id);
                 self.size = size;
                 let start = self.script.as_ref().map(|_| Task::done(Message::Script(0))).unwrap_or_else(Task::none);
+                #[cfg(target_os = "macos")]
+                let start = start.chain(window::run(id, |w| mac::round_corners(w)).discard());
                 return Task::batch([window::scale_factor(id).map(Message::Scale), start]);
             }
             Message::Resized(size) => {
@@ -541,6 +548,11 @@ impl App {
                 self.frame = Some(frame);
                 if std::mem::take(&mut self.paint_again) || stale {
                     return self.paint();
+                }
+                // The shadow follows the rounded corners at the new size.
+                #[cfg(target_os = "macos")]
+                if let Some(id) = self.window {
+                    return window::run(id, |w| mac::refresh_shadow(w)).discard();
                 }
             }
             Message::Drag => {

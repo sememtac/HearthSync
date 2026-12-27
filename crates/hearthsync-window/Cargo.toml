@@ -12,6 +12,13 @@ path = "src/main.rs"
 [target.'cfg(windows)'.build-dependencies]
 tauri-winres = "0.3.7"
 
+# src/mac.rs: rounded corners, and coming back after Cmd+H.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6.3"
+objc2-app-kit = { version = "0.3.2", default-features = false, features = ["std", "NSApplication", "NSColor", "NSResponder", "NSView", "NSWindow", "objc2-quartz-core"] }
+objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer"] }
+raw-window-handle = "0.6.2"
+
 [dependencies]
 base64 = "0.23.1"
 hearthsync-config = { version = "0.6.0", path = "../hearthsync-config" }
