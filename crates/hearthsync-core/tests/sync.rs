@@ -709,7 +709,7 @@ fn an_earlier_upload_can_be_gone_back_to_and_that_can_be_undone() {
         pc.idle().unwrap();
     }
     mac.idle().unwrap();
-    let history = mac.history().unwrap();
+    let history = mac.history().unwrap().versions;
     assert_eq!(history[0].kind, VersionKind::Latest);
     assert_eq!(history.iter().filter(|v| v.kind == VersionKind::EarlierUpload).count(), 2);
 
@@ -722,7 +722,7 @@ fn an_earlier_upload_can_be_gone_back_to_and_that_can_be_undone() {
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"));
 
     // What it replaced ("x = 3") is an earlier upload now too, so going back is undoable the same way.
-    let earlier = mac.history().unwrap().into_iter().filter(|v| v.kind == VersionKind::EarlierUpload).count();
+    let earlier = mac.history().unwrap().versions.into_iter().filter(|v| v.kind == VersionKind::EarlierUpload).count();
     assert_eq!(earlier, 3, "x = 1, x = 2 and x = 3");
 }
 
@@ -737,7 +737,7 @@ fn this_computers_files_from_before_a_download_can_be_gone_back_to() {
     pc.exit().unwrap();
     mac.idle().unwrap(); // the PC's session wins; the Mac's file goes to a before-download snapshot
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
-    let snapshot = mac.history().unwrap().into_iter().find(|v| v.kind == VersionKind::BeforeDownload).unwrap();
+    let snapshot = mac.history().unwrap().versions.into_iter().find(|v| v.kind == VersionKind::BeforeDownload).unwrap();
     assert!(snapshot.parts.contains(&"settings".to_string()));
     mac.restore_version(&snapshot.id).unwrap();
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = mac only"));
@@ -828,7 +828,7 @@ fn history_puts_the_latest_first_and_counts_what_each_version_holds() {
     let backups = mac.data_dir.join("backups");
     let snapshot = fs::read_dir(&backups).unwrap().next().unwrap().unwrap().path();
     fs::rename(&snapshot, backups.join(format!("_forever_-{}", pieces::now() + 1000))).unwrap();
-    let history = mac.history().unwrap();
+    let history = mac.history().unwrap().versions;
     assert_eq!(history[0].kind, VersionKind::Latest);
     assert_eq!(history[1].kind, VersionKind::BeforeDownload);
     assert!(history[0].settings && history[0].addons == 1, "{:?}", history[0]);
@@ -851,14 +851,111 @@ fn history_shows_what_each_version_takes_up() {
     let snapshot = fs::read_dir(mac.data_dir.join("backups")).unwrap().next().unwrap().unwrap().path();
     let on_disk: u64 = fs::read_dir(&snapshot).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
 
-    let size = |kind: VersionKind| mac.history().unwrap().into_iter().find(|v| v.kind == kind).unwrap().size;
+    let size = |kind: VersionKind| mac.history().unwrap().versions.into_iter().find(|v| v.kind == kind).unwrap().size;
     assert_eq!(size(VersionKind::Latest), Some(stored(latest.pieces.values().cloned().collect())));
-    let copy = mac.history().unwrap().into_iter().find(|v| v.id == format!("copy:{name}")).unwrap();
+    let copy = mac.history().unwrap().versions.into_iter().find(|v| v.id == format!("copy:{name}")).unwrap();
     assert_eq!((copy.kind, copy.size), (VersionKind::EarlierUpload, Some(stored(earlier.pieces.values().cloned().collect()))));
     assert_eq!(size(VersionKind::BeforeDownload), Some(on_disk));
+    let all: u64 = fs::read_dir(&pieces).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+    assert_eq!(mac.history().unwrap().total, Some(all), "every piece once, however many versions use it");
 
     // A piece the storage doesn't list leaves its versions' sizes unknown, and the history still loads.
     fs::remove_file(pieces.join(format!("{}.zip", latest.pieces["settings"]))).unwrap();
     assert_eq!(size(VersionKind::Latest), None);
     assert_eq!(size(VersionKind::BeforeDownload), Some(on_disk));
+}
+
+const DAY: i64 = 86_400;
+
+/// Writes an earlier upload made at `made` straight into the storage: the latest sync's files, at another time.
+fn earlier_upload(w: &World, made: i64) -> String {
+    let remote = FolderRemote(w.remote());
+    let mut sync = remote.head("_forever_").unwrap().sync.unwrap();
+    sync.created_at = made;
+    let name = format!("upload.PC-{made}-{}", &sync.hash[..8]);
+    remote.put_superseded("_forever_", &name, &sync).unwrap();
+    name
+}
+
+/// The spare copies and earlier uploads left in the storage.
+fn kept_copies(w: &World) -> Vec<String> {
+    FolderRemote(w.remote()).list_superseded("_forever_").unwrap().into_iter().map(|(name, _)| name).collect()
+}
+
+#[test]
+fn history_goes_back_a_week_keeping_the_newest_upload_of_each_day() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let now = pieces::now();
+    let today = now.div_euclid(DAY) * DAY;
+    // Six from today (UTC): the newest five stay whatever, and with today covered by them the sixth goes.
+    let newest: Vec<String> = (2..=6).map(|i| earlier_upload(&w, today + i * 60)).collect();
+    let sixth = earlier_upload(&w, today + 60);
+    let (early, late) = (earlier_upload(&w, today - 3 * DAY + 3_600), earlier_upload(&w, today - 3 * DAY + 7_200));
+    let (day5, day6) = (earlier_upload(&w, today - 5 * DAY + 3_600), earlier_upload(&w, today - 6 * DAY + 3_600));
+    let too_old = earlier_upload(&w, today - 9 * DAY + 3_600);
+    // Spare copies go by count alone, however old.
+    let mut spare = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    spare.created_at = now - 40 * DAY;
+    FolderRemote(w.remote()).put_superseded("_forever_", "Mac-1", &spare).unwrap();
+
+    pc.remove_backup().unwrap(); // a cleanup
+    let left = kept_copies(&w);
+    for name in newest.iter().chain([&late, &day5, &day6]).map(String::as_str).chain(["Mac-1"]) {
+        assert!(left.iter().any(|n| n == name), "{name} kept: {left:?}");
+    }
+    for name in [&sixth, &early, &too_old] {
+        assert!(!left.contains(name), "{name} gone: {left:?}");
+    }
+}
+
+#[test]
+fn a_month_of_history_keeps_the_newest_upload_of_each_week_until_a_week_is_chosen_again() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    mac.set_keep_days(30).unwrap(); // chosen on the Mac, kept by the PC's cleanup
+    let now = pieces::now();
+    let week = now.div_euclid(7 * DAY) * 7 * DAY;
+    let newest: Vec<String> = (1..=5).map(|i| earlier_upload(&w, now - i * 60)).collect();
+    let (early, late) = (earlier_upload(&w, week - 14 * DAY + 3_600), earlier_upload(&w, week - 14 * DAY + 7_200));
+    let too_old = earlier_upload(&w, week - 35 * DAY + 3_600);
+    pc.remove_backup().unwrap();
+    let left = kept_copies(&w);
+    assert!(newest.iter().chain([&late]).all(|n| left.contains(n)), "{left:?}");
+    assert!(!left.contains(&early) && !left.contains(&too_old), "{left:?}");
+
+    // Back to a week: the next cleanup lets the older ones go.
+    pc.set_keep_days(7).unwrap();
+    pc.remove_backup().unwrap();
+    let left = kept_copies(&w);
+    assert!(!left.contains(&late), "{left:?}");
+    assert!(newest.iter().all(|n| left.contains(n)), "{left:?}");
+}
+
+#[test]
+fn the_newest_five_earlier_uploads_stay_however_old() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let now = pieces::now();
+    let old: Vec<String> = (0..5).map(|i| earlier_upload(&w, now - 20 * DAY - i * 60)).collect();
+    pc.remove_backup().unwrap();
+    assert_eq!(kept_copies(&w).len(), 5, "a client played twice a month keeps its last five");
+    // A new upload keeps the one it replaces, and the oldest of the five goes.
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    let left = kept_copies(&w);
+    assert_eq!(left.len(), 5, "{left:?}");
+    assert!(!left.contains(&old[4]) && left.contains(&old[3]), "{left:?}");
+}
+
+#[test]
+fn how_far_back_history_goes_is_one_choice_for_every_computer() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    assert_eq!(pc.keep_days().unwrap(), 7, "a week until someone chooses");
+    mac.set_keep_days(30).unwrap();
+    assert_eq!(pc.keep_days().unwrap(), 30);
+    assert_eq!(pc.history().unwrap().keep_days, 30);
+    assert!(pc.set_keep_days(14).is_err(), "a week or a month");
+    assert_eq!(mac.keep_days().unwrap(), 30);
 }

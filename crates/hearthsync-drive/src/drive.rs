@@ -8,6 +8,7 @@
 //! _forever_/superseded/<name>.json  sessions cut off by a newer login
 //! _forever_/pieces/<hash>.zip       one zip per addon folder, plus one for the settings
 //! _forever_/backup/backup.json      the backup the user made on request (it shares the pieces)
+//! _forever_/history.json            how far back History goes, once chosen
 //! ```
 //!
 //! Versions up to 0.3.5 kept everything flat in the folder (`<flavour>.head.json`, `<flavour>.piece.<hash>.zip`,
@@ -17,7 +18,7 @@ use crate::auth::Tokens;
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
 use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
-use hearthsync_core::sync::{Head, Remote, SyncState};
+use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -633,6 +634,21 @@ impl Remote for DriveRemote {
                 Some(id) => self.delete_id(&id),
                 None => Ok(()),
             }
+        })
+    }
+
+    fn get_history_length(&self, flavour: &str) -> Result<Option<HistoryLength>> {
+        self.again(|| match self.path(flavour, false)? {
+            Some(dir) => self.read_json_in(&dir, "history.json"),
+            None => Ok(None),
+        })
+    }
+
+    fn put_history_length(&self, flavour: &str, length: &HistoryLength) -> Result<()> {
+        let data = serde_json::to_vec_pretty(length)?;
+        self.again(|| {
+            let dir = self.path(flavour, true)?.context("creating a directory")?;
+            self.upload_in(&dir, "history.json", "application/json", &data)
         })
     }
 }

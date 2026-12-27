@@ -14,7 +14,7 @@ use hearthsync_config::window::size_text;
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
 use hearthsync_core::storage::Provider;
-use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, Step};
+use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, KEEP_MONTH, KEEP_WEEK, Outcome, Progress, Step};
 use serde_json::{Value, json};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -51,7 +51,13 @@ enum Command {
         dry_run: bool,
     },
     /// Every version of a client that can be gone back to, newest first (ids for `restore --version`).
-    History { client: String },
+    History {
+        client: String,
+        /// How far back History goes, for every computer: week (the default) or month. Versions a week leaves out go
+        /// after the next upload.
+        #[arg(long)]
+        keep: Option<String>,
+    },
     /// Backs up this computer's files of a client to the storage, replacing its backup.
     Backup { client: String },
     /// Loads a client's backup (or, with --version, any version from `history`) onto this computer, overwriting its
@@ -439,13 +445,26 @@ fn ago(time: i64) -> String {
     }
 }
 
-/// `history`: the versions of a client that can be gone back to.
-fn history(app: &App, client: &str) -> Res<Value> {
+/// `history`: the versions of a client that can be gone back to; with `keep`, first changes how far back it goes.
+fn history(app: &App, client: &str, keep: Option<&str>) -> Res<Value> {
     let flavour = app.client(client)?;
     let remote = app.storage()?;
-    let versions = app.engine(&*remote, &flavour)?.history()?;
+    let engine = app.engine(&*remote, &flavour)?;
+    if let Some(keep) = keep {
+        let days = match keep.trim().to_lowercase().as_str() {
+            "week" | "1-week" | "7" => KEEP_WEEK,
+            "month" | "1-month" | "30" => KEEP_MONTH,
+            _ => return Err(Stop::NotSetUp(format!("--keep takes week or month, not \"{keep}\""))),
+        };
+        let _lock = app.lock()?;
+        engine.set_keep_days(days)?;
+    }
+    let history = engine.history()?;
     if !app.json {
-        for v in &versions {
+        let length = if history.keep_days == KEEP_MONTH { "a month" } else { "a week" };
+        let total = history.total.map(|t| format!(", {} in the storage in all", size_text(t))).unwrap_or_default();
+        println!("History goes back {length}{total}");
+        for v in &history.versions {
             let kind = serde_json::to_value(v.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default();
             let addons = format!("{} addon{}", v.addons, if v.addons == 1 { "" } else { "s" });
             let holds = match (v.settings, v.addons) {
@@ -457,7 +476,7 @@ fn history(app: &App, client: &str) -> Res<Value> {
             println!("{:44} {:16} {:12} {:12} {size:>8}  {holds}", v.id, kind, v.computer, ago(v.time));
         }
     }
-    Ok(json!({ "client": flavour, "versions": versions }))
+    Ok(json!({ "client": flavour, "versions": history.versions, "keepDays": history.keep_days, "total": history.total }))
 }
 
 fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
@@ -632,7 +651,7 @@ fn run(cli: Cli) -> Res<Value> {
         Command::Status { client } => status(&app, client.as_deref()),
         Command::Sync { client, dry_run: true, .. } => preview(&app, client.as_deref()),
         Command::Sync { client, yes, .. } => sync(&app, client.as_deref(), yes),
-        Command::History { client } => history(&app, &client),
+        Command::History { client, keep } => history(&app, &client, keep.as_deref()),
         Command::Backup { client } => job(&app, &client, "backup", true, None),
         Command::Restore { client, version, yes } => job(&app, &client, "restore", yes, version.as_deref()),
         Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes, None),

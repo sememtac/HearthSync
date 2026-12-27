@@ -18,7 +18,7 @@ mod when;
 mod widgets;
 
 use hearthsync_config::window::{FlavourChoice, Push, SettingsChoice, WindowState};
-use hearthsync_core::sync::{Options, Version};
+use hearthsync_core::sync::{self, Options};
 use iced::widget::{column, container, image, mouse_area, operation, scrollable, space, stack};
 use iced::{Element, Length, Padding, Size, Subscription, Task, window};
 use serde_json::{Value, json};
@@ -186,8 +186,11 @@ impl Edits {
 pub struct History {
     pub flavour: String,
     pub label: String,
-    pub versions: Option<Result<Vec<Version>, String>>,
+    /// The versions, how far back they go and what they take up, once the app has read them.
+    pub loaded: Option<Result<sync::History, String>>,
     pub pick: Option<usize>,
+    /// Why the app couldn't change how far back History goes.
+    pub keep_error: Option<String>,
 }
 
 /// The popup asking before Remove (everything uploaded) or Remove backup.
@@ -343,7 +346,11 @@ pub enum Message {
     DirectionYes,
     DirectionNo,
     OpenHistory(String),
-    HistoryLoaded(String, Result<Vec<Version>, String>),
+    HistoryLoaded(String, Result<sync::History, String>),
+    /// How far back History goes (days), picked in its popup.
+    HistoryKeep(u32),
+    /// The app's answer to that: the client, the days to go back to if it failed, and the result.
+    HistoryKept(String, u32, Result<(), String>),
     HistoryPick(usize),
     HistoryYes,
     HistoryNo,
@@ -880,16 +887,40 @@ impl App {
             }
             Message::RemoveNo => self.removing = None,
             Message::OpenHistory(name) => {
-                self.history = Some(History { label: self.label(&name), flavour: name.clone(), versions: None, pick: None });
-                return Task::perform(ipc::call::<Vec<Version>>("history", flavour_arg(&name)), move |r| {
+                self.history = Some(History { label: self.label(&name), flavour: name.clone(), loaded: None, pick: None, keep_error: None });
+                return Task::perform(ipc::call::<sync::History>("history", flavour_arg(&name)), move |r| {
                     Message::HistoryLoaded(name.clone(), r)
                 });
             }
-            Message::HistoryLoaded(name, versions) => {
+            Message::HistoryLoaded(name, loaded) => {
                 if let Some(history) = self.history.as_mut().filter(|h| h.flavour == name) {
-                    history.versions = Some(versions);
+                    history.loaded = Some(loaded);
                 }
             }
+            Message::HistoryKeep(days) => {
+                // Shown at once; put back if the app can't save it.
+                if let Some(history) = &mut self.history
+                    && let Some(Ok(loaded)) = &mut history.loaded
+                    && loaded.keep_days != days
+                {
+                    let previous = std::mem::replace(&mut loaded.keep_days, days);
+                    history.keep_error = None;
+                    let name = history.flavour.clone();
+                    let args = json!({ "flavour": name, "days": days });
+                    return Task::perform(ipc::request("set_history_keep", args), move |r| {
+                        Message::HistoryKept(name.clone(), previous, r.map(|_| ()))
+                    });
+                }
+            }
+            Message::HistoryKept(name, previous, Err(e)) => {
+                if let Some(history) = self.history.as_mut().filter(|h| h.flavour == name) {
+                    if let Some(Ok(loaded)) = &mut history.loaded {
+                        loaded.keep_days = previous;
+                    }
+                    history.keep_error = Some(e);
+                }
+            }
+            Message::HistoryKept(_, _, Ok(())) => {}
             Message::HistoryPick(i) => {
                 if let Some(history) = &mut self.history {
                     history.pick = Some(i);
@@ -902,7 +933,7 @@ impl App {
             }
             Message::HistoryYes => {
                 if let Some(history) = self.history.take() {
-                    let version = history.pick.and_then(|i| history.versions.and_then(|v| v.ok()).and_then(|v| v.get(i).cloned()));
+                    let version = history.pick.and_then(|i| history.loaded.and_then(|h| h.ok()).and_then(|h| h.versions.get(i).cloned()));
                     if let Some(version) = version {
                         return send("restore_version", json!({ "flavour": history.flavour, "id": version.id }));
                     }

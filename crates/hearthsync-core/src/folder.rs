@@ -15,7 +15,7 @@
 
 use crate::errors::{ErrorKind, StorageError, damaged};
 use crate::storage::{self, Provider, Storage};
-use crate::sync::{Head, Remote, SyncState};
+use crate::sync::{Head, HistoryLength, Remote, SyncState};
 use anyhow::{Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -185,6 +185,12 @@ impl Remote for FolderRemote {
     }
     fn delete_backup(&self, flavour: &str) -> Result<()> {
         remove_if_there(&self.dir(flavour, "backup")?.join("backup.json"))
+    }
+    fn get_history_length(&self, flavour: &str) -> Result<Option<HistoryLength>> {
+        read_json(&self.dir(flavour, "")?.join("history.json"))
+    }
+    fn put_history_length(&self, flavour: &str, length: &HistoryLength) -> Result<()> {
+        write_atomic(&self.made_dir(flavour, "")?.join("history.json"), &serde_json::to_vec_pretty(length)?)
     }
 }
 

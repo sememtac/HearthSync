@@ -70,6 +70,7 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "pick" => then(app, Message::Pick(rest)),
         "history" => then(app, Message::OpenHistory(rest)),
         "pick-version" => then(app, Message::HistoryPick(rest.parse().unwrap_or(0))),
+        "history-keep" => then(app, Message::HistoryKeep(rest.parse().unwrap_or(0))),
         "confirm" => then(app, Message::Ask(word(0), if word(1) == "load" { Confirm::Load } else { Confirm::Make })),
         "remove" => then(app, Message::AskRemove(word(0), word(1) != "backup")),
         "addons" => then(app, Message::AddonList(rest)),

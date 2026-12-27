@@ -4,7 +4,7 @@
 use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button, wow_button_width};
 use crate::{App, Message, when};
 use hearthsync_config::window::size_text;
-use hearthsync_core::sync::VersionKind;
+use hearthsync_core::sync::{KEEP_MONTH, KEEP_WEEK, VersionKind};
 use iced::widget::{Column, center, column, container, opaque, row, scrollable, space};
 use iced::{Alignment, Background, Element, Length, Padding};
 
@@ -95,14 +95,15 @@ fn kind_name(kind: VersionKind) -> &'static str {
 
 /// Every version of a client that can be gone back to, newest first, each loadable after a confirmation.
 fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Message> {
-    let explain = match &history.versions {
+    let explain = match &history.loaded {
         None => "Loading…".to_string(),
         Some(Err(e)) => e.clone(),
-        Some(Ok(v)) if v.is_empty() => "Nothing to go back to yet.".into(),
+        Some(Ok(h)) if h.versions.is_empty() => "Nothing to go back to yet.".into(),
         Some(Ok(_)) => "Load any of these onto this computer; your other computers follow. The version it replaces is kept, so this can be undone.".into(),
     };
     let mut body = column![theme::modal_title(&format!("{} history", history.label)), space().height(8), text(explain, Look::new(14.0, MUTED)), space().height(12)];
-    if let Some(Ok(versions)) = &history.versions {
+    if let Some(Ok(loaded)) = &history.loaded {
+        let versions = &loaded.versions;
         let list = Column::with_children(versions.iter().enumerate().map(|(i, v)| {
             // What a version holds, as two rows: "Settings" or "No Settings" (some computers sync addons without
             // their settings), then "53 addons".
@@ -147,6 +148,22 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
             ]
             .spacing(6);
             body = body.push(space().height(8)).push(theme::question_box(confirm, true, Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }));
+        }
+        // How far back History goes (the same on every computer), and what it all takes up; out of the way while a
+        // Load question is open.
+        if history.pick.is_none() {
+            let keep = |days: u32, label: &'static str| {
+                theme::check(loaded.keep_days == days, text(label, Look::new(14.0, WHITE)), Some(Message::HistoryKeep(days)), false)
+            };
+            let length = row![text("Keep History for", Look::new(14.0, WHITE)), keep(KEEP_WEEK, "1 week"), keep(KEEP_MONTH, "1 month")]
+                .spacing(16)
+                .align_y(Alignment::Center);
+            let mut notes = vec!["Same on all your computers. Versions older than this go after the next upload.".to_string()];
+            if let Some(total) = loaded.total {
+                notes.push(format!("{} takes up {} in your storage.", history.label, size_text(total)));
+            }
+            notes.extend(history.keep_error.clone());
+            body = body.push(space().height(10)).push(length).push(space().height(4)).push(rows(&notes, Look::new(13.0, MUTED)));
         }
     }
     let _ = app;

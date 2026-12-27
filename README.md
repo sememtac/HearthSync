@@ -57,7 +57,9 @@ client's **History**, where any one can be loaded back (loading one keeps the ve
 undone too):
 
 - before a download replaces files, this computer saves them (its last 10 downloads);
-- an upload that replaces another keeps it as an *earlier upload* (the last 5);
+- an upload that replaces another keeps it as an *earlier upload*: the last 5, and the newest of each day for a
+  week. Choose "1 month" in History to also keep the newest of each week for a month (the choice is the same on
+  all your computers);
 - sessions that didn't become the latest are *spare copies* (the last 5): one cut off by a newer login, or one
   overtaken by a quick hand-off;
 - a backup you make stays until you replace or remove it.
@@ -95,7 +97,7 @@ records, so the two always agree; they take turns, never syncing at once.
     hearthsync-cli sync [client] [--yes]  # upload or download now, as the app would (WoW must be closed)
     hearthsync-cli backup <client>        # back up this computer's files
     hearthsync-cli sync --dry-run         # what a sync would upload or download; changes nothing
-    hearthsync-cli history <client>       # every version that can be gone back to
+    hearthsync-cli history <client> [--keep week|month]  # every version that can be gone back to; how far back
     hearthsync-cli restore <client> [--version <id>] --yes  # load the backup, or a version from history
     hearthsync-cli remove-backup <client> --yes  # delete the backup
     hearthsync-cli download-instead <client> --yes  # much smaller settings held? get the latest instead

@@ -114,6 +114,31 @@ impl Version {
     }
 }
 
+/// A client's History as the window and the command line show it.
+#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct History {
+    /// The latest first, then newest first.
+    pub versions: Vec<Version>,
+    /// How far back earlier uploads are kept, in days: `KEEP_WEEK` or `KEEP_MONTH`.
+    pub keep_days: u32,
+    /// What the client takes up in the storage in all (bytes), each piece once however many versions use it; None
+    /// where not known.
+    #[serde(default)]
+    pub total: Option<u64>,
+}
+
+/// How far back History goes, in days: a week unless a month is chosen, the most it keeps.
+pub const KEEP_WEEK: u32 = 7;
+pub const KEEP_MONTH: u32 = 30;
+
+/// How far back a client's History goes, as chosen in its History box. It's kept in the storage
+/// (`<flavour>/history.json`) so every computer's cleanup goes by the same choice.
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
+pub struct HistoryLength {
+    pub keep_days: u32,
+}
+
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
 #[serde(rename_all = "kebab-case")]
 pub enum VersionKind {
@@ -158,6 +183,9 @@ pub trait Remote {
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()>;
     /// Deletes the backup's record (its pieces go in the next cleanup); fine when there's none.
     fn delete_backup(&self, flavour: &str) -> Result<()>;
+    /// How far back the client's History goes, as chosen on any computer; None until someone chooses.
+    fn get_history_length(&self, flavour: &str) -> Result<Option<HistoryLength>>;
+    fn put_history_length(&self, flavour: &str, length: &HistoryLength) -> Result<()>;
 }
 
 /// Lets an engine borrow a remote shared with other engines (one Drive client for every flavour).
@@ -200,6 +228,12 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
     fn delete_backup(&self, flavour: &str) -> Result<()> {
         (**self).delete_backup(flavour)
+    }
+    fn get_history_length(&self, flavour: &str) -> Result<Option<HistoryLength>> {
+        (**self).get_history_length(flavour)
+    }
+    fn put_history_length(&self, flavour: &str, length: &HistoryLength) -> Result<()> {
+        (**self).put_history_length(flavour, length)
     }
 }
 
@@ -376,8 +410,24 @@ fn piece_name(key: &str) -> String {
 }
 
 const BACKUPS_KEPT: usize = 10;
-/// Spare copies kept, and earlier uploads kept, each.
+/// Spare copies kept, and earlier uploads kept whatever their age, each.
 const SUPERSEDED_KEPT: usize = 5;
+const DAY: i64 = 86_400;
+
+/// Where an earlier upload made at `made` falls as History thins out older uploads: its day (UTC) within the last
+/// week, its week (UTC) after that, nothing past `keep_days`. The newest upload in each keeps its place. Days and
+/// weeks are fixed, not counted back from now, so a kept upload stays kept until it's too old, and every computer
+/// picks the same ones.
+fn spread_slot(made: i64, now: i64, keep_days: u32) -> Option<(u8, i64)> {
+    let age = (now - made).max(0);
+    if age < 7 * DAY {
+        Some((0, made.div_euclid(DAY)))
+    } else if age < i64::from(keep_days) * DAY {
+        Some((1, made.div_euclid(7 * DAY)))
+    } else {
+        None
+    }
+}
 
 impl<R: Remote> Engine<R> {
     fn data_file(&self, suffix: &str) -> PathBuf {
@@ -806,8 +856,8 @@ impl<R: Remote> Engine<R> {
 
     /// Every version of this client that can be gone back to: the latest sync first (what every computer has or
     /// is getting), then the rest newest first: earlier uploads, spare copies, the backup, and this computer's
-    /// files from before each recent download.
-    pub fn history(&self) -> Result<Vec<Version>> {
+    /// files from before each recent download. With how far back it goes, and what it all takes up.
+    pub fn history(&self) -> Result<History> {
         let mut stored = Vec::new();
         if let Some(latest) = self.remote.head(&self.flavour)?.sync {
             stored.push(("latest".to_string(), VersionKind::Latest, latest));
@@ -821,7 +871,9 @@ impl<R: Remote> Engine<R> {
         }
         // Listed after the versions, so the pieces of any version read above are there (an upload puts its pieces
         // before its record). Sizes are only shown: without them the history still loads.
-        let sizes = self.remote.piece_sizes(&self.flavour).unwrap_or_default();
+        let sizes = self.remote.piece_sizes(&self.flavour).ok();
+        let total = sizes.as_ref().map(|s| s.values().sum());
+        let sizes = sizes.unwrap_or_default();
         let mut out: Vec<Version> = stored
             .into_iter()
             .map(|(id, kind, sync)| {
@@ -845,14 +897,29 @@ impl<R: Remote> Engine<R> {
         }
         // The latest first whatever its time (a download's snapshot is taken after it), then newest first.
         out.sort_by_key(|v| (v.kind != VersionKind::Latest, std::cmp::Reverse(v.time)));
-        Ok(out)
+        Ok(History { versions: out, keep_days: self.keep_days()?, total })
+    }
+
+    /// How far back this client's History goes, in days: as chosen on any computer, a week until then.
+    pub fn keep_days(&self) -> Result<u32> {
+        let chosen = self.remote.get_history_length(&self.flavour)?;
+        Ok(chosen.map_or(KEEP_WEEK, |c| c.keep_days.clamp(KEEP_WEEK, KEEP_MONTH)))
+    }
+
+    /// Chooses how far back this client's History goes, for every computer. Versions a shorter choice leaves out go
+    /// in the next cleanup (after an upload), so until then it can be changed back without losing any.
+    pub fn set_keep_days(&self, days: u32) -> Result<()> {
+        if days != KEEP_WEEK && days != KEEP_MONTH {
+            bail!("History goes back {KEEP_WEEK} or {KEEP_MONTH} days, not {days}");
+        }
+        self.remote.put_history_length(&self.flavour, &HistoryLength { keep_days: days })
     }
 
     /// Goes back to a version from `history`: loads it onto this computer (current files go to the local
     /// backups first), then makes the result the latest sync so the other computers follow. The version it
     /// replaces is kept, so this can be undone the same way.
     pub fn restore_version(&self, id: &str) -> Result<Version> {
-        let version = self.history()?.into_iter().find(|v| v.id == id).with_context(|| format!("no version {id}"))?;
+        let version = self.history()?.versions.into_iter().find(|v| v.id == id).with_context(|| format!("no version {id}"))?;
         if let Some(name) = id.strip_prefix("local:") {
             self.restore_snapshot(name)?;
             return Ok(version);
@@ -1048,18 +1115,31 @@ impl<R: Remote> Engine<R> {
         Ok(())
     }
 
-    /// Deletes pieces no longer used by the head, the backup or the newest superseded copies.
+    /// Deletes the spare copies and earlier uploads History no longer keeps, then pieces no longer used by the
+    /// head, the backup or a kept copy.
     fn collect_garbage(&self) -> Result<()> {
         let head = self.remote.head(&self.flavour)?;
         let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
         keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
+        let keep_days = self.keep_days()?;
+        let now = now();
         let mut superseded = self.remote.list_superseded(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
         let (mut spares, mut earlier) = (0, 0);
+        // The days and weeks that already have their newest earlier upload kept.
+        let mut slots = BTreeSet::new();
         for (name, sync) in superseded {
-            let count = if name.starts_with(EARLIER_PREFIX) { &mut earlier } else { &mut spares };
-            *count += 1;
-            if *count <= SUPERSEDED_KEPT {
+            let kept = if name.starts_with(EARLIER_PREFIX) {
+                // The newest few, then the newest of each day for a week and of each week after that (marking the
+                // newest few's days too, so a day they cover keeps no more).
+                earlier += 1;
+                let newest_in_slot = spread_slot(sync.created_at, now, keep_days).is_some_and(|slot| slots.insert(slot));
+                earlier <= SUPERSEDED_KEPT || newest_in_slot
+            } else {
+                spares += 1;
+                spares <= SUPERSEDED_KEPT
+            };
+            if kept {
                 keep.extend(sync.pieces.into_values());
             } else {
                 self.remote.delete_superseded(&self.flavour, &name)?;
@@ -1071,7 +1151,6 @@ impl<R: Remote> Engine<R> {
         let seen: BTreeMap<String, i64> =
             fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut still_unused = BTreeMap::new();
-        let now = now();
         for hash in self.remote.list_pieces(&self.flavour)? {
             if keep.contains(&hash) {
                 continue;

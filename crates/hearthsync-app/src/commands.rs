@@ -6,6 +6,7 @@ use hearthsync_config::window::{FlavourView, ProviderInfo, Push, SettingsChoice,
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::folder;
 use hearthsync_core::game;
+use hearthsync_core::storage::Storage;
 use hearthsync_core::sync::{Engine, GC_GRACE};
 use serde_json::{Value, json};
 use std::path::PathBuf;
@@ -58,6 +59,10 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "remove_backup" => Ok(done(send_msg(app, Msg::Job(Job::RemoveBackup, flavour()?)))),
         "keep_remote" => Ok(done(send_msg(app, Msg::Job(Job::KeepRemote, flavour()?)))),
         "history" => history(shared, flavour()?),
+        "set_history_keep" => {
+            let days = args.get("days").and_then(Value::as_u64).ok_or_else(|| format!("{cmd}: no days"))?;
+            set_history_keep(shared, flavour()?, u32::try_from(days).unwrap_or(0)).map(done)
+        }
         "restore_version" => Ok(done(send_msg(app, Msg::Job(Job::RestoreVersion(text("id")?), flavour()?)))),
         _ => Err(format!("Unknown command {cmd}")),
     }
@@ -272,14 +277,13 @@ fn remove_uploads(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(),
     Ok(())
 }
 
-/// Every version of a client that can be gone back to, newest first, for the History popup.
-fn history(shared: &Shared, flavour: String) -> Result<Value, String> {
+/// A client's engine on the storage, for a command that reads or changes what's stored there.
+fn engine<'a>(shared: &Shared, storage: &'a dyn Storage, flavour: String) -> Result<Engine<&'a dyn Storage>, String> {
     let config = shared.config.lock().unwrap().clone();
-    let storage = shared.provider().storage().map_err(|e| format!("{e:#}"))?;
     let flavour_dir = config.flavour_dir(&flavour).ok_or_else(|| "its game directory isn't there".to_string())?;
     let options = config.flavours.get(&flavour).map(|f| f.options.clone()).unwrap_or_default();
-    let engine = Engine {
-        remote: &*storage,
+    Ok(Engine {
+        remote: storage,
         flavour,
         flavour_dir,
         data_dir: shared.data_dir.clone(),
@@ -287,6 +291,17 @@ fn history(shared: &Shared, flavour: String) -> Result<Value, String> {
         options,
         progress: None,
         gc_grace: GC_GRACE,
-    };
-    engine.history().map(|versions| json!(versions)).map_err(|e| format!("{e:#}"))
+    })
+}
+
+/// Every version of a client that can be gone back to, newest first, for the History popup.
+fn history(shared: &Shared, flavour: String) -> Result<Value, String> {
+    let storage = shared.provider().storage().map_err(|e| format!("{e:#}"))?;
+    engine(shared, &*storage, flavour)?.history().map(|history| json!(history)).map_err(|e| format!("{e:#}"))
+}
+
+/// Chooses how far back a client's History goes, for every computer.
+fn set_history_keep(shared: &Shared, flavour: String, days: u32) -> Result<(), String> {
+    let storage = shared.provider().storage().map_err(|e| format!("{e:#}"))?;
+    engine(shared, &*storage, flavour)?.set_keep_days(days).map_err(|e| format!("{e:#}"))
 }

@@ -3,14 +3,15 @@
 //! engine works with.
 //!
 //! ```text
-//! <flavour>/head.json, <flavour>/superseded/<name>.json, <flavour>/pieces/<hash>.zip, <flavour>/backup/backup.json
+//! <flavour>/head.json, <flavour>/superseded/<name>.json, <flavour>/pieces/<hash>.zip, <flavour>/backup/backup.json,
+//! <flavour>/history.json
 //! ```
 
 use anyhow::Result;
 use crate::http;
 use hearthsync_core::errors::{ErrorKind, damaged};
 use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
-use hearthsync_core::sync::{Head, Remote, SyncState};
+use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -122,6 +123,12 @@ impl<F: FileStore> Remote for Layout<F> {
     }
     fn delete_backup(&self, flavour: &str) -> Result<()> {
         self.0.delete(&format!("{flavour}/backup/backup.json"))
+    }
+    fn get_history_length(&self, flavour: &str) -> Result<Option<HistoryLength>> {
+        self.read_json(&format!("{flavour}/history.json"))
+    }
+    fn put_history_length(&self, flavour: &str, length: &HistoryLength) -> Result<()> {
+        self.write_json(&format!("{flavour}/history.json"), serde_json::to_vec_pretty(length)?)
     }
 }
 
