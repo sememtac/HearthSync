@@ -104,7 +104,10 @@ fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label
         }
         *last = Some((Instant::now(), p.piece));
         shared.flavours.lock().unwrap().entry(name.clone()).or_default().progress = Some(p.clone());
-        ui.status(&progress_line(&label, p));
+        // Kept as the status line too, so the window's next look at the state agrees with what was just pushed.
+        let line = progress_line(&label, p);
+        ui.status(&line);
+        *shared.status.lock().unwrap() = line;
         ui.changed();
     })
 }

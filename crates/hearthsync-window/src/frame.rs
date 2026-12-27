@@ -57,10 +57,19 @@ pub struct Piece {
     pub fit: Fit,
 }
 
+/// The same window size, give or take the rounding between the two ways iced reports it (a window event's size
+/// and the layout's differ in their last digits).
+pub fn same_size(a: Size, b: Size) -> bool {
+    (a.width - b.width).abs() < 0.01 && (a.height - b.height).abs() < 0.01
+}
+
 impl Piece {
     /// Its place in a window `window` large, the frame having been painted for `painted`.
     pub fn place(&self, painted: Size, window: Size) -> Rectangle {
         let r = self.rect;
+        if same_size(painted, window) {
+            return r;
+        }
         // How far it stops short of the right and bottom edges, kept as it stretches.
         let (right, bottom) = (painted.width - (r.x + r.width), painted.height - (r.y + r.height));
         let wide = |r: Rectangle| Rectangle { width: (window.width - r.x - right).max(0.0), ..r };

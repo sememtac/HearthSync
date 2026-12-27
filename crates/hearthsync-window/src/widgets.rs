@@ -164,7 +164,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
         let Some(on_size) = self.on_size else { return };
         let size = layout.bounds().size();
         let state = tree.state.downcast_mut::<DecorState>();
-        if size != self.painted && state.asked != Some(size) {
+        if !crate::frame::same_size(size, self.painted) && state.asked != Some(size) {
             state.asked = Some(size);
             shell.publish(on_size(size));
         }
@@ -184,7 +184,7 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
         let bounds = layout.bounds();
         for piece in &self.pieces {
             let place = piece.place(self.painted, bounds.size());
-            let exact = place.size() == piece.rect.size();
+            let exact = crate::frame::same_size(place.size(), piece.rect.size());
             let mut image = Image::new(piece.image.clone());
             image.filter_method = if exact { FilterMethod::Nearest } else { FilterMethod::Linear };
             image.snap = exact;

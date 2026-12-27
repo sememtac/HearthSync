@@ -473,16 +473,16 @@ impl App {
             }
             Message::Loaded(Err(e)) => self.load_error = Some(e),
             Message::Refreshed(Ok(fresh)) => {
-                // Only the cards, the status line and the storage directory's name: unsaved edits stay.
+                // Only the cards and the storage directory's name: unsaved edits stay. The header keeps to the
+                // status lines the app pushes, which can be newer than this answer.
                 if let Some(state) = &mut self.state {
                     for f in &mut state.flavours {
                         if let Some(g) = fresh.flavours.iter().find(|g| g.name == f.name) {
                             f.status = g.status.clone();
                         }
                     }
-                    state.status = fresh.status.clone();
+                    state.status = fresh.status;
                     state.location = fresh.location;
-                    self.status = fresh.status;
                     self.clicked.clear();
                 }
             }
