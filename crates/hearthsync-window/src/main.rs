@@ -497,7 +497,8 @@ impl App {
             }
             Message::App(ipc::Event::Push(Push::Focus)) => {
                 if let Some(id) = self.window {
-                    return window::gain_focus(id);
+                    // Focusing a minimized window does nothing: it's restored first.
+                    return window::minimize(id, false).chain(window::gain_focus(id));
                 }
             }
             Message::App(ipc::Event::Gone) => return iced::exit(),
@@ -509,7 +510,11 @@ impl App {
                 self.addon_icons.insert(flavour, icons);
             }
             Message::ClientIcons(Err(_)) | Message::AddonIcons(_, Err(_)) | Message::Done(_) => {}
-            Message::Tick => self.now = when::now(),
+            Message::Tick => {
+                self.now = when::now();
+                // As the old page redrew its cards: a press the app didn't act on doesn't keep the buttons off.
+                self.clicked.clear();
+            }
             Message::Opened(id, size) => {
                 self.window = Some(id);
                 self.size = size;
@@ -617,7 +622,8 @@ impl App {
                 self.folder_error = None;
                 return Task::batch([operation::focus(storage::FOLDER_NAME), operation::select_all(storage::FOLDER_NAME)]);
             }
-            Message::RenameInput(name) => self.folder_edit = Some(name),
+            // The old page's limits: 100 characters here, 40 for the computer's name.
+            Message::RenameInput(name) => self.folder_edit = Some(name.chars().take(100).collect()),
             Message::RenameSave => {
                 if let Some(name) = self.folder_edit.clone() {
                     self.folder_saving = true;
@@ -651,9 +657,13 @@ impl App {
                 self.root_error = None;
                 return Task::perform(ipc::request("set_game_root", json!({ "path": path })), Message::GameSet);
             }
-            Message::GameSet(Ok(_)) => return load(),
+            Message::GameSet(Ok(_)) => {
+                // Other game directories, other addons: their icons too.
+                self.icons_asked.clear();
+                return load();
+            }
             Message::GameSet(Err(e)) => self.root_error = Some(e),
-            Message::MachineName(name) => self.edits.machine_name = name,
+            Message::MachineName(name) => self.edits.machine_name = name.chars().take(40).collect(),
             Message::Toggle(field) => {
                 let e = &mut self.edits;
                 let value = match field {
@@ -844,12 +854,14 @@ impl App {
             }),
             // Keep "3 min ago" current.
             iced::time::every(Duration::from_secs(30)).map(|_| Message::Tick),
-            iced::keyboard::listen().filter_map(|event| match event {
-                iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape), .. } => {
-                    Some(Message::Escape)
-                }
+            // Also when a text box has them: Escape there would otherwise only let go of the cursor.
+            iced::event::listen_with(|event, _, _| match event {
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed {
+                    key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
+                    ..
+                }) => Some(Message::Escape),
                 // Cmd+W closes a window on the Mac.
-                iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. }
+                iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. })
                     if cfg!(target_os = "macos") && modifiers.command() && c.as_str() == "w" =>
                 {
                     Some(Message::Close)

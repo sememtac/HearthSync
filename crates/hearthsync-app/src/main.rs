@@ -8,7 +8,7 @@ mod updater;
 mod window;
 mod worker;
 
-use commands::{save_config, sync_now};
+use commands::{edit_config, sync_now};
 use hearthsync_config::window::Push;
 use hearthsync_config::{Config, make_provider};
 use hearthsync_core::game;
@@ -56,9 +56,7 @@ impl worker::Ui for TrayUi {
 
 fn set_paused(app: &AppHandle, paused: bool) {
     let shared = app.state::<Arc<Shared>>();
-    let mut config = shared.config.lock().unwrap().clone();
-    config.paused = paused;
-    let _ = save_config(&shared, &config);
+    let _ = edit_config(&shared, |config| config.paused = paused);
     sync_now(app);
 }
 

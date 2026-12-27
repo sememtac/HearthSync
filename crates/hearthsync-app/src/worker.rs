@@ -558,5 +558,7 @@ fn cancel_job<U: Ui>(job: &mut Option<(Job, String)>, ui: &U) {
             &format!("HearthSync: {}", flavour_label(&flavour)),
             "Couldn't do that now: syncing is paused, signed out or off for this client.",
         );
+        // The window lets its buttons be pressed again.
+        ui.changed();
     }
 }

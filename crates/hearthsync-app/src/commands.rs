@@ -47,9 +47,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "skip_backup_suggestion" => skip_backup_suggestion(app, shared, &flavour()?).map(done),
         "set_folded_sections" => {
             let sections: Vec<String> = serde_json::from_value(args.get("sections").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
-            let mut config = shared.config.lock().unwrap().clone();
-            config.folded_sections = sections;
-            save_config(shared, &config).map(done)
+            edit_config(shared, |config| config.folded_sections = sections).map(|_| Value::Null)
         }
         "open_page" => open_page(&text("page")?).map(done),
         "remove_uploads" => remove_uploads(app, shared, &flavour()?).map(done),
@@ -61,10 +59,15 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
     }
 }
 
-pub fn save_config(shared: &Shared, config: &Config) -> Result<(), String> {
+/// Changes the settings and saves them, one change at a time: commands run on their own threads, and two changes
+/// made to copies of the same settings would lose one.
+pub fn edit_config(shared: &Shared, edit: impl FnOnce(&mut Config)) -> Result<Config, String> {
+    let mut current = shared.config.lock().unwrap();
+    let mut config = current.clone();
+    edit(&mut config);
     config.save(&shared.config_path).map_err(|e| e.to_string())?;
-    *shared.config.lock().unwrap() = config.clone();
-    Ok(())
+    *current = config.clone();
+    Ok(config)
 }
 
 /// Hands a message to the sync worker.
@@ -132,21 +135,21 @@ fn client_icons(_app: &AppHandle, shared: &Shared) -> std::collections::BTreeMap
 }
 
 fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> Result<(), String> {
-    let mut config = shared.config.lock().unwrap().clone();
-    config.reviewed = true;
-    config.ask_before_download = settings.ask_before_download;
-    config.ask_before_upload = settings.ask_before_upload;
-    config.auto_update = settings.auto_update;
-    if !settings.machine_name.trim().is_empty() {
-        config.machine.name = settings.machine_name.trim().to_string();
-    }
-    for choice in settings.flavours {
-        if let Some(f) = config.flavours.get_mut(&choice.name) {
-            f.enabled = choice.enabled;
-            f.options = choice.options;
+    edit_config(shared, |config| {
+        config.reviewed = true;
+        config.ask_before_download = settings.ask_before_download;
+        config.ask_before_upload = settings.ask_before_upload;
+        config.auto_update = settings.auto_update;
+        if !settings.machine_name.trim().is_empty() {
+            config.machine.name = settings.machine_name.trim().to_string();
         }
-    }
-    save_config(shared, &config)?;
+        for choice in settings.flavours {
+            if let Some(f) = config.flavours.get_mut(&choice.name) {
+                f.enabled = choice.enabled;
+                f.options = choice.options;
+            }
+        }
+    })?;
     let autolaunch = app.autolaunch();
     let _ = if settings.autostart { autolaunch.enable() } else { autolaunch.disable() };
     sync_now(app);
@@ -154,14 +157,15 @@ fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> 
 }
 
 fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
-    let mut config = shared.config.lock().unwrap().clone();
     let root = PathBuf::from(path);
     if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
         return Err("No game directories (_retail_, _classic_, …) in that directory.".into());
     }
-    config.game_root = Some(root);
-    config.refresh_flavours();
-    save_config(shared, &config)
+    edit_config(shared, |config| {
+        config.game_root = Some(root);
+        config.refresh_flavours();
+    })
+    .map(|_| ())
 }
 
 /// Renames the storage directory; every computer keeps finding it.
@@ -194,17 +198,16 @@ fn set_storage(app: &AppHandle, shared: &Shared, provider: &str, folder: Option<
     if !PROVIDERS.iter().any(|(id, _)| *id == provider) {
         return Err(format!("Unknown storage {provider}"));
     }
-    let mut config = shared.config.lock().unwrap().clone();
-    if provider == "folder" {
-        if let Some(folder) = folder {
-            if !folder.is_dir() {
-                return Err(format!("{} isn't a directory", folder.display()));
-            }
-            config.folder_path = Some(folder);
-        }
+    let folder = folder.filter(|_| provider == "folder");
+    if let Some(folder) = folder.as_ref().filter(|f| !f.is_dir()) {
+        return Err(format!("{} isn't a directory", folder.display()));
     }
-    config.provider = provider.to_string();
-    save_config(shared, &config)?;
+    let config = edit_config(shared, |config| {
+        if folder.is_some() {
+            config.folder_path = folder;
+        }
+        config.provider = provider.to_string();
+    })?;
     *shared.provider.write().unwrap() = make_provider(&config);
     *shared.location.lock().unwrap() = None;
     shared.flavours.lock().unwrap().clear();
@@ -224,11 +227,11 @@ fn open_page(page: &str) -> Result<(), String> {
 
 /// Syncs a client without the suggested first backup.
 fn skip_backup_suggestion(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(), String> {
-    let mut config = shared.config.lock().unwrap().clone();
-    if let Some(f) = config.flavours.get_mut(flavour) {
-        f.skip_backup_suggestion = true;
-    }
-    save_config(shared, &config)?;
+    edit_config(shared, |config| {
+        if let Some(f) = config.flavours.get_mut(flavour) {
+            f.skip_backup_suggestion = true;
+        }
+    })?;
     sync_now(app);
     Ok(())
 }
@@ -236,11 +239,11 @@ fn skip_backup_suggestion(app: &AppHandle, shared: &Shared, flavour: &str) -> Re
 /// Deletes everything uploaded for a flavour from the storage (the window has already confirmed). Its backup
 /// suggestion comes back, so this computer doesn't upload again before the user decides.
 fn remove_uploads(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(), String> {
-    let mut config = shared.config.lock().unwrap().clone();
-    if let Some(f) = config.flavours.get_mut(flavour) {
-        f.skip_backup_suggestion = false;
-    }
-    save_config(shared, &config)?;
+    edit_config(shared, |config| {
+        if let Some(f) = config.flavours.get_mut(flavour) {
+            f.skip_backup_suggestion = false;
+        }
+    })?;
     send_msg(app, Msg::Job(Job::Remove, flavour.to_string()));
     Ok(())
 }
