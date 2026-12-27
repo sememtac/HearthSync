@@ -6,6 +6,8 @@
 //! Each machine chooses what it syncs (settings, addons, addons left out). What a machine doesn't sync it
 //! neither downloads nor drops from the head, so the other machines keep getting it.
 
+use crate::errors::{ErrorKind, StorageError};
+use crate::storage;
 use crate::pieces::{self, HashCache, SETTINGS, now};
 use crate::game;
 use anyhow::{Context, Result, bail};
@@ -44,8 +46,10 @@ impl Claim {
 /// years of settings on every computer.
 const SHRINK_GUARD_MIN: usize = 20;
 
-/// One sync: which piece (by hash) each part of the install is at.
+/// One sync: which piece (by hash) each part of the install is at. Its hashes and piece names are checked as
+/// it's read (`UncheckedSync`), so a damaged or hostile record is refused as damaged rather than acted on.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[serde(try_from = "UncheckedSync")]
 pub struct SyncState {
     pub machine: Machine,
     /// When the WoW session these settings came from started (unix seconds).
@@ -66,6 +70,47 @@ impl SyncState {
     /// Which upload this is: its pieces, when it was made and by whom (two uploads of the same files differ).
     pub fn id(&self) -> String {
         format!("{}/{}/{}", self.hash, self.created_at, self.machine.id)
+    }
+}
+
+/// A sync as read from storage, before `SyncState` checks it.
+#[derive(Deserialize)]
+struct UncheckedSync {
+    machine: Machine,
+    session_start: i64,
+    created_at: i64,
+    pieces: BTreeMap<String, String>,
+    hash: String,
+    #[serde(default)]
+    settings_files: Option<usize>,
+    #[serde(default)]
+    parent: Option<String>,
+}
+
+/// A hash as HearthSync writes them: SHA-256, in lowercase hex.
+fn is_hash(text: &str) -> bool {
+    text.len() == 64 && text.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+impl TryFrom<UncheckedSync> for SyncState {
+    type Error = String;
+
+    fn try_from(s: UncheckedSync) -> Result<SyncState, String> {
+        if !is_hash(&s.hash) {
+            return Err(format!("{:?} isn't a sync's hash", s.hash));
+        }
+        if let Some((key, hash)) = s.pieces.iter().find(|(key, hash)| !pieces::is_key(key) || !is_hash(hash)) {
+            return Err(format!("{key:?} at {hash:?} isn't a piece"));
+        }
+        Ok(SyncState {
+            machine: s.machine,
+            session_start: s.session_start,
+            created_at: s.created_at,
+            pieces: s.pieces,
+            hash: s.hash,
+            settings_files: s.settings_files,
+            parent: s.parent,
+        })
     }
 }
 
@@ -295,9 +340,9 @@ pub struct Marker {
 }
 
 impl Marker {
-    fn note_deletions(&mut self, local: &BTreeMap<String, String>, options: &Options) {
+    fn note_deletions(&mut self, local: &BTreeMap<String, String>, syncs: impl Fn(&str) -> bool) {
         for key in self.synced.keys() {
-            if options.syncs(key) && !local.contains_key(key) {
+            if syncs(key) && !local.contains_key(key) {
                 self.deleted.insert(key.clone());
             }
         }
@@ -430,6 +475,12 @@ fn spread_slot(made: i64, now: i64, keep_days: u32) -> Option<(u8, i64)> {
 }
 
 impl<R: Remote> Engine<R> {
+    /// Whether this computer syncs a piece: as its options choose, and not an addon folder that is or holds a link
+    /// (`pieces::linked`), which is left alone as if unticked.
+    fn syncs(&self, key: &str) -> bool {
+        self.options.syncs(key) && !pieces::linked(&self.flavour_dir, key)
+    }
+
     fn data_file(&self, suffix: &str) -> PathBuf {
         self.data_dir.join(format!("{}.{suffix}", self.flavour))
     }
@@ -466,7 +517,7 @@ impl<R: Remote> Engine<R> {
         let mut cache = HashCache::load(&cache_path);
         let mut keys = vec![SETTINGS.to_string()];
         keys.extend(game::addon_folders(&self.flavour_dir)?.iter().map(|n| pieces::addon_key(n)));
-        let keys: Vec<String> = keys.into_iter().filter(|k| self.options.syncs(k)).collect();
+        let keys: Vec<String> = keys.into_iter().filter(|k| self.syncs(k)).collect();
         let mut out = BTreeMap::new();
         for (i, key) in keys.iter().enumerate() {
             self.report(Step::Checking, i + 1, keys.len(), key, 0, 0);
@@ -484,7 +535,7 @@ impl<R: Remote> Engine<R> {
         let mut out = local.clone();
         if let Some(sync) = &head.sync {
             for (key, hash) in &sync.pieces {
-                if !out.contains_key(key) && !(self.options.syncs(key) && marker.deleted.contains(key)) {
+                if !out.contains_key(key) && !(self.syncs(key) && marker.deleted.contains(key)) {
                     out.insert(key.clone(), hash.clone());
                 }
             }
@@ -500,7 +551,13 @@ impl<R: Remote> Engine<R> {
         for (i, (key, hash)) in todo.iter().enumerate() {
             self.report(Step::Uploading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("piece.zip")?;
-            pieces::build(&self.flavour_dir, key, &file)?;
+            // What goes out is what was packed: a file that changed since the scan (an addon updating meanwhile)
+            // stops the upload before anything is published, and the next scan reads that piece afresh.
+            if pieces::build(&self.flavour_dir, key, &file)? != **hash {
+                HashCache::forget(&self.data_file("hashes.json"), key)?;
+                let why = format!("{} changed while being uploaded; trying again", piece_name(key));
+                bail!(StorageError::new(ErrorKind::Busy, why));
+            }
             let bytes = |done, total| self.report(Step::Uploading, i + 1, todo.len(), key, done, total);
             self.remote.put_piece(&self.flavour, hash, &file, &bytes)?;
         }
@@ -528,11 +585,25 @@ impl<R: Remote> Engine<R> {
     }
 
     /// The pieces a pull of `remote` would put onto this computer.
+    /// Refuses, before anything is downloaded, a piece the storage lists as larger than any real one (damaged or
+    /// hostile), so it can't fill the disk on its way down. A listing that fails stops nothing: the downloads
+    /// would show the same trouble.
+    fn check_sizes(&self, todo: &[(&String, &String)]) -> Result<()> {
+        if todo.is_empty() {
+            return Ok(());
+        }
+        let Ok(sizes) = self.remote.piece_sizes(&self.flavour) else { return Ok(()) };
+        if let Some((key, _)) = todo.iter().find(|(_, hash)| sizes.get(*hash).is_some_and(|&size| size > storage::MAX_PIECE_BYTES)) {
+            bail!(StorageError::new(ErrorKind::Damaged, format!("piece {} is too large; not downloaded", piece_name(key))));
+        }
+        Ok(())
+    }
+
     fn pull_todo<'a>(&self, remote: &'a SyncState, local: &BTreeMap<String, String>, marker: &Marker) -> Vec<(&'a String, &'a String)> {
         remote
             .pieces
             .iter()
-            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
+            .filter(|(key, hash)| local.get(*key) != Some(*hash) && self.syncs(key))
             .filter(|(key, _)| local.contains_key(*key) || !marker.deleted.contains(*key))
             .collect()
     }
@@ -552,7 +623,7 @@ impl<R: Remote> Engine<R> {
     fn shrinking(&self, local: &BTreeMap<String, String>, head: &Head) -> Result<Option<Action>> {
         let Some(sync) = &head.sync else { return Ok(None) };
         let (Some(mine), Some(previous)) = (local.get(SETTINGS), sync.settings_files) else { return Ok(None) };
-        if !self.options.syncs(SETTINGS) || sync.pieces.get(SETTINGS) == Some(mine) || previous < SHRINK_GUARD_MIN {
+        if !self.syncs(SETTINGS) || sync.pieces.get(SETTINGS) == Some(mine) || previous < SHRINK_GUARD_MIN {
             return Ok(None);
         }
         let files = pieces::files(&self.flavour_dir, SETTINGS)?.len();
@@ -609,7 +680,7 @@ impl<R: Remote> Engine<R> {
                 return Ok(Outcome::Pending { action, changes: vec![piece_name(SETTINGS)] });
             }
         }
-        marker.note_deletions(&local, &self.options);
+        marker.note_deletions(&local, |key| self.syncs(key));
         let mut wanted = self.merged(&local, &marker, &head);
         // Another computer's upload that never reached this one (WoW started here before it arrived): this
         // session replaces it, but what it changed that this session didn't touch is kept (an addon updated
@@ -645,7 +716,7 @@ impl<R: Remote> Engine<R> {
                 let name = format!("{}-{}", file_part(&theirs.machine.name), theirs.session_start);
                 self.remote.put_superseded(&self.flavour, &name, theirs)?;
             } else if let Some(previous) = head.sync.as_ref().filter(|s| s.hash != sync.hash) {
-                let name = format!("{EARLIER_PREFIX}{}-{}-{}", file_part(&previous.machine.name), previous.created_at, &previous.hash[..8]);
+                let name = format!("{EARLIER_PREFIX}{}-{}-{}", file_part(&previous.machine.name), previous.created_at, previous.hash.get(..8).unwrap_or(&previous.hash));
                 self.remote.put_superseded(&self.flavour, &name, previous)?;
             }
             head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: true });
@@ -713,7 +784,7 @@ impl<R: Remote> Engine<R> {
             self.restore_overwritten(&mut head, &mut marker)?;
         }
         let local = self.local()?;
-        marker.note_deletions(&local, &self.options);
+        marker.note_deletions(&local, |key| self.syncs(key));
         let local_changed = local != marker.synced;
         let open_elsewhere = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id);
         let waiting = |c: &Claim| Ok(Outcome::Waiting { reason: format!("{} is playing", c.machine.name) });
@@ -979,7 +1050,7 @@ impl<R: Remote> Engine<R> {
         let saved = self.new_snapshot_dir();
         for entry in fs::read_dir(&dir)?.filter_map(|e| e.ok()) {
             let file = entry.file_name().to_string_lossy().into_owned();
-            let Some(key) = snapshot_key(&file).filter(|k| self.options.syncs(k)) else { continue };
+            let Some(key) = snapshot_key(&file).filter(|k| self.syncs(k)) else { continue };
             fs::create_dir_all(&saved)?;
             pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
         }
@@ -996,8 +1067,9 @@ impl<R: Remote> Engine<R> {
         let todo: Vec<(&String, &String)> = version
             .pieces
             .iter()
-            .filter(|(key, hash)| self.options.syncs(key) && local.get(*key) != Some(*hash))
+            .filter(|(key, hash)| local.get(*key) != Some(*hash) && self.syncs(key))
             .collect();
+        self.check_sizes(&todo)?;
         let saved = self.new_snapshot_dir();
         for (i, (key, hash)) in todo.iter().enumerate() {
             if game::wow_running(&self.flavour_dir) {
@@ -1063,6 +1135,7 @@ impl<R: Remote> Engine<R> {
         let remote = head.sync.as_ref().context("nothing to pull")?;
         let backups = self.new_snapshot_dir();
         let todo = self.pull_todo(remote, local, marker);
+        self.check_sizes(&todo)?;
         for (i, (key, hash)) in todo.iter().enumerate() {
             // WoW started mid-download: stop between pieces; the rest comes after it quits (the marker isn't
             // updated, so the next idle picks up the remaining pieces).

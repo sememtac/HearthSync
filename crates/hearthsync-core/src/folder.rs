@@ -34,6 +34,9 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
 }
 
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    if fs::metadata(path).is_ok_and(|m| m.len() > storage::MAX_RECORD_BYTES) {
+        bail!(StorageError::new(ErrorKind::Damaged, format!("{} is too large to be HearthSync's", path.display())));
+    }
     match fs::read_to_string(path) {
         Ok(text) => Ok(Some(serde_json::from_str(&text).map_err(|e| damaged(&path.display().to_string(), e))?)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {

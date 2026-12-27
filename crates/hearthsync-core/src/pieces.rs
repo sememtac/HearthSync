@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use zip::write::SimpleFileOptions;
@@ -37,6 +37,11 @@ fn prefix(key: &str) -> Result<String> {
     }
 }
 
+/// Whether a key names a piece ("settings", or an addon folder's name that stays inside AddOns).
+pub fn is_key(key: &str) -> bool {
+    prefix(key).is_ok()
+}
+
 fn dir_of(flavour_dir: &Path, prefix: &str) -> PathBuf {
     prefix.split('/').fold(flavour_dir.to_path_buf(), |p, part| p.join(part))
 }
@@ -46,6 +51,13 @@ fn skipped(name: &str) -> bool {
     name.ends_with(".bak") || name.ends_with(".old") || name == ".DS_Store" || name.starts_with("._")
 }
 
+/// Whether a path is a link (a symlink, or a junction on Windows), not following it.
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+/// Links inside a piece are never followed: what they point to isn't the game's, and a link back up the tree
+/// would never end.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
@@ -53,13 +65,37 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         let child = format!("{rel}/{name}");
-        if path.is_dir() {
+        let kind = entry.file_type()?;
+        if kind.is_symlink() {
+            continue;
+        } else if kind.is_dir() {
             walk(&path, &child, out)?;
         } else if !skipped(&name) {
             out.push((child, path));
         }
     }
     Ok(())
+}
+
+/// Whether an addon's folder is a link or holds one. Such an addon is left alone on this computer, as if
+/// unticked: addon developers link their working copies into AddOns, and following the links would upload what
+/// they point to (a whole repository) while a download would put a copy in place of the link. The settings
+/// piece is never left out this way; links inside it are just skipped.
+pub fn linked(flavour_dir: &Path, key: &str) -> bool {
+    fn holds_link(dir: &Path) -> bool {
+        let Ok(entries) = fs::read_dir(dir) else { return false };
+        entries.filter_map(|e| e.ok()).any(|e| match e.file_type() {
+            Ok(kind) if kind.is_symlink() => true,
+            Ok(kind) if kind.is_dir() => holds_link(&e.path()),
+            _ => false,
+        })
+    }
+    if key == SETTINGS {
+        return false;
+    }
+    let Ok(prefix) = prefix(key) else { return false };
+    let dir = dir_of(flavour_dir, &prefix);
+    is_link(&dir) || holds_link(&dir)
 }
 
 /// The files of one piece: paths relative to the flavour folder with forward slashes, sorted.
@@ -133,6 +169,17 @@ impl HashCache {
         Ok(hash)
     }
 
+    /// Drops what the cache at `path` remembers of a piece's files, so the next scan reads them all again (a
+    /// file changed without its size or time changing, say).
+    pub fn forget(path: &Path, key: &str) -> Result<()> {
+        let prefix = format!("{}/", prefix(key)?);
+        let mut cache = HashCache::load(path);
+        cache.files.retain(|rel, _| !rel.starts_with(&prefix));
+        cache.seen = cache.files.keys().cloned().collect();
+        cache.changed = true;
+        cache.save(path)
+    }
+
     /// One hash over a piece's paths and contents; None when the piece has no files.
     pub fn piece_hash(&mut self, flavour_dir: &Path, key: &str) -> Result<Option<String>> {
         let files = files(flavour_dir, key)?;
@@ -150,29 +197,63 @@ impl HashCache {
     }
 }
 
-/// Zips one piece into `out`, written atomically.
-pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<()> {
+/// Zips one piece into `out`, written atomically. Returns the hash of what it packed (as `HashCache::piece_hash`
+/// gives it), so a file that changed since the scan can't go out under the scan's hash.
+pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<String> {
     let part = out.with_extension("part");
+    let mut all = Sha256::new();
     {
         let mut zip = zip::ZipWriter::new(fs::File::create(&part)?);
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        let mut buf = vec![0u8; 1 << 16];
         for (rel, path) in files(flavour_dir, key)? {
-            zip.start_file(rel, options)?;
-            std::io::copy(&mut fs::File::open(path)?, &mut zip)?;
+            zip.start_file(rel.as_str(), options)?;
+            let mut file = Sha256::new();
+            let mut f = fs::File::open(path)?;
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                file.update(&buf[..n]);
+                zip.write_all(&buf[..n])?;
+            }
+            all.update(rel.as_bytes());
+            all.update([0]);
+            all.update(hex::encode(file.finalize()).as_bytes());
+            all.update([b'\n']);
         }
         zip.finish()?;
     }
     fs::rename(&part, out)?;
-    Ok(())
+    Ok(hex::encode(all.finalize()))
 }
+
+/// How much a downloaded piece may hold.
+struct Limits {
+    files: usize,
+    bytes: u64,
+}
+
+/// Far above any real addon (the biggest unpack to a few hundred MB), low enough that a damaged or hostile piece
+/// can't fill the disk.
+const LIMITS: Limits = Limits { files: 200_000, bytes: 4 << 30 };
 
 /// Checks a downloaded piece against the hash it's named by (the hash `HashCache::piece_hash` gives its files,
 /// over the files in the order they were packed) before anything is applied: a piece damaged on the way, or
 /// packed from files that changed meanwhile, is refused as damaged rather than put into the game.
 pub fn verify(piece: &Path, key: &str, hash: &str) -> Result<()> {
+    verify_within(piece, key, hash, &LIMITS)
+}
+
+fn verify_within(piece: &Path, key: &str, hash: &str, limits: &Limits) -> Result<()> {
     let bad = |why: String| StorageError::new(ErrorKind::Damaged, format!("piece {key} {why}; not applied"));
     let mut zip = zip::ZipArchive::new(fs::File::open(piece)?).map_err(|e| bad(format!("isn't readable ({e})")))?;
+    if zip.len() > limits.files {
+        return Err(bad(format!("holds more than {} files", limits.files)).into());
+    }
     let mut all = Sha256::new();
+    let mut unpacked = 0u64;
     for i in 0..zip.len() {
         let mut entry = zip.by_index(i).map_err(|e| bad(format!("isn't readable ({e})")))?;
         if entry.is_dir() {
@@ -185,6 +266,10 @@ pub fn verify(piece: &Path, key: &str, hash: &str) -> Result<()> {
             let n = entry.read(&mut buf).map_err(|e| bad(format!("isn't readable ({e})")))?;
             if n == 0 {
                 break;
+            }
+            unpacked += n as u64;
+            if unpacked > limits.bytes {
+                return Err(bad(format!("unpacks to more than {} bytes", limits.bytes)).into());
             }
             file.update(&buf[..n]);
         }
@@ -209,8 +294,19 @@ fn inside(rel: &str, prefix: &str) -> bool {
 /// addon piece replaces the local folder whole (a new version may have dropped files); the settings piece is
 /// overlaid and deletes nothing, so a character played on only one machine survives.
 pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Result<()> {
+    apply_within(piece, flavour_dir, key, backup, &LIMITS)
+}
+
+fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limits: &Limits) -> Result<()> {
     let prefix = prefix(key)?;
+    let dir = dir_of(flavour_dir, &prefix);
+    if key != SETTINGS && is_link(&dir) {
+        bail!("{} is a link: HearthSync leaves it alone", addon_name(key).unwrap_or(key));
+    }
     let mut zip = zip::ZipArchive::new(fs::File::open(piece)?)?;
+    if zip.len() > limits.files {
+        bail!("piece {key} holds more than {} files", limits.files);
+    }
     let mut entries = Vec::new();
     for i in 0..zip.len() {
         let name = zip.by_index(i)?.name()?.into_owned();
@@ -222,18 +318,39 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
         }
         entries.push((i, name));
     }
+    // Each file is copied with what's left of the limit (plus one byte, to notice going over).
+    let mut left = limits.bytes;
+    let mut unpack = |zip: &mut zip::ZipArchive<fs::File>, i: usize, dest: &Path| -> Result<()> {
+        let n = std::io::copy(&mut zip.by_index(i)?.take(left + 1), &mut fs::File::create(dest)?)?;
+        if n > left {
+            bail!("piece {key} unpacks to more than {} bytes", limits.bytes);
+        }
+        left -= n;
+        Ok(())
+    };
 
     if !files(flavour_dir, key)?.is_empty() {
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
-    let dir = dir_of(flavour_dir, &prefix);
     if key == SETTINGS {
-        // Overlaid file by file; each file is written beside its target and renamed over it.
+        // Overlaid file by file; each file is written beside its target and renamed over it. A file whose
+        // place is reached through a link (or is one) is left as it is, like the links themselves.
         for (i, rel) in entries {
+            let mut place = dir.clone();
+            let through_link = rel[prefix.len() + 1..].split('/').any(|part| {
+                place.push(part);
+                is_link(&place)
+            });
+            if through_link {
+                continue;
+            }
             let dest = dir_of(flavour_dir, &rel);
             fs::create_dir_all(dest.parent().unwrap())?;
             let part = dest.with_file_name(format!("{}.hearthsync-part", dest.file_name().unwrap().to_string_lossy()));
-            std::io::copy(&mut zip.by_index(i)?, &mut fs::File::create(&part)?)?;
+            if let Err(e) = unpack(&mut zip, i, &part) {
+                let _ = fs::remove_file(&part);
+                return Err(e);
+            }
             fs::rename(&part, &dest)?;
         }
         return Ok(());
@@ -247,16 +364,16 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
     let old = parent.join(format!(".hearthsync-old-{name}"));
     recover_swap(&dir, &old);
     let _ = fs::remove_dir_all(&staging);
-    let mut unpack = || -> Result<()> {
+    let mut unpack_all = || -> Result<()> {
         for (i, rel) in &entries {
             let inner = rel.strip_prefix(&prefix).unwrap_or(rel).trim_start_matches('/');
             let dest = inner.split('/').fold(staging.clone(), |p, part| p.join(part));
             fs::create_dir_all(dest.parent().unwrap())?;
-            std::io::copy(&mut zip.by_index(*i)?, &mut fs::File::create(&dest)?)?;
+            unpack(&mut zip, *i, &dest)?;
         }
         Ok(())
     };
-    if let Err(e) = unpack() {
+    if let Err(e) = unpack_all() {
         let _ = fs::remove_dir_all(&staging);
         return Err(e.context(format!("unpacking {name}")));
     }
@@ -312,4 +429,60 @@ pub fn sync_hash(pieces: &BTreeMap<String, String>) -> String {
 
 pub fn now() -> i64 {
     std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs() as i64).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A flavour folder with one addon of `files` files of `size` bytes each, zipped as its piece.
+    fn piece(files: usize, size: usize) -> (tempfile::TempDir, PathBuf, String) {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("Interface").join("AddOns").join("Big");
+        fs::create_dir_all(&dir).unwrap();
+        for i in 0..files {
+            fs::write(dir.join(format!("f{i}.lua")), vec![b'x'; size]).unwrap();
+        }
+        let zip = tmp.path().join("big.zip");
+        let hash = build(tmp.path(), "addon:Big", &zip).unwrap();
+        (tmp, zip, hash)
+    }
+
+    #[test]
+    fn the_hash_of_what_was_packed_is_the_scans_hash() {
+        let (tmp, zip, hash) = piece(3, 10);
+        assert_eq!(HashCache::default().piece_hash(tmp.path(), "addon:Big").unwrap(), Some(hash.clone()));
+        verify(&zip, "addon:Big", &hash).unwrap();
+    }
+
+    #[test]
+    fn a_piece_holding_too_much_is_refused() {
+        let (tmp, zip, hash) = piece(3, 10);
+        let kind = |r: Result<()>| crate::errors::kind_of(&r.unwrap_err());
+        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 2, bytes: 1000 })), ErrorKind::Damaged);
+        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 10, bytes: 25 })), ErrorKind::Damaged);
+        verify_within(&zip, "addon:Big", &hash, &Limits { files: 3, bytes: 30 }).unwrap();
+
+        // Unpacking stops too, and the addon already there stays as it was.
+        let backup = tmp.path().join("backup.zip");
+        let err = apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 10, bytes: 25 }).unwrap_err();
+        assert!(format!("{err:#}").contains("more than 25 bytes"), "{err:#}");
+        assert_eq!(fs::read_dir(tmp.path().join("Interface").join("AddOns").join("Big")).unwrap().count(), 3);
+        apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 3, bytes: 30 }).unwrap();
+    }
+
+    #[test]
+    fn a_record_past_its_limit_is_told_apart() {
+        let mut capped = crate::storage::Capped::new(4);
+        assert!(capped.write_all(b"abcd").is_ok() && !capped.over);
+        assert!(capped.write_all(b"e").is_err() && capped.over);
+    }
+
+    #[test]
+    fn piece_names_stay_inside_the_game_folders() {
+        for bad in ["addon:../x", "addon:..", "addon:.", "addon:", "addon:a/b", r"addon:a\b", "addon:C:x", "Interface", ""] {
+            assert!(!is_key(bad), "{bad}");
+        }
+        assert!(is_key("settings") && is_key("addon:WeakAuras"));
+    }
 }

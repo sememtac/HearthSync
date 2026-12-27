@@ -6,6 +6,7 @@ use hearthsync_config::window::{FlavourView, ProviderInfo, Push, SettingsChoice,
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::folder;
 use hearthsync_core::game;
+use hearthsync_core::pieces;
 use hearthsync_core::storage::Storage;
 use hearthsync_core::sync::{Engine, GC_GRACE};
 use serde_json::{Value, json};
@@ -93,14 +94,23 @@ fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
     let flavours = config
         .flavours
         .iter()
-        .map(|(name, f)| FlavourView {
-            status: shared.flavours.lock().unwrap().get(name).cloned(),
-            name: name.clone(),
-            label: flavour_label(name),
-            found: config.flavour_dir(name).is_some(),
-            enabled: f.enabled,
-            options: f.options.clone(),
-            addons: config.flavour_dir(name).and_then(|d| game::addon_folders(&d).ok()).unwrap_or_default(),
+        .map(|(name, f)| {
+            let dir = config.flavour_dir(name);
+            let addons = dir.as_ref().and_then(|d| game::addon_folders(d).ok()).unwrap_or_default();
+            let linked = match &dir {
+                Some(dir) => addons.iter().filter(|a| pieces::linked(dir, &pieces::addon_key(a))).cloned().collect(),
+                None => Vec::new(),
+            };
+            FlavourView {
+                status: shared.flavours.lock().unwrap().get(name).cloned(),
+                name: name.clone(),
+                label: flavour_label(name),
+                found: dir.is_some(),
+                enabled: f.enabled,
+                options: f.options.clone(),
+                addons,
+                linked,
+            }
         })
         .collect();
     let provider = shared.provider();

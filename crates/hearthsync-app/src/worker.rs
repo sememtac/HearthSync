@@ -143,6 +143,15 @@ impl Failure {
     }
 }
 
+/// Runs an engine call, turning a panic (on data it didn't expect) into an error that's shown and retried like any
+/// other, so syncing never stops quietly behind a tray icon that looks fine.
+fn guarded<T>(call: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)).unwrap_or_else(|panic| {
+        let what = panic.downcast_ref::<String>().map(String::as_str).or_else(|| panic.downcast_ref::<&str>().copied());
+        Err(anyhow::anyhow!("unexpected error ({})", what.unwrap_or("no details")))
+    })
+}
+
 fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
     let name = provider.name();
     match errors::kind_of(e) {
@@ -188,7 +197,7 @@ impl Sizes {
         {
             return *sizes;
         }
-        match engine.sizes(head, backup) {
+        match guarded(|| engine.sizes(head, backup)) {
             Ok(sizes) => {
                 self.0.insert(engine.flavour.clone(), (key, sizes));
                 sizes
@@ -326,10 +335,10 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             if let Some((kind, _)) = job.take_if(|(_, f)| *f == name) {
                 shared.busy.store(true, Ordering::SeqCst);
                 let (what, done) = match kind {
-                    Job::Backup => ("Couldn't back up", engine.backup().map(|_| {
+                    Job::Backup => ("Couldn't back up", guarded(|| engine.backup()).map(|_| {
                         ("Backed up".to_string(), "Backed up this computer's files.".to_string())
                     })),
-                    Job::Restore => ("Couldn't load the backup", engine.restore().map(|b| {
+                    Job::Restore => ("Couldn't load the backup", guarded(|| engine.restore()).map(|b| {
                         let from = b.machine.name;
                         (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
                     })),
@@ -338,13 +347,13 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         suggested.remove(&name);
                         ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
                     })),
-                    Job::RestoreVersion(id) => ("Couldn't load that version", engine.restore_version(&id).map(|v| {
+                    Job::RestoreVersion(id) => ("Couldn't load that version", guarded(|| engine.restore_version(&id)).map(|v| {
                         (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
                     })),
-                    Job::KeepRemote => ("Couldn't download the latest", engine.keep_remote().map(|_| {
+                    Job::KeepRemote => ("Couldn't download the latest", guarded(|| engine.keep_remote()).map(|_| {
                         ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
                     })),
-                    Job::RemoveBackup => ("Couldn't remove the backup", engine.remove_backup().map(|()| {
+                    Job::RemoveBackup => ("Couldn't remove the backup", guarded(|| engine.remove_backup()).map(|()| {
                         ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
                     })),
                 };
@@ -409,7 +418,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
 
             shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
-                Some(engine.launch())
+                Some(guarded(|| engine.launch()))
             } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
                 let scan_due = force
@@ -417,12 +426,12 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                     || announced_error.contains_key(&name)
                     || wait.contains_key(&name)
                     || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
-                if !scan_due && head.as_ref().is_some_and(|h| engine.news_in(h).is_ok_and(|news| !news)) {
+                if !scan_due && head.as_ref().is_some_and(|h| guarded(|| engine.news_in(h)).is_ok_and(|news| !news)) {
                     // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
                     None
                 } else {
                     last_scan.insert(name.clone(), Instant::now());
-                    Some(engine.idle_with(allow))
+                    Some(guarded(|| engine.idle_with(allow)))
                 }
             } else {
                 shared.busy.store(false, Ordering::SeqCst);

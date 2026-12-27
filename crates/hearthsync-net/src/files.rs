@@ -9,8 +9,8 @@
 
 use anyhow::Result;
 use crate::http;
-use hearthsync_core::errors::{ErrorKind, damaged};
-use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
+use hearthsync_core::errors::{ErrorKind, StorageError, damaged};
+use hearthsync_core::storage::{Capped, MAX_RECORD_BYTES, Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -48,8 +48,11 @@ fn quiet(_: u64, _: u64) {}
 impl<F: FileStore> Layout<F> {
     fn read_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let data = http::retry(&[ErrorKind::Offline], || {
-            let mut data = Vec::new();
-            Ok(self.0.read(path, &mut data, &quiet)?.then_some(data))
+            let mut data = Capped::new(MAX_RECORD_BYTES);
+            match self.0.read(path, &mut data, &quiet) {
+                Err(_) if data.over => Err(StorageError::new(ErrorKind::Damaged, format!("{path} is too large to be HearthSync's")).into()),
+                found => Ok(found?.then_some(data.bytes)),
+            }
         })?;
         let Some(data) = data else { return Ok(None) };
         Ok(Some(serde_json::from_slice(&data).map_err(|e| damaged(path, e))?))

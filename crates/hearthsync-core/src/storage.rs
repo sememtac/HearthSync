@@ -6,7 +6,44 @@
 use crate::errors::{ErrorKind, kind_of};
 use crate::sync::Remote;
 use anyhow::{Result, bail};
+use std::io::Write;
 use std::sync::Arc;
+
+/// The most a record (a head, a spare copy, the backup, History's length) may take. They're a few KB: a bigger
+/// one is damaged or hostile, and isn't read into memory.
+pub const MAX_RECORD_BYTES: u64 = 16 << 20;
+
+/// The most a piece may take in the storage, far above any real addon: a bigger one is refused before it's
+/// downloaded, so it can't fill the disk.
+pub const MAX_PIECE_BYTES: u64 = 4 << 30;
+
+/// A record downloaded into memory, up to a limit: past it, writes fail and `over` is set, so the failure can be
+/// told apart from a broken connection.
+pub struct Capped {
+    pub bytes: Vec<u8>,
+    pub over: bool,
+    limit: u64,
+}
+
+impl Capped {
+    pub fn new(limit: u64) -> Capped {
+        Capped { bytes: Vec::new(), over: false, limit }
+    }
+}
+
+impl Write for Capped {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if (self.bytes.len() + buf.len()) as u64 > self.limit {
+            self.over = true;
+            return Err(std::io::Error::other("more than the limit"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
 
 /// A piece's file name is its 64-character hash plus ".zip"; anything else among the pieces is someone else's.
 pub fn piece_hash(name: &str) -> Option<&str> {

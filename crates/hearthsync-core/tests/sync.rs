@@ -959,3 +959,151 @@ fn how_far_back_history_goes_is_one_choice_for_every_computer() {
     assert!(pc.set_keep_days(14).is_err(), "a week or a month");
     assert_eq!(mac.keep_days().unwrap(), 30);
 }
+
+/// Makes `link` a link to the directory `target`: a symlink on Unix, a junction on Windows (which needs no
+/// special rights, and is what addon developers there use).
+fn link_dir(target: &Path, link: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(target, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd").args(["/C", "mklink", "/J"]).arg(link).arg(target).output().unwrap();
+        assert!(made.status.success(), "mklink /J: {}", String::from_utf8_lossy(&made.stdout));
+    }
+}
+
+fn is_link(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
+}
+
+#[test]
+fn a_linked_addon_is_left_alone_both_ways() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&mac.flavour_dir, "Interface/AddOns/Dev/Dev.toc", "## Title: Dev (Mac)");
+    mac.idle().unwrap();
+    let dev = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["addon:Dev"].clone();
+
+    // The PC links a working copy in: the Mac's Dev doesn't replace it...
+    let work = w.tmp.path().join("work").join("Dev");
+    write(&work, "Dev.toc", "## Title: Dev (working copy)");
+    let linked = pc.flavour_dir.join("Interface").join("AddOns").join("Dev");
+    link_dir(&work, &linked);
+    pc.idle().unwrap();
+    assert!(is_link(&linked), "the link is still there");
+    assert_eq!(read(&work, "Dev.toc").as_deref(), Some("## Title: Dev (working copy)"));
+
+    // ...and isn't uploaded in its place: the Mac's stays in the sync.
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = pc");
+    pc.exit().unwrap();
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    assert_eq!(head.machine.name, "PC");
+    assert_eq!(head.pieces["addon:Dev"], dev);
+    mac.idle().unwrap();
+    assert_eq!(read(&mac.flavour_dir, "Interface/AddOns/Dev/Dev.toc").as_deref(), Some("## Title: Dev (Mac)"));
+}
+
+#[test]
+fn links_inside_a_piece_are_never_followed() {
+    let w = World::new();
+    let pc = w.machine("PC");
+    let outside = w.tmp.path().join("outside");
+    write(&outside, "secret.txt", "private");
+    write(&pc.flavour_dir, SV, "x = 1");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
+    // A link inside an addon leaves the whole addon out: without what the link holds it would go up broken.
+    write(&pc.flavour_dir, "Interface/AddOns/Libbed/Libbed.toc", "## Title: Libbed");
+    link_dir(&outside, &pc.flavour_dir.join("Interface").join("AddOns").join("Libbed").join("Libs"));
+    // Inside the settings a link is skipped, even one back up the tree (which used to recurse until it crashed).
+    let me = pc.flavour_dir.join("WTF").join("Account").join("ME");
+    link_dir(&outside, &me.join("Linked"));
+    link_dir(&pc.flavour_dir.join("WTF"), &me.join("Loop"));
+    pc.idle().unwrap();
+
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    assert!(head.pieces.contains_key("addon:MyAddon") && !head.pieces.contains_key("addon:Libbed"), "{:?}", head.pieces.keys());
+    for entry in fs::read_dir(w.remote().join("_forever_").join("pieces")).unwrap() {
+        let mut zip = zip::ZipArchive::new(fs::File::open(entry.unwrap().path()).unwrap()).unwrap();
+        let names: Vec<String> = (0..zip.len()).map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned()).collect();
+        assert!(names.iter().all(|n| !n.contains("secret") && !n.contains("Loop") && !n.contains("Linked")), "{names:?}");
+    }
+}
+
+#[test]
+fn a_download_doesnt_write_through_a_link() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // On the Mac a directory inside the settings is a link to somewhere else.
+    let elsewhere = w.tmp.path().join("elsewhere");
+    fs::create_dir_all(&elsewhere).unwrap();
+    let linked = mac.flavour_dir.join("WTF").join("Account").join("ME").join("Linked");
+    link_dir(&elsewhere, &linked);
+    // The PC's next session puts a file there: the Mac takes the rest of the download, but not through the link.
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    write(&pc.flavour_dir, "WTF/Account/ME/Linked/new.lua", "y = 1");
+    pc.exit().unwrap();
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+    assert!(!elsewhere.join("new.lua").exists(), "nothing written through the link");
+    assert!(is_link(&linked));
+}
+
+#[test]
+fn a_bad_record_is_refused_as_damaged_not_a_crash() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let path = w.remote().join("_forever_").join("head.json");
+    let good: serde_json::Value = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+
+    // A hash too short to take the first 8 characters of (cutting it used to crash the upload replacing it).
+    let mut head = good.clone();
+    head["sync"]["hash"] = "abc".into();
+    fs::write(&path, head.to_string()).unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    let err = pc.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
+
+    // A piece named to land outside AddOns.
+    let mut head = good.clone();
+    head["sync"]["pieces"]["addon:../../evil"] = "0".repeat(64).into();
+    fs::write(&path, head.to_string()).unwrap();
+    assert_eq!(kind_of(&pc.idle().unwrap_err()), ErrorKind::Damaged);
+
+    // A spare copy like that is passed over rather than stopping History or the cleanup.
+    fs::write(&path, good.to_string()).unwrap();
+    let bad = w.remote().join("_forever_").join("superseded");
+    fs::create_dir_all(&bad).unwrap();
+    fs::write(bad.join("Mac-1.json"), head["sync"].to_string()).unwrap();
+    assert!(pc.history().unwrap().versions.iter().all(|v| v.id != "copy:Mac-1"));
+    pc.remove_backup().unwrap();
+
+    // A record far larger than any HearthSync writes isn't read at all.
+    fs::File::create(&path).unwrap().set_len(17 << 20).unwrap();
+    assert_eq!(kind_of(&FolderRemote(w.remote()).head("_forever_").unwrap_err()), ErrorKind::Damaged);
+}
+
+#[test]
+fn a_piece_that_doesnt_match_its_scan_isnt_published() {
+    use hearthsync_core::errors::{ErrorKind, kind_of};
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let before = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    // The scan's memory says the settings file holds something else: as when a file changes between the scan and
+    // the zip, or changes keeping its size and time. The zip wouldn't match the hash it would go out under.
+    let cache = pc.data_dir.join("_forever_.hashes.json");
+    let mut hashes: serde_json::Value = serde_json::from_str(&fs::read_to_string(&cache).unwrap()).unwrap();
+    hashes["files"][SV][2] = "0".repeat(64).into();
+    fs::write(&cache, hashes.to_string()).unwrap();
+    let err = pc.idle().unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Busy, "{err:#}");
+    assert_eq!(FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap(), before, "nothing published");
+    // The next try reads that piece afresh: nothing really changed, so the sync is the same files (the head may be
+    // written again, as after any session) and no earlier upload is kept.
+    pc.idle().unwrap();
+    let after = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    assert_eq!((after.hash, after.pieces), (before.hash, before.pieces));
+    assert!(FolderRemote(w.remote()).list_superseded("_forever_").unwrap().is_empty());
+}

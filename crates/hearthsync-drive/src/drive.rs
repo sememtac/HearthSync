@@ -17,7 +17,7 @@
 use crate::auth::Tokens;
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
-use hearthsync_core::storage::{Storage, piece_hash, skip_damaged};
+use hearthsync_core::storage::{MAX_RECORD_BYTES, Storage, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
@@ -311,8 +311,9 @@ impl DriveRemote {
     /// A small JSON file in `parent`, parsed; None when it isn't there.
     fn read_json_in<T: serde::de::DeserializeOwned>(&self, parent: &str, name: &str) -> Result<Option<T>> {
         let Some(body) = self.download_in(parent, name)? else { return Ok(None) };
-        let text = body.into_with_config().limit(16 << 20).read_to_string().map_err(|e| {
-            StorageError::new(ErrorKind::Offline, format!("downloading {name}: {e}"))
+        let text = body.into_with_config().limit(MAX_RECORD_BYTES).read_to_string().map_err(|e| match e {
+            ureq::Error::BodyExceedsLimit(_) => StorageError::new(ErrorKind::Damaged, format!("{name} is too large to be HearthSync's")),
+            e => StorageError::new(ErrorKind::Offline, format!("downloading {name}: {e}")),
         })?;
         Ok(Some(serde_json::from_str(&text).map_err(|e| damaged(name, e))?))
     }

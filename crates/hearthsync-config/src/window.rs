@@ -103,6 +103,9 @@ pub struct FlavourView {
     pub enabled: bool,
     pub options: Options,
     pub addons: Vec<String>,
+    /// Addon folders that are links or hold one: HearthSync leaves them alone on this computer.
+    #[serde(default)]
+    pub linked: Vec<String>,
 }
 
 /// What the window and tray show for one flavour.
@@ -237,6 +240,7 @@ mod tests {
                 enabled: true,
                 options: Options::default(),
                 addons: vec!["Details".into()],
+                linked: Vec::new(),
             }],
             ..Default::default()
         };

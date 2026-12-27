@@ -62,7 +62,7 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
 fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a, Message> {
     let Some(edit) = app.edits.flavour(&f.name) else { return space().into() };
     let name = f.name.as_str();
-    let synced = f.addons.iter().filter(|a| !edit.excluded.contains(*a)).count();
+    let synced = f.addons.iter().filter(|a| !edit.excluded.contains(*a) && !f.linked.contains(*a)).count();
     let summary = row![
         text(format!("Choose addons ({synced} of {} synced)", f.addons.len()), Look::inherit(14.0)),
         space().width(Length::Fill),
@@ -115,10 +115,17 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
             border: Border { color: rgb(0x000000), width: theme::px(1.0), radius: 2.0.into() },
             ..Default::default()
         });
-        // Long names are cut short with an ellipsis; the full name shows on hover.
-        let label = row![icon, crate::widgets::Ellipsis::new(addon.as_str(), 14.0, WHITE)].spacing(8).align_y(Alignment::Center);
-        let on = !edit.excluded.contains(addon);
-        tip(container(theme::check(on, label, Some(Message::AddonToggle(name.to_string(), addon.clone())), false)).padding(Padding { top: 2.0, bottom: 2.0, ..Padding::ZERO }), addon)
+        // Long names are cut short with an ellipsis; the full name shows on hover. A linked folder (an addon
+        // developer's working copy, say) is left alone, so it shows unticked and can't be ticked.
+        let linked = f.linked.contains(addon);
+        let label = row![icon, crate::widgets::Ellipsis::new(addon.as_str(), 14.0, faded(WHITE, linked))].spacing(8).align_y(Alignment::Center);
+        let check = if linked {
+            theme::check(false, label, None, true)
+        } else {
+            theme::check(!edit.excluded.contains(addon), label, Some(Message::AddonToggle(name.to_string(), addon.clone())), false)
+        };
+        let hint = if linked { format!("{addon}: a linked folder. HearthSync leaves it alone on this computer.") } else { addon.clone() };
+        tip(container(check).padding(Padding { top: 2.0, bottom: 2.0, ..Padding::ZERO }), hint)
     };
     let left = Column::with_children(shown.iter().take(rows).map(|a| item(a))).width(Length::Fill);
     let right = Column::with_children(shown.iter().skip(rows).map(|a| item(a))).width(Length::Fill);
