@@ -269,6 +269,9 @@ pub enum Message {
     Drag,
     /// Resizing from an edge or corner (the window has no system frame to grab).
     Resize(window::Direction),
+    /// Cmd+H on the Mac: the window goes away until Settings… brings it back.
+    #[cfg(target_os = "macos")]
+    Hide,
     /// The Mac: an edge drag began, the mouse moved, the button came up (`mac::EdgeDrag`).
     #[cfg(target_os = "macos")]
     EdgeDragStarted(Option<mac::EdgeDrag>),
@@ -515,7 +518,10 @@ impl App {
                     // Focusing a minimized window does nothing: it's restored first (on the Mac, shown after Cmd+H).
                     let show = window::minimize(id, false).chain(window::gain_focus(id));
                     #[cfg(target_os = "macos")]
-                    let show = window::run(id, |_| mac::unhide()).discard().chain(show);
+                    let show = window::run(id, |_| mac::unhide())
+                        .discard()
+                        .chain(window::set_mode(id, window::Mode::Windowed))
+                        .chain(show);
                     return show;
                 }
             }
@@ -538,7 +544,13 @@ impl App {
                 self.size = size;
                 let start = self.script.as_ref().map(|_| Task::done(Message::Script(0))).unwrap_or_else(Task::none);
                 #[cfg(target_os = "macos")]
-                let start = start.chain(window::run(id, |w| mac::round_corners(w)).discard());
+                let start = start.chain(
+                    window::run(id, |w| {
+                        mac::round_corners(w);
+                        mac::drop_menu();
+                    })
+                    .discard(),
+                );
                 return Task::batch([window::scale_factor(id).map(Message::Scale), start]);
             }
             Message::Resized(size) => {
@@ -596,6 +608,12 @@ impl App {
             Message::Close => {
                 if let Some(id) = self.window {
                     return window::close(id);
+                }
+            }
+            #[cfg(target_os = "macos")]
+            Message::Hide => {
+                if let Some(id) = self.window {
+                    return window::set_mode(id, window::Mode::Hidden).chain(window::run(id, |_| mac::hide()).discard());
                 }
             }
             Message::PortraitHover(on) => self.portrait_hover = on,
@@ -906,11 +924,16 @@ impl App {
                     key: iced::keyboard::Key::Named(iced::keyboard::key::Named::Escape),
                     ..
                 }) => Some(Message::Escape),
-                // Cmd+W closes a window on the Mac.
+                // The Mac's Cmd+W and Cmd+Q close the window (the app stays in the menu bar); Cmd+H puts it away.
+                #[cfg(target_os = "macos")]
                 iced::Event::Keyboard(iced::keyboard::Event::KeyPressed { key: iced::keyboard::Key::Character(c), modifiers, .. })
-                    if cfg!(target_os = "macos") && modifiers.command() && c.as_str() == "w" =>
+                    if modifiers.command() =>
                 {
-                    Some(Message::Close)
+                    match c.as_str() {
+                        "w" | "q" => Some(Message::Close),
+                        "h" => Some(Message::Hide),
+                        _ => None,
+                    }
                 }
                 _ => None,
             }),

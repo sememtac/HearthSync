@@ -1,5 +1,5 @@
 //! The Mac's touches for a window without a system frame: rounded corners, as a Mac window has, resizing from its
-//! edges, and coming back after Cmd+H hid it.
+//! edges, and Cmd+H.
 
 use iced::window::Direction;
 use objc2::MainThreadMarker;
@@ -104,6 +104,21 @@ impl EdgeDrag {
             window.setFrame_display(frame, true);
         });
         true
+    }
+}
+
+/// Drops the menu the window program gets from winit (About, Hide, Quit): a menu-bar app shows no menu bar, and its
+/// Hide did nothing. Cmd+W, Cmd+H and Cmd+Q are the window's own instead.
+pub fn drop_menu() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).setMainMenu(None);
+    }
+}
+
+/// After Cmd+H has put the window away: the app steps back, so the one before it comes to the front.
+pub fn hide() {
+    if let Some(mtm) = MainThreadMarker::new() {
+        NSApplication::sharedApplication(mtm).hide(None);
     }
 }
 
