@@ -1,21 +1,23 @@
 # HearthSync
 
-Keeps World of Warcraft settings in step between your computers (Windows and macOS), using your own
-storage: Google Drive, OneDrive, Dropbox, iCloud Drive, or any folder another program keeps in sync.
+Keeps World of Warcraft settings and addons in step between your computers, Windows and macOS, through your own
+storage: Google Drive, OneDrive, Dropbox, iCloud Drive, or a shared directory (a network share, a NAS, or a
+directory a sync program keeps in step).
 
-Each machine chooses what it syncs; everything is on by default: `WTF/Account` (every addon's settings,
-each character's enabled addons) and the addon folders, with any addon left out on request. What a machine
-doesn't sync it neither downloads nor drops from the storage, so the other machines keep getting it. `Config.wtf`
-never syncs; it holds each machine's graphics settings.
+**[Download](https://github.com/sememtac/HearthSync/releases/latest)** ·
+[Website](https://sememtac.github.io/HearthSync/) · [Privacy policy](https://sememtac.github.io/HearthSync/privacy.html)
 
-In the storage a sync is a small head file listing its pieces: one zip for the settings and one per addon folder,
-each named by the hash of its files. A session uploads only the pieces that changed (usually just the
-settings), and the other machine downloads only those.
+- **Whoever plays wins.** The computer where WoW starts uploads when you quit; your other computers download
+  while their game is closed.
+- **Your choice of what syncs.** Settings (`WTF/Account`) and addons, for each game client and each computer.
+  What a computer leaves out it neither downloads nor removes from the storage. `Config.wtf` (graphics and
+  sound) never syncs.
+- **One way, if you like.** Make one computer the only source; the others only download.
+- **Nothing lost.** History keeps earlier versions and spare copies, and backups are a click away.
+- **Ask first, if you like.** Approve uploads and downloads in the window, or right from the notification.
+- **Light.** A native settings window; while it's closed, only the tray icon runs. HearthSync updates itself.
 
-Whoever logs in wins: a WoW account can only play on one machine at a time, so the machine where WoW
-starts claims the settings and uploads them when the game exits. The other machines download them while
-their game is closed. A session cut off by a newer login elsewhere is kept in the storage as a superseded copy.
-Every download backs up the local files first, and nothing is ever deleted on the other machine.
+<p align="center"><img src="docs/img/app.jpg" alt="HearthSync's settings window" width="360"></p>
 
 ## Using it
 
