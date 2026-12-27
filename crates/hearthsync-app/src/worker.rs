@@ -60,6 +60,8 @@ pub struct Shared {
     pub busy: AtomicBool,
     /// Where the storage keeps the files, as the user knows it (the Drive folder's current name).
     pub location: Mutex<Option<String>>,
+    /// Each client's linked addon folders, with when they were worked out (`commands::linked_addons`).
+    pub linked: Mutex<HashMap<String, (Instant, Vec<String>)>>,
 }
 
 /// What the worker reports: a status line, notifications, and "the picture changed".

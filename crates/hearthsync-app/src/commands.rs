@@ -10,9 +10,10 @@ use hearthsync_core::pieces;
 use hearthsync_core::storage::Storage;
 use hearthsync_core::sync::{Engine, GC_GRACE};
 use serde_json::{Value, json};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::Sender;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Manager};
 use tauri_plugin_autostart::ManagerExt;
 
@@ -97,9 +98,10 @@ fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
         .map(|(name, f)| {
             let dir = config.flavour_dir(name);
             let addons = dir.as_ref().and_then(|d| game::addon_folders(d).ok()).unwrap_or_default();
+            // Only shown for a client that's on: an off client's addon list can't be opened.
             let linked = match &dir {
-                Some(dir) => addons.iter().filter(|a| pieces::linked(dir, &pieces::addon_key(a))).cloned().collect(),
-                None => Vec::new(),
+                Some(dir) if f.enabled => linked_addons(shared, name, dir, &addons),
+                _ => Vec::new(),
             };
             FlavourView {
                 status: shared.flavours.lock().unwrap().get(name).cloned(),
@@ -285,6 +287,20 @@ fn remove_uploads(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(),
     })?;
     send_msg(app, Msg::Job(Job::Remove, flavour.to_string()));
     Ok(())
+}
+
+/// A client's addon folders that are links or hold one (left alone by the engine), worked out at most every half
+/// minute: finding a link inside means walking every addon folder (thousands of files), and the window asks for
+/// the state a few times a second during a transfer.
+fn linked_addons(shared: &Shared, name: &str, dir: &Path, addons: &[String]) -> Vec<String> {
+    const EVERY: Duration = Duration::from_secs(30);
+    let mut cache = shared.linked.lock().unwrap_or_else(|e| e.into_inner());
+    if let Some((_, linked)) = cache.get(name).filter(|(when, _)| when.elapsed() < EVERY) {
+        return linked.clone();
+    }
+    let linked: Vec<String> = addons.iter().filter(|a| pieces::linked(dir, &pieces::addon_key(a))).cloned().collect();
+    cache.insert(name.to_string(), (Instant::now(), linked.clone()));
+    linked
 }
 
 /// A client's engine on the storage, for a command that reads or changes what's stored there.

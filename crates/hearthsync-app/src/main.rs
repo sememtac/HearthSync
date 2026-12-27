@@ -161,6 +161,7 @@ fn main() {
                 flavours: Mutex::new(Default::default()),
                 busy: Default::default(),
                 location: Default::default(),
+                linked: Default::default(),
             });
             let (tx, rx) = channel();
             app.manage(shared.clone());
