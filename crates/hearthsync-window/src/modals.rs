@@ -1,5 +1,5 @@
 //! Popups over the darkened window: the backup recommendation, History, and the questions before Remove and
-//! before a client's upload is turned off.
+//! before a client's uploads or downloads are turned off.
 
 use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button};
 use crate::{App, Message, when};
@@ -12,8 +12,8 @@ pub fn view(app: &App) -> Option<Element<'_, Message>> {
         remove(app, removing)
     } else if let Some(history) = &app.history {
         history_box(app, history)
-    } else if let Some(flavour) = &app.download_only_ask {
-        download_only(app, flavour)
+    } else if let Some((flavour, field)) = &app.direction_ask {
+        direction(app, flavour, *field)
     } else {
         backup(app)?
     };
@@ -148,20 +148,36 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
     theme::modal_box(body, 560.0)
 }
 
-/// Before a client's upload is turned off on this computer: what download only means.
-fn download_only<'a>(app: &'a App, flavour: &str) -> Element<'a, Message> {
-    let explain = format!(
-        "Changes made on this computer to {} won't be uploaded. It only downloads what your other computers upload, and \
-         each download replaces the changes made here (copies of the replaced files stay on this computer).",
-        app.label(flavour)
-    );
+/// Before a client's uploads or downloads are turned off on this computer: what download only or upload only means.
+fn direction<'a>(app: &'a App, flavour: &str, field: crate::FlavourField) -> Element<'a, Message> {
+    let label = app.label(flavour);
+    let (title, explain, yes) = if field == crate::FlavourField::Upload {
+        (
+            "Stop uploading from this computer?",
+            format!(
+                "Changes made on this computer to {label} won't be uploaded. It only downloads what your other computers \
+                 upload, and each download replaces the changes made here (copies of the replaced files stay on this \
+                 computer)."
+            ),
+            "Download only",
+        )
+    } else {
+        (
+            "Stop downloading to this computer?",
+            format!(
+                "Changes from your other computers to {label} won't be downloaded here. This computer only uploads: its \
+                 uploads replace them, and the changes it didn't take are kept as spare copies in History."
+            ),
+            "Upload only",
+        )
+    };
     let body = column![
-        theme::modal_title("Stop uploading from this computer?"),
+        theme::modal_title(title),
         space().height(8),
         text(explain, Look::new(14.0, MUTED)),
         actions(vec![
-            wow_button("Cancel", Size::Regular, false, Some(Message::DownloadOnlyNo)),
-            wow_button("Download only", Size::Regular, false, Some(Message::DownloadOnlyYes)),
+            wow_button("Cancel", Size::Regular, false, Some(Message::DirectionNo)),
+            wow_button(yes, Size::Regular, false, Some(Message::DirectionYes)),
         ]),
     ];
     theme::modal_box(body, 440.0)

@@ -7,8 +7,8 @@
 //! - What the user does: `fold <section>`, `pick <tile>`, `history <flavour>`, `pick-version <n>`,
 //!   `confirm <flavour> make|load`, `remove <flavour> all|backup`, `addons <flavour>`, `filter <flavour> <text>`,
 //!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`, `sync`, `backup <flavour>`, `confirm-yes`,
-//!   `approve <flavour>`, `upload <flavour>` (its Upload tick), `download-only-yes`, `hold-frame` (no new frames:
-//!   resizing shows how the last one fits).
+//!   `approve <flavour>`, `upload <flavour>` / `download <flavour>` (its Upload / Download tick), `direction-yes`,
+//!   `hold-frame` (no new frames: resizing shows how the last one fits).
 //! - `wait-status <text>` waits (up to a minute) for the header's status line to contain the text.
 
 use crate::{App, Confirm, MAIN, Message, SECTIONS, ipc, sleep};
@@ -87,7 +87,8 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "confirm-yes" => then(app, Message::ConfirmYes),
         "approve" => then(app, Message::Approve(rest)),
         "upload" => then(app, Message::FlavourToggle(rest, crate::FlavourField::Upload)),
-        "download-only-yes" => then(app, Message::DownloadOnlyYes),
+        "download" => then(app, Message::FlavourToggle(rest, crate::FlavourField::Download)),
+        "direction-yes" => then(app, Message::DirectionYes),
         "wait-status" => {
             if app.status.contains(&rest) || app.waited > 120 {
                 app.waited = 0;

@@ -45,12 +45,15 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
     if edit.addons {
         body = body.push(addon_chooser(app, f, dim));
     }
-    body = body.push(theme::check(
-        edit.upload,
-        text("Upload changes made on this computer", Look::new(14.0, faded(WHITE, dim))),
-        toggle(FlavourField::Upload),
-        dim,
-    ));
+    // Which way the client's changes go from here. One way stays on: the other box can't be unticked meanwhile.
+    let direction = |on: bool, label: &'a str, field: FlavourField, locked: bool| -> Element<'a, Message> {
+        let off = dim || locked;
+        let check = theme::check(on, text(label, Look::new(14.0, faded(WHITE, off))), (!off).then(|| Message::FlavourToggle(name.to_string(), field)), off);
+        if locked && !dim { tip(check, "One way stays on. To stop syncing this client here, untick it above.") } else { check }
+    };
+    body = body
+        .push(direction(edit.upload, "Upload changes made on this computer", FlavourField::Upload, !edit.download))
+        .push(direction(edit.download, "Download changes from other computers", FlavourField::Download, !edit.upload));
     column![title, container(body).padding(Padding { top: 5.0, left: 25.0, ..Padding::ZERO })].into()
 }
 

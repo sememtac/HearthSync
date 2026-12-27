@@ -28,9 +28,9 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
             save_settings(app, shared, settings).map(done)
         }
         "set_game_root" => set_game_root(shared, &text("path")?).map(done),
-        "set_upload" => {
-            let upload = args.get("upload").and_then(Value::as_bool).ok_or_else(|| format!("{cmd}: no upload"))?;
-            set_upload(app, shared, &flavour()?, upload).map(done)
+        "set_direction" => {
+            let flag = |key: &str| args.get(key).and_then(Value::as_bool).ok_or_else(|| format!("{cmd}: no {key}"));
+            set_direction(app, shared, &flavour()?, flag("upload")?, flag("download")?).map(done)
         }
         "sign_in" => {
             shared.provider().sign_in().map_err(|e| format!("{e:#}"))?;
@@ -172,12 +172,17 @@ fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
     .map(|_| ())
 }
 
-/// Turns a client's uploads from this computer on or off at once, not with Save: an upload waiting for the
-/// user's OK goes when uploads do (the window asks before turning them off).
-fn set_upload(app: &AppHandle, shared: &Shared, flavour: &str, upload: bool) -> Result<(), String> {
+/// Sets which way a client's changes go from this computer, at once rather than with Save: an upload or download
+/// waiting for the user's OK goes when that direction does (the window asks before turning one off). One way
+/// stays on.
+fn set_direction(app: &AppHandle, shared: &Shared, flavour: &str, upload: bool, download: bool) -> Result<(), String> {
+    if !upload && !download {
+        return Err("Uploads or downloads stay on; to stop syncing this client here, untick it.".into());
+    }
     edit_config(shared, |config| {
         if let Some(f) = config.flavours.get_mut(flavour) {
             f.options.upload = upload;
+            f.options.download = download;
         }
     })?;
     sync_now(app);

@@ -81,7 +81,7 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
     let flavour_dir = args.flavour_dir.context("--flavour-dir is required")?;
     let machine = args.machine.context("--machine is required")?;
     let flavour = flavour_dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    let options = Options { settings: !args.no_settings, addons: !args.no_addons, excluded_addons: args.exclude, upload: true };
+    let options = Options { settings: !args.no_settings, addons: !args.no_addons, excluded_addons: args.exclude, upload: true, download: true };
     let engine = Engine {
         remote,
         flavour,

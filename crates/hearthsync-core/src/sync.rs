@@ -200,6 +200,10 @@ pub struct Options {
     /// download replaces them (keeping copies of the files it replaces).
     #[serde(default = "on")]
     pub upload: bool,
+    /// Off: this machine only uploads. It never downloads the others' changes; its uploads replace them (they're
+    /// kept as spare copies). One of `upload` and `download` stays on.
+    #[serde(default = "on")]
+    pub download: bool,
 }
 
 fn on() -> bool {
@@ -208,7 +212,7 @@ fn on() -> bool {
 
 impl Default for Options {
     fn default() -> Self {
-        Options { settings: true, addons: true, excluded_addons: Vec::new(), upload: true }
+        Options { settings: true, addons: true, excluded_addons: Vec::new(), upload: true, download: true }
     }
 }
 
@@ -273,6 +277,8 @@ pub enum Outcome {
     /// This machine only downloads (`Options::upload` off) and has nothing to download: WoW started here
     /// (`playing`; nothing was claimed), or changes made here stay here.
     DownloadOnly { playing: bool },
+    /// This machine only uploads (`Options::download` off): newer changes `from` another computer aren't taken.
+    UploadOnly { from: String },
 }
 
 #[derive(Serialize, Deserialize, Clone, Copy, Debug, PartialEq)]
@@ -540,7 +546,8 @@ impl<R: Remote> Engine<R> {
             .clone()
             .filter(|s| s.machine.id != self.me.id && marker.remote_hash.as_deref() != Some(s.hash.as_str()));
         let mut taken = 0;
-        if let (None, Some(theirs)) = (&holder, &stale) {
+        // (A computer that only uploads takes nothing: the latest is its files as they are.)
+        if let (None, Some(theirs), true) = (&holder, &stale, self.options.download) {
             for (key, hash) in &theirs.pieces {
                 let untouched = marker.synced.get(key).is_some() && marker.synced.get(key) == local.get(key);
                 if untouched && wanted.get(key).is_some_and(|mine| mine != hash) {
@@ -610,6 +617,9 @@ impl<R: Remote> Engine<R> {
         if game::wow_running(&self.flavour_dir) {
             return Ok(Outcome::Waiting { reason: "WoW is running".into() });
         }
+        if !self.options.upload && !self.options.download {
+            return Ok(Outcome::Waiting { reason: "this computer neither uploads nor downloads".into() });
+        }
         let pending = |action: Action, changes: Vec<String>| Ok(Outcome::Pending { action, changes });
         let mut marker = self.marker()?;
         if marker.session_start.is_some() {
@@ -661,6 +671,14 @@ impl<R: Remote> Engine<R> {
                 None if allow(&Action::Upload) => self.upload_unseen_session(allow),
                 None => pending(Action::Upload, self.upload_changes(&local, &marker, &head)),
             },
+            // This computer only uploads: newer changes from elsewhere aren't taken, and its own replace them
+            // (the session's upload keeps theirs as a spare copy).
+            (false, true) if !self.options.download => Ok(Outcome::UploadOnly { from: remote.machine.name.clone() }),
+            (true, true) if !self.options.download => match open_elsewhere {
+                Some(c) => waiting(c),
+                None if allow(&Action::Upload) => self.upload_unseen_session(allow),
+                None => pending(Action::Upload, self.upload_changes(&local, &marker, &head)),
+            },
             (_, true) if !allow(&download) => {
                 let changes = self.pull_todo(remote, &local, &marker).iter().map(|(k, _)| piece_name(k)).collect();
                 pending(download, changes)
@@ -704,9 +722,9 @@ impl<R: Remote> Engine<R> {
     /// `remote_news` for a head already read.
     pub fn news_in(&self, head: &Head) -> Result<bool> {
         let marker = self.marker()?;
-        Ok(marker.session_start.is_some()
-            || head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref()
-            || overwritten(head, &marker).is_some())
+        // A computer that only uploads has nothing to take from another computer's sync.
+        let newer = self.options.download && head.sync.as_ref().map(|s| s.hash.as_str()) != marker.remote_hash.as_deref();
+        Ok(marker.session_start.is_some() || newer || overwritten(head, &marker).is_some())
     }
 
     /// Puts this computer's last upload back when another computer overwrote it with a head written from a read

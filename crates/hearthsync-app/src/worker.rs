@@ -426,6 +426,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         Outcome::UpToDate => "Up to date".into(),
                         Outcome::DownloadOnly { playing: true } => "Download only: this session isn't uploaded".into(),
                         Outcome::DownloadOnly { playing: false } => "Download only: changes made here aren't uploaded".into(),
+                        Outcome::UploadOnly { from } => format!("Upload only: {from}'s changes aren't downloaded"),
                         Outcome::Waiting { reason } => format!("Waiting: {reason}"),
                         Outcome::Claimed { warnings } => {
                             ui.notify(

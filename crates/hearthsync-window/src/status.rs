@@ -63,8 +63,15 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         let playing = if s.playing_here { "Playing here".to_string() } else { format!("Playing on {}", s.playing_on.as_deref().unwrap_or("")) };
         head = head.push(theme::badge(&playing, MUTED));
     }
-    if !f.options.upload {
-        head = head.push(space().width(6)).push(theme::tip(theme::badge("Download only", MUTED), "This computer doesn't upload this client's changes"));
+    let one_way = if !f.options.upload {
+        Some(("Download only", "This computer doesn't upload this client's changes"))
+    } else if !f.options.download {
+        Some(("Upload only", "This computer doesn't download this client's changes"))
+    } else {
+        None
+    };
+    if let Some((badge, tip_text)) = one_way {
+        head = head.push(space().width(6)).push(theme::tip(theme::badge(badge, MUTED), tip_text));
     }
 
     let last_upload = match (&s.source, s.source_time) {

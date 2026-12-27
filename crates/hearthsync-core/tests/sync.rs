@@ -559,6 +559,58 @@ fn a_download_only_computer_puts_nothing_into_an_empty_storage() {
     assert!(FolderRemote(w.remote()).head("_forever_").unwrap().sync.is_none());
 }
 
+fn upload_only(w: &World, name: &str) -> Engine<FolderRemote> {
+    w.machine_with(name, Options { download: false, ..Options::default() })
+}
+
+#[test]
+fn an_upload_only_computer_takes_nothing_and_its_uploads_replace_the_others() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let mac = upload_only(&w, "Mac");
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = pc");
+    pc.exit().unwrap();
+    assert_eq!(mac.idle().unwrap(), Outcome::UploadOnly { from: "PC".into() });
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"), "nothing taken");
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap();
+    assert!(!mac.news_in(&head).unwrap(), "nothing to take means no news");
+
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }));
+    let names: Vec<String> = FolderRemote(w.remote()).list_superseded("_forever_").unwrap().into_iter().map(|(n, _)| n).collect();
+    assert!(names.iter().any(|n| n.starts_with("PC-")), "the PC's change is kept as a spare copy: {names:?}");
+    assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = mac"));
+}
+
+#[test]
+fn an_upload_only_session_takes_none_of_the_upload_it_replaces() {
+    let w = World::new();
+    let (pc, _) = synced_pair(&w);
+    let mac = upload_only(&w, "Mac");
+    // The PC updates the addon; the Mac plays without touching it. A computer that downloads would take the
+    // PC's addon into its upload; this one uploads its own files as they are.
+    pc.launch().unwrap();
+    write(&pc.flavour_dir, TOC, "## Title: PC's");
+    pc.exit().unwrap();
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert!(matches!(mac.exit().unwrap(), Outcome::Uploaded { .. }));
+    assert!(matches!(pc.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&pc.flavour_dir, TOC).as_deref(), Some("## Title: Mine"), "the Mac's addon, as it was there");
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = mac"));
+}
+
+#[test]
+fn a_computer_with_both_directions_off_does_nothing() {
+    let w = World::new();
+    let (_, _) = synced_pair(&w);
+    let mac = w.machine_with("Mac", Options { upload: false, download: false, ..Options::default() });
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Waiting { .. }));
+}
+
 fn rich_pair(w: &World) -> (Engine<FolderRemote>, Engine<FolderRemote>) {
     let (pc, mac) = (w.machine("PC"), w.machine("Mac"));
     for i in 0..30 {

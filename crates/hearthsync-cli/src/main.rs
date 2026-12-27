@@ -109,8 +109,14 @@ enum ClientChange {
     Disable { client: String },
     /// This computer only downloads this client: changes made here aren't uploaded.
     DownloadOnly { client: String },
-    /// This computer uploads this client's changes again (the default).
+    /// This computer only uploads this client: changes from other computers aren't downloaded.
+    UploadOnly { client: String },
+    /// This computer uploads and downloads this client (the default).
+    Both { client: String },
+    /// This computer uploads this client's changes again.
     Upload { client: String },
+    /// This computer downloads this client's changes again.
+    Download { client: String },
 }
 
 #[derive(Subcommand)]
@@ -268,6 +274,7 @@ fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storag
         "label": flavour_label(flavour),
         "enabled": f.enabled,
         "downloadOnly": !f.options.upload,
+        "uploadOnly": !f.options.download,
         "found": app.config.flavour_dir(flavour).is_some(),
     });
     let (Some(remote), Some(dir)) = (remote, app.config.flavour_dir(flavour)) else { return out };
@@ -354,6 +361,11 @@ fn status(app: &App, client: Option<&str>) -> Res<Value> {
 fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
     match o {
         Outcome::UpToDate => (format!("{label}: up to date"), json!({ "result": "up-to-date" }), false),
+        Outcome::UploadOnly { from } => (
+            format!("{label}: upload only: {from}'s changes aren't downloaded"),
+            json!({ "result": "upload-only", "from": from }),
+            false,
+        ),
         Outcome::DownloadOnly { playing } => (
             format!("{label}: download only: {}", if *playing { "this session isn't uploaded" } else { "changes made here aren't uploaded" }),
             json!({ "result": "download-only", "playing": playing }),
@@ -519,17 +531,27 @@ fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
     if let Some(change) = change {
         app.settings_free()?;
         let name = match &change {
-            ClientChange::Enable { client } | ClientChange::Disable { client } | ClientChange::DownloadOnly { client } | ClientChange::Upload { client } => client,
+            ClientChange::Enable { client }
+            | ClientChange::Disable { client }
+            | ClientChange::DownloadOnly { client }
+            | ClientChange::UploadOnly { client }
+            | ClientChange::Both { client }
+            | ClientChange::Upload { client }
+            | ClientChange::Download { client } => client,
         };
         let flavour = app.client(name)?;
         let f = app.config.flavours.get_mut(&flavour).expect("known client");
+        let (enabled, upload, download) = (f.enabled, f.options.upload, f.options.download);
         let (now, said) = match change {
-            ClientChange::Enable { .. } => ((true, f.options.upload), "on"),
-            ClientChange::Disable { .. } => ((false, f.options.upload), "off"),
-            ClientChange::DownloadOnly { .. } => ((f.enabled, false), "download only on this computer"),
-            ClientChange::Upload { .. } => ((f.enabled, true), "uploads from this computer"),
+            ClientChange::Enable { .. } => ((true, upload, download), "on"),
+            ClientChange::Disable { .. } => ((false, upload, download), "off"),
+            ClientChange::DownloadOnly { .. } => ((enabled, false, true), "download only on this computer"),
+            ClientChange::UploadOnly { .. } => ((enabled, true, false), "upload only on this computer"),
+            ClientChange::Both { .. } => ((enabled, true, true), "uploads and downloads on this computer"),
+            ClientChange::Upload { .. } => ((enabled, true, download), "uploads from this computer"),
+            ClientChange::Download { .. } => ((enabled, upload, true), "downloads to this computer"),
         };
-        (f.enabled, f.options.upload) = now;
+        (f.enabled, f.options.upload, f.options.download) = now;
         app.save()?;
         app.say(&format!("{}: {said}", flavour_label(&flavour)));
     }
@@ -540,13 +562,19 @@ fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
         .map(|(name, f)| {
             json!({ "client": name, "label": flavour_label(name), "enabled": f.enabled, "found": app.config.flavour_dir(name).is_some(),
                     "settings": f.options.settings, "addons": f.options.addons, "excludedAddons": f.options.excluded_addons,
-                    "upload": f.options.upload })
+                    "upload": f.options.upload, "download": f.options.download })
         })
         .collect();
     if !app.json {
         for c in &list {
             let found = if c["found"] == json!(true) { "" } else { " (game directory not found)" };
-            let only = if c["upload"] == json!(false) { ", download only" } else { "" };
+            let only = if c["upload"] == json!(false) {
+                ", download only"
+            } else if c["download"] == json!(false) {
+                ", upload only"
+            } else {
+                ""
+            };
             println!("{:12} {}{only}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
         }
     }

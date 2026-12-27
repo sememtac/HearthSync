@@ -92,6 +92,8 @@ pub enum FlavourField {
     Addons,
     /// Off: this computer only downloads the client.
     Upload,
+    /// Off: this computer only uploads the client.
+    Download,
 }
 
 /// Unsaved choices in the window; Save sends them.
@@ -113,6 +115,7 @@ pub struct FlavourEdit {
     pub addons: bool,
     pub excluded: BTreeSet<String>,
     pub upload: bool,
+    pub download: bool,
     /// The addon chooser: open, and its Search text.
     pub open: bool,
     pub filter: String,
@@ -136,6 +139,7 @@ impl Edits {
                     addons: f.options.addons,
                     excluded: f.options.excluded_addons.iter().cloned().collect(),
                     upload: f.options.upload,
+                    download: f.options.download,
                     open: false,
                     filter: String::new(),
                 })
@@ -161,6 +165,7 @@ impl Edits {
                         addons: f.addons,
                         excluded_addons: f.excluded.iter().cloned().collect(),
                         upload: f.upload,
+                        download: f.download,
                     },
                 })
                 .collect(),
@@ -229,8 +234,8 @@ pub struct App {
     pub backup_later: bool,
     pub history: Option<History>,
     pub removing: Option<Removing>,
-    /// The popup asking before a client's upload is turned off: the client.
-    pub download_only_ask: Option<String>,
+    /// The popup asking before a client's uploads or downloads are turned off: the client, and which.
+    pub direction_ask: Option<(String, FlavourField)>,
     pub saved: bool,
     saved_count: u64,
     /// Unix seconds, for "3 min ago".
@@ -335,8 +340,8 @@ pub enum Message {
     AskRemove(String, bool),
     RemoveYes,
     RemoveNo,
-    DownloadOnlyYes,
-    DownloadOnlyNo,
+    DirectionYes,
+    DirectionNo,
     OpenHistory(String),
     HistoryLoaded(String, Result<Vec<Version>, String>),
     HistoryPick(usize),
@@ -410,7 +415,7 @@ impl App {
             backup_later: false,
             history: None,
             removing: None,
-            download_only_ask: None,
+            direction_ask: None,
             saved: false,
             saved_count: 0,
             now: when::now(),
@@ -637,8 +642,8 @@ impl App {
                     self.removing = None;
                 } else if self.history.is_some() {
                     self.history = None;
-                } else if self.download_only_ask.is_some() {
-                    self.download_only_ask = None;
+                } else if self.direction_ask.is_some() {
+                    self.direction_ask = None;
                 } else if self.folder_edit.is_some() {
                     self.folder_edit = None;
                 }
@@ -754,12 +759,16 @@ impl App {
                 };
                 *value = !*value;
             }
-            // Turning a client's upload off asks first; back on, it's done at once.
-            Message::FlavourToggle(name, FlavourField::Upload) => {
-                if self.edits.flavour(&name).is_some_and(|f| f.upload) {
-                    self.download_only_ask = Some(name);
-                } else {
-                    return self.set_upload(&name, true);
+            // Turning a client's uploads or downloads off asks first (and only while the other way is on: one way
+            // stays on); back on, it's done at once.
+            Message::FlavourToggle(name, field @ (FlavourField::Upload | FlavourField::Download)) => {
+                let Some(f) = self.edits.flavour(&name) else { return Task::none() };
+                let (this, other) = if field == FlavourField::Upload { (f.upload, f.download) } else { (f.download, f.upload) };
+                if !this {
+                    return self.set_direction(&name, field, true);
+                }
+                if other {
+                    self.direction_ask = Some((name, field));
                 }
             }
             Message::FlavourToggle(name, field) => {
@@ -769,16 +778,17 @@ impl App {
                         FlavourField::Settings => &mut f.settings,
                         FlavourField::Addons => &mut f.addons,
                         FlavourField::Upload => &mut f.upload,
+                        FlavourField::Download => &mut f.download,
                     };
                     *value = !*value;
                 }
             }
-            Message::DownloadOnlyYes => {
-                if let Some(name) = self.download_only_ask.take() {
-                    return self.set_upload(&name, false);
+            Message::DirectionYes => {
+                if let Some((name, field)) = self.direction_ask.take() {
+                    return self.set_direction(&name, field, false);
                 }
             }
-            Message::DownloadOnlyNo => self.download_only_ask = None,
+            Message::DirectionNo => self.direction_ask = None,
             Message::AddonToggle(name, addon) => {
                 if let Some(f) = self.edits.flavour_mut(&name) {
                     if !f.excluded.remove(&addon) {
@@ -929,16 +939,20 @@ impl App {
         Task::none()
     }
 
-    /// Turns a client's uploads on or off at once rather than with Save (a waiting upload goes when uploads do): the
-    /// box, the card's badge, and the app's settings.
-    fn set_upload(&mut self, name: &str, upload: bool) -> Task<Message> {
-        if let Some(f) = self.edits.flavour_mut(name) {
-            f.upload = upload;
+    /// Turns a client's uploads or downloads on or off at once rather than with Save (a waiting upload or download
+    /// goes with its direction): the box, the card's badge, and the app's settings.
+    fn set_direction(&mut self, name: &str, field: FlavourField, on: bool) -> Task<Message> {
+        let Some(f) = self.edits.flavour_mut(name) else { return Task::none() };
+        if field == FlavourField::Upload {
+            f.upload = on;
+        } else {
+            f.download = on;
         }
+        let (upload, download) = (f.upload, f.download);
         if let Some(f) = self.state.as_mut().and_then(|s| s.flavours.iter_mut().find(|f| f.name == name)) {
-            f.options.upload = upload;
+            (f.options.upload, f.options.download) = (upload, download);
         }
-        send("set_upload", json!({ "flavour": name, "upload": upload }))
+        send("set_direction", json!({ "flavour": name, "upload": upload, "download": download }))
     }
 
     /// Test scripts: keep the current frame through resizes, to see how it fits another size.
