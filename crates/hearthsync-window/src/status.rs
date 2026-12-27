@@ -2,7 +2,7 @@
 
 use crate::theme::{self, GOLD, Look, MUTED, Size, WHITE, rows, text, tip, wow_button};
 use crate::{App, Click, Confirm, Message, frame, when};
-use hearthsync_config::window::{FlavourStatus, FlavourView, changes_summary};
+use hearthsync_config::window::{FlavourStatus, FlavourView, changes_summary, size_text};
 use hearthsync_core::sync::Step;
 use iced::widget::{Column, column, container, image, mouse_area, row, space};
 use iced::{Alignment, Element, Length, Padding};
@@ -150,21 +150,6 @@ fn progress<'a>(p: &hearthsync_core::sync::Progress) -> Element<'a, Message> {
         part = part.push(space().height(3)).push(rows(&detail, Look::new(12.0, MUTED)));
     }
     part.into()
-}
-
-/// What a held upload or download changes, by count: "settings and 3 addons", "3 addons", "settings".
-/// A size as people read it: "850 KB", "6.6 MB", "175 MB", "1.2 GB".
-pub fn size_text(bytes: u64) -> String {
-    let mb = bytes as f64 / 1e6;
-    if mb >= 1000.0 {
-        format!("{:.1} GB", mb / 1000.0)
-    } else if mb >= 10.0 {
-        format!("{mb:.0} MB")
-    } else if mb >= 0.1 {
-        format!("{mb:.1} MB")
-    } else {
-        format!("{} KB", (bytes as f64 / 1e3).ceil() as u64)
-    }
 }
 
 /// "2 min ago · 175 MB": when, and what it takes up in the storage, where known.

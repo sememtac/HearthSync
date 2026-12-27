@@ -85,10 +85,21 @@ pub struct Version {
     pub settings: bool,
     /// How many addons it holds.
     pub addons: usize,
+    /// What it takes up in bytes: in the storage, or on this computer for a before-download copy. Versions share
+    /// the pieces they have in common, so these don't add up to what the client takes up. None where not known.
+    #[serde(default)]
+    pub size: Option<u64>,
 }
 
 impl Version {
-    fn new<'a>(id: String, kind: VersionKind, computer: String, time: i64, keys: impl Iterator<Item = &'a String>) -> Version {
+    fn new<'a>(
+        id: String,
+        kind: VersionKind,
+        computer: String,
+        time: i64,
+        keys: impl Iterator<Item = &'a String>,
+        size: Option<u64>,
+    ) -> Version {
         let keys: Vec<&String> = keys.collect();
         Version {
             id,
@@ -98,6 +109,7 @@ impl Version {
             parts: keys.iter().map(|k| piece_name(k)).collect(),
             settings: keys.iter().any(|k| k.as_str() == SETTINGS),
             addons: keys.iter().filter(|k| pieces::addon_name(k).is_some()).count(),
+            size,
         }
     }
 }
@@ -350,6 +362,12 @@ fn snapshot_key(file: &str) -> Option<String> {
         Some(name) => pieces::addon_key(name),
         None => stem.to_string(),
     })
+}
+
+/// What a sync takes up in the storage: its pieces' sizes (from `Remote::piece_sizes`) added up. None if one of
+/// them isn't listed.
+fn stored_size(sync: &SyncState, sizes: &BTreeMap<String, u64>) -> Option<u64> {
+    sync.pieces.values().map(|hash| sizes.get(hash).copied()).sum()
 }
 
 /// A piece key as people read it: "settings" or the addon folder's name.
@@ -762,8 +780,7 @@ impl<R: Remote> Engine<R> {
     /// count in both). None where there's no such sync, or a piece's size isn't known.
     pub fn sizes(&self, head: &Head, backup: Option<&SyncState>) -> Result<(Option<u64>, Option<u64>)> {
         let sizes = self.remote.piece_sizes(&self.flavour)?;
-        let total = |sync: &SyncState| sync.pieces.values().map(|hash| sizes.get(hash).copied()).sum::<Option<u64>>();
-        Ok((head.sync.as_ref().and_then(total), backup.and_then(total)))
+        Ok((head.sync.as_ref().and_then(|s| stored_size(s, &sizes)), backup.and_then(|b| stored_size(b, &sizes))))
     }
 
     /// Backs up what this computer syncs, replacing the client's earlier backup. Only pieces Drive doesn't
@@ -791,28 +808,40 @@ impl<R: Remote> Engine<R> {
     /// is getting), then the rest newest first: earlier uploads, spare copies, the backup, and this computer's
     /// files from before each recent download.
     pub fn history(&self) -> Result<Vec<Version>> {
-        let mut out = Vec::new();
+        let mut stored = Vec::new();
         if let Some(latest) = self.remote.head(&self.flavour)?.sync {
-            out.push(Version::new("latest".into(), VersionKind::Latest, latest.machine.name, latest.created_at, latest.pieces.keys()));
+            stored.push(("latest".to_string(), VersionKind::Latest, latest));
         }
         if let Some(backup) = self.remote.get_backup(&self.flavour)? {
-            out.push(Version::new("backup".into(), VersionKind::Backup, backup.machine.name, backup.created_at, backup.pieces.keys()));
+            stored.push(("backup".to_string(), VersionKind::Backup, backup));
         }
         for (name, copy) in self.remote.list_superseded(&self.flavour)? {
             let kind = if name.starts_with(EARLIER_PREFIX) { VersionKind::EarlierUpload } else { VersionKind::SpareCopy };
-            out.push(Version::new(format!("copy:{name}"), kind, copy.machine.name, copy.created_at, copy.pieces.keys()));
+            stored.push((format!("copy:{name}"), kind, copy));
         }
+        // Listed after the versions, so the pieces of any version read above are there (an upload puts its pieces
+        // before its record). Sizes are only shown: without them the history still loads.
+        let sizes = self.remote.piece_sizes(&self.flavour).unwrap_or_default();
+        let mut out: Vec<Version> = stored
+            .into_iter()
+            .map(|(id, kind, sync)| {
+                let size = stored_size(&sync, &sizes);
+                Version::new(id, kind, sync.machine.name, sync.created_at, sync.pieces.keys(), size)
+            })
+            .collect();
         for (dir, time) in self.snapshots()? {
-            let mut keys: Vec<String> = fs::read_dir(&dir)?
+            let mut files: Vec<(String, Option<u64>)> = fs::read_dir(&dir)?
                 .filter_map(|e| e.ok())
-                .filter_map(|e| snapshot_key(&e.file_name().to_string_lossy()))
+                .filter_map(|e| Some((snapshot_key(&e.file_name().to_string_lossy())?, e.metadata().ok().map(|m| m.len()))))
                 .collect();
-            if keys.is_empty() {
+            if files.is_empty() {
                 continue;
             }
-            keys.sort();
+            files.sort();
+            let size = files.iter().map(|(_, len)| *len).sum();
             let name = dir.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            out.push(Version::new(format!("local:{name}"), VersionKind::BeforeDownload, self.me.name.clone(), time, keys.iter()));
+            let keys = files.iter().map(|(key, _)| key);
+            out.push(Version::new(format!("local:{name}"), VersionKind::BeforeDownload, self.me.name.clone(), time, keys, size));
         }
         // The latest first whatever its time (a download's snapshot is taken after it), then newest first.
         out.sort_by_key(|v| (v.kind != VersionKind::Latest, std::cmp::Reverse(v.time)));

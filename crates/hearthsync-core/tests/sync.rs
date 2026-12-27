@@ -834,3 +834,31 @@ fn history_puts_the_latest_first_and_counts_what_each_version_holds() {
     assert!(history[0].settings && history[0].addons == 1, "{:?}", history[0]);
     assert!(history[1].settings && history[1].addons == 0, "{:?}", history[1]);
 }
+
+#[test]
+fn history_shows_what_each_version_takes_up() {
+    use hearthsync_core::sync::VersionKind;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap(); // the first upload is kept as an earlier upload
+    mac.idle().unwrap(); // and the Mac keeps its files from before the download
+    let pieces = w.remote().join("_forever_").join("pieces");
+    let remote = FolderRemote(w.remote());
+    let stored = |hashes: Vec<String>| hashes.iter().map(|h| fs::metadata(pieces.join(format!("{h}.zip"))).unwrap().len()).sum::<u64>();
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let (name, earlier) = remote.list_superseded("_forever_").unwrap().into_iter().find(|(n, _)| n.starts_with("upload.")).unwrap();
+    let snapshot = fs::read_dir(mac.data_dir.join("backups")).unwrap().next().unwrap().unwrap().path();
+    let on_disk: u64 = fs::read_dir(&snapshot).unwrap().map(|e| e.unwrap().metadata().unwrap().len()).sum();
+
+    let size = |kind: VersionKind| mac.history().unwrap().into_iter().find(|v| v.kind == kind).unwrap().size;
+    assert_eq!(size(VersionKind::Latest), Some(stored(latest.pieces.values().cloned().collect())));
+    let copy = mac.history().unwrap().into_iter().find(|v| v.id == format!("copy:{name}")).unwrap();
+    assert_eq!((copy.kind, copy.size), (VersionKind::EarlierUpload, Some(stored(earlier.pieces.values().cloned().collect()))));
+    assert_eq!(size(VersionKind::BeforeDownload), Some(on_disk));
+
+    // A piece the storage doesn't list leaves its versions' sizes unknown, and the history still loads.
+    fs::remove_file(pieces.join(format!("{}.zip", latest.pieces["settings"]))).unwrap();
+    assert_eq!(size(VersionKind::Latest), None);
+    assert_eq!(size(VersionKind::BeforeDownload), Some(on_disk));
+}

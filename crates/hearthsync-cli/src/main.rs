@@ -10,6 +10,7 @@ mod dev;
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
+use hearthsync_config::window::size_text;
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
 use hearthsync_core::storage::Provider;
@@ -452,7 +453,8 @@ fn history(app: &App, client: &str) -> Res<Value> {
                 (true, _) => format!("settings and {addons}"),
                 (false, _) => format!("{addons}, no settings"),
             };
-            println!("{:44} {:16} {:12} {:12} {holds}", v.id, kind, v.computer, ago(v.time));
+            let size = v.size.map(size_text).unwrap_or_default();
+            println!("{:44} {:16} {:12} {:12} {size:>8}  {holds}", v.id, kind, v.computer, ago(v.time));
         }
     }
     Ok(json!({ "client": flavour, "versions": versions }))

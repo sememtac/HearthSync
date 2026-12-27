@@ -1,8 +1,9 @@
 //! Popups over the darkened window: the backup recommendation, History, and the questions before Remove and
 //! before a client's uploads or downloads are turned off.
 
-use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button};
+use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button, wow_button_width};
 use crate::{App, Message, when};
+use hearthsync_config::window::size_text;
 use hearthsync_core::sync::VersionKind;
 use iced::widget::{Column, center, column, container, opaque, row, scrollable, space};
 use iced::{Alignment, Background, Element, Length, Padding};
@@ -115,11 +116,16 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
                     Look::new(13.0, MUTED),
                 ),
             ];
-            let mut line = row![container(info).width(Length::Fill)].spacing(8).align_y(Alignment::Center);
-            if v.kind != VersionKind::Latest {
-                line = line.push(wow_button("Load", Size::Small, false, Some(Message::HistoryPick(i))));
-            }
-            list_row(line)
+            // Then what it takes up, in a column kept straight by every row's Load button (or the room for one)
+            // being as wide.
+            const LOAD_WIDTH: f32 = 56.0;
+            let load = if v.kind == VersionKind::Latest {
+                space().width(LOAD_WIDTH).into()
+            } else {
+                wow_button_width("Load", Size::Small, false, Some(Message::HistoryPick(i)), Some(LOAD_WIDTH))
+            };
+            let size = text(v.size.map(size_text).unwrap_or_default(), Look::new(13.0, MUTED));
+            list_row(row![container(info).width(Length::Fill), size, load].spacing(8).align_y(Alignment::Center))
         }));
         body = body.push(container(scrollable(list).direction(theme::scroll_direction()).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
         if let Some(v) = history.pick.and_then(|i| versions.get(i)) {

@@ -172,6 +172,20 @@ pub fn changes_summary(names: &[String]) -> String {
         .join(" and ")
 }
 
+/// A size as people read it: "85 KB", "6.6 MB", "175 MB", "1.2 GB".
+pub fn size_text(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb >= 1000.0 {
+        format!("{:.1} GB", mb / 1000.0)
+    } else if mb >= 10.0 {
+        format!("{mb:.0} MB")
+    } else if mb >= 0.1 {
+        format!("{mb:.1} MB")
+    } else {
+        format!("{} KB", (bytes as f64 / 1e3).ceil() as u64)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -184,6 +198,14 @@ mod tests {
         assert_eq!(changes_summary(&names(&["WeakAuras"])), "1 addon");
         assert_eq!(changes_summary(&names(&["settings"])), "settings");
         assert_eq!(changes_summary(&[]), "");
+    }
+
+    #[test]
+    fn sizes_read_in_kb_mb_and_gb() {
+        assert_eq!(size_text(84_500), "85 KB");
+        assert_eq!(size_text(6_600_000), "6.6 MB");
+        assert_eq!(size_text(170_100_000), "170 MB");
+        assert_eq!(size_text(1_240_000_000), "1.2 GB");
     }
 
     #[test]
