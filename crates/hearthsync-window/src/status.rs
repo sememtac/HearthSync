@@ -1,21 +1,21 @@
 //! The header's status line, the portrait, and the Status section: a card per synced client.
 
-use crate::theme::{self, GOLD, GREEN, Look, MUTED, Size, WHITE, rows, text, tip, wow_button};
+use crate::theme::{self, GOLD, Look, MUTED, Size, WHITE, rows, text, tip, wow_button};
 use crate::{App, Click, Confirm, Message, frame, when};
 use hearthsync_config::window::{FlavourStatus, FlavourView};
 use hearthsync_core::sync::Step;
 use iced::widget::{Column, column, container, image, mouse_area, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
-/// The worker's line reads "Forever: Up to date · source: Mac (playing)"; the header shows the source on its own
-/// row.
+/// The worker's line reads "Forever: Up to date · playing on Mac"; the header shows where the game is played on its
+/// own row.
 pub fn header(app: &App) -> Element<'_, Message> {
-    let (what, source) = app.status.split_once(" · ").unwrap_or((app.status.as_str(), ""));
+    let (what, playing) = app.status.split_once(" · ").unwrap_or((app.status.as_str(), ""));
     let mut lines = column![text(what, Look::new(13.0, WHITE))];
-    if !source.is_empty() {
-        let mut chars = source.chars();
-        let source: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
-        lines = lines.push(container(text(source, Look::new(12.0, MUTED))).padding(Padding { top: 1.0, ..Padding::ZERO }));
+    if !playing.is_empty() {
+        let mut chars = playing.chars();
+        let playing: String = chars.next().map(|c| c.to_uppercase().chain(chars).collect()).unwrap_or_default();
+        lines = lines.push(container(text(playing, Look::new(12.0, MUTED))).padding(Padding { top: 1.0, ..Padding::ZERO }));
     }
     lines.into()
 }
@@ -58,13 +58,10 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         head = head.push(icon).push(space().width(7));
     }
     head = head.push(text(&f.label, Look::new(15.0, GOLD))).push(space().width(Length::Fill));
-    // Whoever is playing now is the source; otherwise whoever uploaded last.
-    if s.playing_here || s.playing_on.is_some() || s.source_is_me {
-        head = head.push(theme::badge("Source", GREEN));
-    }
+    // Where the game is being played, if anywhere (who uploaded last is the line below).
     if s.playing_here || s.playing_on.is_some() {
         let playing = if s.playing_here { "Playing here".to_string() } else { format!("Playing on {}", s.playing_on.as_deref().unwrap_or("")) };
-        head = head.push(space().width(4)).push(theme::badge(&playing, MUTED));
+        head = head.push(theme::badge(&playing, MUTED));
     }
 
     let last_upload = match (&s.source, s.source_time) {

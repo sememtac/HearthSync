@@ -533,17 +533,15 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 }
                 read_head(&mut status, &head, &config, now_running);
             }
-            // Whoever is playing now is the source; otherwise whoever uploaded last.
-            let source = if status.playing_here {
-                " · source: this computer".to_string()
+            // Where the game is being played, if anywhere: that computer's settings are the ones that count.
+            let playing = if status.playing_here {
+                " · playing here".to_string()
             } else if let Some(other) = &status.playing_on {
-                format!(" · source: {other} (playing)")
-            } else if status.source_is_me {
-                " · source: this computer".to_string()
+                format!(" · playing on {other}")
             } else {
-                status.source.as_ref().map(|s| format!(" · latest from {s}")).unwrap_or_default()
+                String::new()
             };
-            set_status(format!("{label}: {}{source}", status.text));
+            set_status(format!("{label}: {}{playing}", status.text));
             shared.flavours.lock().unwrap().insert(name.clone(), status);
             ui.changed();
         }

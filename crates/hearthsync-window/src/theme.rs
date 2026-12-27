@@ -350,7 +350,7 @@ pub fn card<'a>(content: impl Into<Element<'a, Message>>) -> Element<'a, Message
     )
 }
 
-/// The small tag at a card's top right ("Source", "Playing here").
+/// The small tag at a card's top right ("Playing here", "Playing on Mac").
 pub fn badge<'a>(label: &str, color: Color) -> Element<'a, Message> {
     container(text(label, Look::new(12.0, color)))
         .padding(pad(0.0, 7.0, 0.0, 7.0, 1.0))
