@@ -37,6 +37,16 @@ jobs:
       - uses: swatinem/rust-cache@v2
       - run: cargo test -p hearthsync-core
       - run: npm install -g @tauri-apps/cli@^2
+      # The long compile comes before the Azure login below: signing asks that login for a token, which no longer
+      # works once a build has taken too long (16 minutes did). The release step then only bundles and signs.
+      # Only a head start: if this build fails, the release step's own build says why.
+      - if: matrix.os == 'windows-latest'
+        continue-on-error: true
+        working-directory: crates/hearthsync-app
+        env:
+          HEARTHSYNC_CLIENT_ID: ${{ secrets.HEARTHSYNC_CLIENT_ID }}
+          HEARTHSYNC_CLIENT_SECRET: ${{ secrets.HEARTHSYNC_CLIENT_SECRET }}
+        run: tauri build --no-bundle
       # Windows binaries are signed with Azure Artifact Signing (scripts/sign-windows.ps1) as this login:
       # GitHub's OIDC token, trusted by the "HearthSync GitHub signing" app registration. No secret involved.
       - if: matrix.os == 'windows-latest'
