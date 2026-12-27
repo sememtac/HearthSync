@@ -32,13 +32,16 @@ jobs:
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      # Third-party actions are pinned to commits, and the Tauri CLI to a version: this job holds the update-signing
+      # key, so a moved tag or a new package release can't change what runs here.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # the stable branch; the toolchain is named below
         with:
+          toolchain: stable
           targets: ${{ matrix.targets }}
-      - uses: swatinem/rust-cache@v2
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
       - run: cargo test -p hearthsync-core
-      - run: npm install -g @tauri-apps/cli@^2
+      - run: npm install -g @tauri-apps/cli@2.13.1
       # The long compile comes before the Azure login below: signing asks that login for a token, which no longer
       # works once a build has taken too long (16 minutes did). The release step then only bundles and signs.
       # Only a head start: if this build fails, the release step's own build says why.
@@ -52,12 +55,12 @@ jobs:
       # Windows binaries are signed with Azure Artifact Signing (scripts/sign-windows.ps1) as this login:
       # GitHub's OIDC token, trusted by the "HearthSync GitHub signing" app registration. No secret involved.
       - if: matrix.os == 'windows-latest'
-        uses: azure/login@v2
+        uses: azure/login@514eba5804f0f7e4d1ff10eb33856fe14bc5f3f2 # v2.3.2
         with:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
-      - uses: tauri-apps/tauri-action@v0
+      - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           HEARTHSYNC_CLIENT_ID: ${{ secrets.HEARTHSYNC_CLIENT_ID }}
