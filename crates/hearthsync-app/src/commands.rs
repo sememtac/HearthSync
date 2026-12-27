@@ -155,7 +155,10 @@ fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> 
         }
     })?;
     let autolaunch = app.autolaunch();
-    let _ = if settings.autostart { autolaunch.enable() } else { autolaunch.disable() };
+    // Only when the choice changes: writing it points it at whichever copy of the app is running, a test build too.
+    if autolaunch.is_enabled().ok() != Some(settings.autostart) {
+        let _ = if settings.autostart { autolaunch.enable() } else { autolaunch.disable() };
+    }
     sync_now(app);
     Ok(())
 }
