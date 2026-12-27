@@ -87,7 +87,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
     let tiles = Row::with_children(tiles.iter().map(|(id, name)| tile(id, name, *id == chosen))).spacing(8).height(96.4 + 2.0 * theme::px(1.0));
     let provider = app.storage_name();
 
-    let mut body = column![text("Keep your settings in", Look::new(14.0, MUTED)), space().height(6), tiles, space().height(10)];
+    let mut body = column![text("Choose your storage provider", Look::new(14.0, MUTED)), space().height(6), tiles, space().height(10)];
     if chosen == "folder" {
         let path = state.folder_path.as_ref().map(|p| p.display().to_string()).unwrap_or_else(|| "No directory chosen".into());
         body = body
