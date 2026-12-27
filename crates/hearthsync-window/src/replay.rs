@@ -7,7 +7,7 @@
 //! - What the user does: `fold <section>`, `pick <tile>`, `history <flavour>`, `pick-version <n>`,
 //!   `confirm <flavour> make|load`, `remove <flavour> all|backup`, `addons <flavour>`, `filter <flavour> <text>`,
 //!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`, `sync`, `backup <flavour>`, `confirm-yes`,
-//!   `approve <flavour>`.
+//!   `approve <flavour>`, `hold-frame` (no new frames: resizing shows how the last one fits).
 //! - `wait-status <text>` waits (up to a minute) for the header's status line to contain the text.
 
 use crate::{App, Confirm, MAIN, Message, SECTIONS, ipc, sleep};
@@ -77,6 +77,10 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "hover-portrait" => then(app, Message::PortraitHover(true)),
         "save" => then(app, Message::Save),
         "escape" => then(app, Message::Escape),
+        "hold-frame" => {
+            app.hold_frame();
+            next
+        }
         "sync" => then(app, Message::SyncNow),
         "backup" => then(app, Message::Ask(rest, Confirm::Make)),
         "confirm-yes" => then(app, Message::ConfirmYes),

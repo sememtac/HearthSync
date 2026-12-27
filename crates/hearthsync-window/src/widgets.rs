@@ -107,30 +107,67 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Repaint {
     }
 }
 
-/// Images at fixed places in the window, drawn pixel for pixel in one layer: the painted frame's pieces.
+/// The painted frame's pieces, drawn in one layer: pixel for pixel in a window of the size they were painted for,
+/// fitted to its edges (and smoothed) in one of another size, while a new frame is painted. With `on_size`, it also
+/// asks for a frame for the size it's drawn at, should the window's own resize messages not have arrived (Windows
+/// holds them during an edge drag while the window keeps redrawing).
 pub struct Decor {
-    pieces: Vec<(iced::advanced::image::Handle, Rectangle)>,
-    /// Drawn at another size than painted for (a resize in progress): smoothed, not pixel for pixel.
-    smooth: bool,
+    pieces: Vec<crate::frame::Piece>,
+    painted: Size,
+    on_size: Option<fn(Size) -> Message>,
 }
 
 impl Decor {
-    pub fn new(pieces: Vec<(iced::advanced::image::Handle, Rectangle)>) -> Self {
-        Decor { pieces, smooth: false }
+    pub fn new(pieces: Vec<crate::frame::Piece>, painted: Size) -> Self {
+        Decor { pieces, painted, on_size: None }
     }
 
-    pub fn smooth(self) -> Self {
-        Decor { smooth: true, ..self }
+    pub fn on_size(self, on_size: fn(Size) -> Message) -> Self {
+        Decor { on_size: Some(on_size), ..self }
     }
 }
 
+/// The size `Decor` last asked a frame for.
+#[derive(Default)]
+struct DecorState {
+    asked: Option<Size>,
+}
+
 impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
+    fn tag(&self) -> tree::Tag {
+        tree::Tag::of::<DecorState>()
+    }
+
+    fn state(&self) -> tree::State {
+        tree::State::new(DecorState::default())
+    }
+
     fn size(&self) -> Size<Length> {
         Size::new(Length::Fill, Length::Fill)
     }
 
     fn layout(&mut self, _tree: &mut Tree, _renderer: &iced::Renderer, limits: &layout::Limits) -> layout::Node {
         layout::Node::new(limits.max())
+    }
+
+    fn update(
+        &mut self,
+        tree: &mut Tree,
+        _event: &Event,
+        layout: Layout<'_>,
+        _cursor: mouse::Cursor,
+        _renderer: &iced::Renderer,
+        _clipboard: &mut dyn Clipboard,
+        shell: &mut Shell<'_, Message>,
+        _viewport: &Rectangle,
+    ) {
+        let Some(on_size) = self.on_size else { return };
+        let size = layout.bounds().size();
+        let state = tree.state.downcast_mut::<DecorState>();
+        if size != self.painted && state.asked != Some(size) {
+            state.asked = Some(size);
+            shell.publish(on_size(size));
+        }
     }
 
     fn draw(
@@ -144,12 +181,14 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Decor {
         viewport: &Rectangle,
     ) {
         use iced::advanced::image::{FilterMethod, Image, Renderer as _};
-        let origin = layout.position();
-        for (handle, bounds) in &self.pieces {
-            let mut image = Image::new(handle.clone());
-            image.filter_method = if self.smooth { FilterMethod::Linear } else { FilterMethod::Nearest };
-            image.snap = !self.smooth;
-            renderer.draw_image(image, *bounds + Vector::new(origin.x, origin.y), *viewport);
+        let bounds = layout.bounds();
+        for piece in &self.pieces {
+            let place = piece.place(self.painted, bounds.size());
+            let exact = place.size() == piece.rect.size();
+            let mut image = Image::new(piece.image.clone());
+            image.filter_method = if exact { FilterMethod::Nearest } else { FilterMethod::Linear };
+            image.snap = exact;
+            renderer.draw_image(image, place + Vector::new(bounds.x, bounds.y), *viewport);
         }
     }
 }

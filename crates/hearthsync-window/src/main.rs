@@ -819,6 +819,11 @@ impl App {
         Task::none()
     }
 
+    /// Test scripts: keep the current frame through resizes, to see how it fits another size.
+    pub fn hold_frame(&mut self) {
+        self.painting = true;
+    }
+
     pub fn status_of(&self, name: &str) -> Option<&hearthsync_config::window::FlavourStatus> {
         self.state.as_ref()?.flavours.iter().find(|f| f.name == name)?.status.as_ref()
     }
@@ -902,12 +907,9 @@ impl App {
             container(main).padding(Padding { right: 5.0, ..Padding::ZERO }).height(Length::Fill),
             settings::footer(self),
         ];
-        // While a resize waits for its frame, the last one stretches over the window, without the rim strips,
-        // which would be out of place (the portrait corner stays where it is).
-        let fresh = self.frame.as_ref().is_some_and(|f| f.size == self.size);
+        // Painted for the window's size; while a resize waits for its new frame, the pieces keep to their edges.
         let base: Element<'_, Message> = match &self.frame {
-            Some(frame) if fresh => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, frame.size))]).into(),
-            Some(frame) => widgets::Decor::new(vec![(frame.base.clone(), iced::Rectangle::new(iced::Point::ORIGIN, self.size))]).smooth().into(),
+            Some(frame) => widgets::Decor::new(frame.base.clone(), frame.size).on_size(Message::Resized).into(),
             None => container(space()).width(Length::Fill).height(Length::Fill).style(|_| container::Style {
                 background: Some(iced::Background::Color(theme::BODY)),
                 ..Default::default()
@@ -920,8 +922,7 @@ impl App {
             _ => frame.top.first().cloned(),
         };
         let top: Element<'_, Message> = match &self.frame {
-            Some(frame) if fresh => widgets::Decor::new(corner(frame).into_iter().chain(frame.top.iter().skip(1).cloned()).collect()).into(),
-            Some(frame) => widgets::Decor::new(corner(frame).into_iter().collect()).into(),
+            Some(frame) => widgets::Decor::new(corner(frame).into_iter().chain(frame.top.iter().skip(1).cloned()).collect(), frame.size).into(),
             None => space().into(),
         };
         let mut layers = vec![base, content.into(), top, status::portrait(self), resize_edges(), Element::new(widgets::Repaint)];

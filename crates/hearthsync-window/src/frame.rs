@@ -26,14 +26,54 @@ const CORNER: (f32, f32) = (92.0, 84.0);
 pub const PORTRAIT: (f32, f32, f32) = (36.0, 36.0, 33.0);
 
 pub struct Frame {
+    /// The window size it was painted for.
     pub size: Size,
     pub scale: f32,
-    /// Behind the contents.
-    pub base: image::Handle,
-    /// Above the contents: the rim, in strips along the edges, and the portrait's corner (first).
-    pub top: Vec<(image::Handle, Rectangle)>,
+    /// Behind the contents: the title strip and header band, the body, the footer.
+    pub base: Vec<Piece>,
+    /// Above the contents: the portrait's corner (first), then the rim in strips along the edges.
+    pub top: Vec<Piece>,
     /// The portrait's corner under the mouse: its ring gold, the badge still above it.
-    pub corner_hover: Option<(image::Handle, Rectangle)>,
+    pub corner_hover: Option<Piece>,
+}
+
+/// Where a piece goes in a window of another size than the frame was painted for (while the next frame is being
+/// painted): it keeps to its edge and stretches along it, so the bands keep their height and the rim stays whole.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Fit {
+    Corner,
+    Top,
+    Bottom,
+    Left,
+    Right,
+    Fill,
+}
+
+#[derive(Clone, Debug)]
+pub struct Piece {
+    pub image: image::Handle,
+    /// Its place in the window it was painted for.
+    pub rect: Rectangle,
+    pub fit: Fit,
+}
+
+impl Piece {
+    /// Its place in a window `window` large, the frame having been painted for `painted`.
+    pub fn place(&self, painted: Size, window: Size) -> Rectangle {
+        let r = self.rect;
+        // How far it stops short of the right and bottom edges, kept as it stretches.
+        let (right, bottom) = (painted.width - (r.x + r.width), painted.height - (r.y + r.height));
+        let wide = |r: Rectangle| Rectangle { width: (window.width - r.x - right).max(0.0), ..r };
+        let tall = |r: Rectangle| Rectangle { height: (window.height - r.y - bottom).max(0.0), ..r };
+        match self.fit {
+            Fit::Corner => r,
+            Fit::Top => wide(r),
+            Fit::Bottom => Rectangle { y: window.height - bottom - r.height, ..wide(r) },
+            Fit::Left => tall(r),
+            Fit::Right => Rectangle { x: window.width - right - r.width, ..tall(r) },
+            Fit::Fill => tall(wide(r)),
+        }
+    }
 }
 
 pub fn paint(size: Size, scale: f32) -> Frame {
@@ -45,19 +85,25 @@ pub fn paint(size: Size, scale: f32) -> Frame {
     top.portrait(false);
     hover.portrait(true);
     let (w, h) = (size.width, size.height);
-    let pieces = [
-        (0.0, 0.0, CORNER.0, CORNER.1),
-        (CORNER.0, 0.0, w - CORNER.0, REACH),
-        (0.0, CORNER.1, REACH, h - CORNER.1 - REACH),
-        (w - REACH, REACH, REACH, h - 2.0 * REACH),
-        (0.0, h - REACH, w, REACH),
+    // The title strip and header band with the band's shadow; the footer with the black line above it.
+    let (head, foot) = (TITLE + HEADBAND + 12.0, footer() + 1.0);
+    let bands = [(0.0, 0.0, w, head, Fit::Top), (0.0, head, w, h - head - foot, Fit::Fill), (0.0, h - foot, w, foot, Fit::Bottom)];
+    let strips = [
+        (0.0, 0.0, CORNER.0, CORNER.1, Fit::Corner),
+        (CORNER.0, 0.0, w - CORNER.0, REACH, Fit::Top),
+        (0.0, CORNER.1, REACH, h - CORNER.1 - REACH, Fit::Left),
+        (w - REACH, REACH, REACH, h - 2.0 * REACH, Fit::Right),
+        (0.0, h - REACH, w, REACH, Fit::Bottom),
     ];
+    let cut = |canvas: &Canvas, (x, y, pw, ph, fit): (f32, f32, f32, f32, Fit)| {
+        canvas.handle(Some((x, y, pw, ph))).map(|(image, rect)| Piece { image, rect, fit })
+    };
     Frame {
         size,
         scale,
-        base: base.handle(None).expect("the frame's pixmap").0,
-        top: pieces.iter().filter_map(|&(x, y, pw, ph)| top.handle(Some((x, y, pw, ph)))).collect(),
-        corner_hover: hover.handle(Some(pieces[0])),
+        base: bands.into_iter().filter_map(|b| cut(&base, b)).collect(),
+        top: strips.into_iter().filter_map(|s| cut(&top, s)).collect(),
+        corner_hover: cut(&hover, strips[0]),
     }
 }
 
