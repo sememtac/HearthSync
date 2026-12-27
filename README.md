@@ -12,7 +12,8 @@ directory a sync program keeps in step).
 - **Your choice of what syncs.** Settings (`WTF/Account`) and addons, for each game client and each computer.
   What a computer leaves out it neither downloads nor removes from the storage. `Config.wtf` (graphics and
   sound) never syncs.
-- **One way, if you like.** Make one computer the only source; the others only download.
+- **You choose the direction.** By default every computer uploads its changes and downloads the others'. For
+  any game client, a computer can instead only download or only upload.
 - **Nothing lost.** History keeps earlier versions and spare copies, and backups are a click away.
 - **Ask first, if you like.** Approve uploads and downloads in the window, or right from the notification.
 - **Light.** A native settings window; while it's closed, only the tray icon runs. HearthSync updates itself.
@@ -84,9 +85,16 @@ waits for your OK: Download or Upload in its window, or on the notification it s
 opens the window). `hearthsync-cli sync --dry-run` shows the same without changing anything. On macOS the
 notification's button shows when you point at it, or always with HearthSync's notifications set to Alerts.
 
-**One way only.** Untick "Upload changes made on this computer" under a client, and that computer only downloads
-it: changes made there aren't uploaded (and it doesn't count as playing), and each download replaces them, keeping
-copies of the replaced files on that computer. Leave it ticked on one computer to make that one the only source.
+**Direction.** Each computer chooses which way each client's changes go, with two boxes under the client:
+
+- both ticked (the default): it uploads its changes and downloads the other computers';
+- "Upload changes made on this computer" unticked: it only downloads. Changes made there aren't uploaded (and it
+  doesn't count as playing), and each download replaces them, keeping copies of the replaced files on that
+  computer;
+- "Download changes from other computers" unticked: it only uploads. Changes from the other computers aren't
+  downloaded there; its uploads replace them, and the changes it didn't take are kept as spare copies.
+
+One box always stays ticked.
 
 ## Command line
 
@@ -104,7 +112,7 @@ records, so the two always agree; they take turns, never syncing at once.
     hearthsync-cli remove-backup <client> --yes  # delete the backup
     hearthsync-cli download-instead <client> --yes  # much smaller settings held? get the latest instead
     hearthsync-cli remove <client> --yes         # delete everything uploaded for the client
-    hearthsync-cli clients [enable|disable|download-only|upload <client>]
+    hearthsync-cli clients [enable|disable|both|download-only|upload-only <client>]
     hearthsync-cli storage [set <provider> [--dir <directory>]]
     hearthsync-cli sign-in | sign-out
 
