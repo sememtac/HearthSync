@@ -49,11 +49,11 @@ impl Job {
     pub fn waiting(&self) -> &'static str {
         match self {
             Job::Backup => "Waiting to back up",
-            Job::Restore => "Waiting to load the backup",
-            Job::Remove => "Waiting to remove the uploaded files",
-            Job::RemoveBackup => "Waiting to remove the backup",
-            Job::KeepRemote => "Waiting to download the latest",
-            Job::RestoreVersion(_) => "Waiting to load that version",
+            Job::Restore => "Waiting to load backup",
+            Job::Remove => "Waiting to remove uploaded files",
+            Job::RemoveBackup => "Waiting to remove backup",
+            Job::KeepRemote => "Waiting to download latest",
+            Job::RestoreVersion(_) => "Waiting to load version",
         }
     }
 
@@ -61,11 +61,11 @@ impl Job {
     pub fn cancelled(&self) -> &'static str {
         match self {
             Job::Backup => "Backup cancelled",
-            Job::Restore => "Loading the backup cancelled",
-            Job::Remove => "Removing the uploaded files cancelled",
-            Job::RemoveBackup => "Removing the backup cancelled",
+            Job::Restore => "Loading backup cancelled",
+            Job::Remove => "Removing uploaded files cancelled",
+            Job::RemoveBackup => "Removing backup cancelled",
             Job::KeepRemote => "Download cancelled",
-            Job::RestoreVersion(_) => "Loading that version cancelled",
+            Job::RestoreVersion(_) => "Loading version cancelled",
         }
     }
 }
@@ -181,8 +181,8 @@ fn cancellable<T>(request: &Arc<AtomicBool>, call: impl FnOnce() -> anyhow::Resu
 fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
     let name = provider.name();
     match errors::kind_of(e) {
-        ErrorKind::Offline => Failure { text: "Offline; will retry".into(), notify: None, back_off: true },
-        ErrorKind::Busy => Failure { text: format!("{name} is busy; will retry"), notify: None, back_off: true },
+        ErrorKind::Offline => Failure { text: "Offline, retrying".into(), notify: None, back_off: true },
+        ErrorKind::Busy => Failure { text: format!("{name} is busy, retrying"), notify: None, back_off: true },
         ErrorKind::SignedOut => {
             let _ = provider.sign_out();
             Failure {
@@ -193,7 +193,7 @@ fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
         }
         ErrorKind::Full => Failure {
             text: format!("{name} is full"),
-            notify: Some(format!("{name} is full. Free up space and HearthSync carries on.")),
+            notify: Some(format!("{name} is full. Free up space for HearthSync to continue.")),
             back_off: true,
         },
         ErrorKind::Damaged => Failure {
@@ -504,26 +504,26 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             let cancelled = kind.cancelled();
             // Not cleared first: a Cancel pressed while the job waited stops it at once.
             let (what, done) = match kind {
-                Job::Backup => ("Couldn't back up", cancellable(&request, || engine.backup()).map(|_| {
+                Job::Backup => ("Could not back up", cancellable(&request, || engine.backup()).map(|_| {
                     ("Backed up".to_string(), "Backed up this computer's files.".to_string())
                 })),
-                Job::Restore => ("Couldn't load the backup", cancellable(&request, || engine.restore()).map(|b| {
+                Job::Restore => ("Could not load backup", cancellable(&request, || engine.restore()).map(|b| {
                     let from = b.machine.name;
-                    (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
+                    (format!("Loaded backup from {from}"), format!("Loaded backup from {from}. Changes will be propagated."))
                 })),
-                Job::Remove => ("Couldn't remove the files", cancellable(&request, || engine.remove_uploads()).map(|()| {
+                Job::Remove => ("Could not remove files", cancellable(&request, || engine.remove_uploads()).map(|()| {
                     // The storage may be empty for this client again: the backup popup may come back.
                     suggested = false;
-                    ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
+                    ("Uploaded files removed".to_string(), format!("Removed uploaded files from {}.", provider.name()))
                 })),
-                Job::RestoreVersion(id) => ("Couldn't load that version", cancellable(&request, || engine.restore_version(&id)).map(|v| {
-                    (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
+                Job::RestoreVersion(id) => ("Could not load that version", cancellable(&request, || engine.restore_version(&id)).map(|v| {
+                    (format!("Loaded version from {}", v.computer), format!("Loaded version from {}. Changes will be propagated.", v.computer))
                 })),
-                Job::KeepRemote => ("Couldn't download the latest", cancellable(&request, || engine.keep_remote()).map(|_| {
-                    ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
+                Job::KeepRemote => ("Could not download latest", cancellable(&request, || engine.keep_remote()).map(|_| {
+                    ("Downloaded latest".to_string(), "Downloaded latest settings. A copy of current session's data was made.".to_string())
                 })),
-                Job::RemoveBackup => ("Couldn't remove the backup", cancellable(&request, || engine.remove_backup()).map(|()| {
-                    ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
+                Job::RemoveBackup => ("Could not remove backup", cancellable(&request, || engine.remove_backup()).map(|()| {
+                    ("Backup removed".to_string(), format!("Removed backup from {}.", provider.name()))
                 })),
             };
             drop(syncing);
@@ -629,7 +629,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             None => {}
             Some(Err(_)) if stopped => {
                 held = true;
-                status.text = "Sync cancelled. Sync now starts it again".into();
+                status.text = "Sync cancelled. Click Sync now to restart".into();
             }
             Some(Ok(outcome)) => {
                 announced_error = None;
@@ -649,23 +649,23 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 }
                 status.text = match outcome {
                     Outcome::UpToDate => "Up to date".into(),
-                    Outcome::DownloadOnly { playing: true } => "Download only: this session isn't uploaded".into(),
-                    Outcome::DownloadOnly { playing: false } => "Download only: changes made here aren't uploaded".into(),
-                    Outcome::UploadOnly { from } => format!("Upload only: {from}'s changes aren't downloaded"),
+                    Outcome::DownloadOnly { playing: true } => "Download only: this session is not uploaded".into(),
+                    Outcome::DownloadOnly { playing: false } => "Download only: changes made here are not uploaded".into(),
+                    Outcome::UploadOnly { from } => format!("Upload only: {from}'s changes are not downloaded"),
                     Outcome::Waiting { reason } => format!("Waiting: {reason}"),
                     Outcome::Claimed { warnings } => {
                         ui.notify(&title, "Source: this computer. Settings upload when you quit WoW.");
                         for warning in warnings {
                             ui.notify(&title, &warning);
                         }
-                        "Playing here; uploads when you quit WoW".into()
+                        "Playing here. Data will upload when you quit WoW".into()
                     }
                     Outcome::Uploaded { pieces } => {
                         ui.notify(&title, &format!("Uploaded from {me}. Safe to play elsewhere."));
                         format!("Uploaded ({pieces} changed)")
                     }
                     Outcome::Superseded { by } => {
-                        ui.notify(&title, &format!("{by} logged in; this session was kept as a spare copy."));
+                        ui.notify(&title, &format!("{by} logged in. A copy of current session's data was made."));
                         format!("{by} took over")
                     }
                     Outcome::Pulled { from, pieces } => {
@@ -719,7 +719,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 };
             }
             Some(Err(e)) => {
-                let mut failure = describe(&e, "Couldn't sync", provider.as_ref());
+                let mut failure = describe(&e, "Could not sync", provider.as_ref());
                 if errors::kind_of(&e) == ErrorKind::Busy {
                     if busy_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_NOTICE_AFTER {
                         failure.notify = Some(format!("Still waiting: {e:#}"));
@@ -759,7 +759,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 && seen_claim.replace(claim.session_start) != Some(claim.session_start)
                 && !now_running
             {
-                ui.notify(&title, &format!("{} is playing. Its settings arrive when it quits.", claim.machine.name));
+                ui.notify(&title, &format!("{} is playing. Settings will sync when it quits.", claim.machine.name));
             }
             read_head(&mut status, &head, &config, now_running);
         }
@@ -778,7 +778,7 @@ fn cancel_job<U: Ui>(job: &mut Option<Job>, flavour: &str, shared: &Shared, ui: 
     if let Some(status) = shared.flavours.lock().unwrap().get_mut(flavour) {
         status.queued = None;
     }
-    ui.notify(&format!("HearthSync: {}", flavour_label(flavour)), "Couldn't do that now: syncing is paused, signed out or off for this client.");
+    ui.notify(&format!("HearthSync: {}", flavour_label(flavour)), "Could not do that now: syncing is paused, signed out or off for this client.");
     // The window lets its buttons be pressed again.
     ui.changed();
 }

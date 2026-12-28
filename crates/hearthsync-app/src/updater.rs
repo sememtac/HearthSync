@@ -48,7 +48,7 @@ fn safe_to_restart(shared: &Shared) -> bool {
 }
 
 fn waits_for_wow(version: &str) -> String {
-    format!("HearthSync {version} is ready. It will install when you quit WoW.")
+    format!("HearthSync {version} is ready. Installation will start when you quit WoW.")
 }
 
 fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error> {
@@ -73,7 +73,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         }
         Err(e) => {
             if manual {
-                notify(app, &format!("Couldn't check for updates: {e}"));
+                notify(app, &format!("Could not check for updates: {e}"));
             }
             return;
         }
@@ -102,7 +102,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         Ok(None) => *WAITING.lock().unwrap() = None,
         Err(e) => {
             *WAITING.lock().unwrap() = None;
-            notify(app, &format!("Update didn't install: {e}"));
+            notify(app, &format!("Update did not install: {e}"));
         }
     }
 }

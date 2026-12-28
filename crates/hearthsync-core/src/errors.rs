@@ -39,10 +39,10 @@ impl StorageError {
 impl fmt::Display for StorageError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let what = match self.kind {
-            ErrorKind::Offline => "Can't reach the storage",
+            ErrorKind::Offline => "Cannot reach storage",
             ErrorKind::SignedOut => "Signed out",
             ErrorKind::Full => "Storage is full",
-            ErrorKind::Busy => "The storage is busy",
+            ErrorKind::Busy => "Storage is busy",
             ErrorKind::NotFound => "Not found",
             ErrorKind::Damaged => "A sync file is damaged",
             ErrorKind::Cancelled => "Cancelled",

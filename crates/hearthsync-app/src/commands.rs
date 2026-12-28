@@ -243,7 +243,7 @@ fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> 
 fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
     let root = PathBuf::from(path);
     if game::flavours(&root).map(|f| f.is_empty()).unwrap_or(true) {
-        return Err("No game directories (_retail_, _classic_, …) in that directory.".into());
+        return Err("Game directories not found (_retail_, _classic_, …) in specified path.".into());
     }
     edit_config(shared, |config| {
         config.game_root = Some(root);
@@ -257,7 +257,7 @@ fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
 /// stays on.
 fn set_direction(app: &AppHandle, shared: &Shared, flavour: &str, upload: bool, download: bool) -> Result<(), String> {
     if !upload && !download {
-        return Err("Uploads or downloads stay on; to stop syncing this client here, untick it.".into());
+        return Err("Uploads or downloads must stay enabled. Uncheck the client to stop syncing it.".into());
     }
     edit_config(shared, |config| {
         if let Some(f) = config.flavours.get_mut(flavour) {
@@ -301,7 +301,7 @@ fn set_storage(app: &AppHandle, shared: &Shared, provider: &str, folder: Option<
     }
     let folder = folder.filter(|_| provider == "folder");
     if let Some(folder) = folder.as_ref().filter(|f| !f.is_dir()) {
-        return Err(format!("{} isn't a directory", folder.display()));
+        return Err(format!("{} is not a directory", folder.display()));
     }
     let config = edit_config(shared, |config| {
         if folder.is_some() {
@@ -366,7 +366,7 @@ fn linked_addons(shared: &Shared, name: &str, dir: &Path, addons: &[String]) -> 
 /// A client's engine on the storage, for a command that reads or changes what's stored there.
 fn engine<'a>(shared: &Shared, storage: &'a dyn Storage, flavour: String) -> Result<Engine<&'a dyn Storage>, String> {
     let config = shared.config.lock().unwrap().clone();
-    let flavour_dir = config.flavour_dir(&flavour).ok_or_else(|| "its game directory isn't there".to_string())?;
+    let flavour_dir = config.flavour_dir(&flavour).ok_or_else(|| "Game directory not found".to_string())?;
     let options = config.flavours.get(&flavour).map(|f| f.options.clone()).unwrap_or_default();
     Ok(Engine {
         remote: storage,

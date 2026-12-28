@@ -45,7 +45,7 @@ fn not_a_link(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => bail!(StorageError::new(
             ErrorKind::Damaged,
-            format!("{} is a link, which HearthSync's storage never holds", path.display())
+            format!("{} is a link; HearthSync never stores links", path.display())
         )),
         Ok(_) => Ok(()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
@@ -104,7 +104,7 @@ fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
 /// through a link: one could point HearthSync at another file on this computer, a device that never ends, or a
 /// pipe that never answers.
 fn open_file(path: &Path) -> Result<Option<fs::File>> {
-    let refused = || StorageError::new(ErrorKind::Damaged, format!("{} isn't a plain file, as HearthSync's are", path.display()));
+    let refused = || StorageError::new(ErrorKind::Damaged, format!("{} is not a plain file.", path.display()));
     match fs::symlink_metadata(path) {
         Ok(meta) if !meta.is_file() => bail!(refused()),
         Ok(_) => {}
@@ -230,7 +230,7 @@ impl FolderRemote {
     /// folder on the way, from the HearthSync folder down, is a link.
     fn dir(&self, path: &str, sub: &str) -> Result<PathBuf> {
         if self.0.parent().is_some_and(|chosen| !chosen.is_dir()) {
-            bail!(StorageError::new(ErrorKind::NotFound, format!("can't reach {}", self.0.display())));
+            bail!(StorageError::new(ErrorKind::NotFound, format!("cannot reach {}", self.0.display())));
         }
         let mut dir = self.0.clone();
         not_a_link(&dir)?;
@@ -290,7 +290,7 @@ impl Remote for FolderRemote {
         let Some(mut from) = open_file(&src)? else {
             not_evicted(&src)?;
             // The head can arrive before its pieces: wait for the sync program rather than calling it lost.
-            bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the directory")));
+            bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into directory")));
         };
         // The file opened is what's read, whatever is put under its name meanwhile.
         let copy = identity(&from.metadata().map_err(|e| read_error(&src, e))?);
@@ -410,7 +410,7 @@ impl Provider for SyncedFolder {
         match &self.folder {
             None => Some("choose a directory".into()),
             // A network share that's offline or not mounted looks the same as a missing folder.
-            Some(folder) if !folder.is_dir() => Some(format!("can't reach {}", folder.display())),
+            Some(folder) if !folder.is_dir() => Some(format!("cannot reach {}", folder.display())),
             Some(_) => None,
         }
     }

@@ -334,7 +334,7 @@ pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<String> {
 /// every other computer would refuse it.
 fn build_within(flavour_dir: &Path, key: &str, out: &Path, limits: &Limits, most: u64) -> Result<String> {
     let what = addon_name(key).unwrap_or("WTF/Account");
-    let too_large = || anyhow::anyhow!("{what} is too large to sync: no other computer would take it");
+    let too_large = || anyhow::anyhow!("{what} is too large to sync.");
     let part = out.with_extension("part");
     let files = files(flavour_dir, key)?;
     if files.len() > limits.files {
@@ -445,9 +445,9 @@ fn check<R: Read + Seek>(piece: Local<R>, key: &str, hash: &str, limits: &Limits
     let unreadable = |e: &dyn std::fmt::Display| anyhow::anyhow!("reading piece {key} on this computer: {e}");
     let zip_error = |e: zip::result::ZipError| match &e {
         zip::result::ZipError::Io(io) if local(io) => unreadable(&e),
-        _ => bad(format!("isn't readable ({e})")).into(),
+        _ => bad(format!("is not readable ({e})")).into(),
     };
-    let io_error = |e: std::io::Error| if local(&e) { unreadable(&e) } else { bad(format!("isn't readable ({e})")).into() };
+    let io_error = |e: std::io::Error| if local(&e) { unreadable(&e) } else { bad(format!("is not readable ({e})")).into() };
     let mut zip = zip::ZipArchive::new(piece).map_err(zip_error)?;
     if zip.len() > limits.files {
         return Err(bad(format!("holds more than {} files", limits.files)).into());
@@ -459,7 +459,7 @@ fn check<R: Read + Seek>(piece: Local<R>, key: &str, hash: &str, limits: &Limits
         if entry.is_dir() {
             continue;
         }
-        let name = entry.name().map_err(|e| bad(format!("isn't readable ({e})")))?.into_owned();
+        let name = entry.name().map_err(|e| bad(format!("is not readable ({e})")))?.into_owned();
         let mut file = Sha256::new();
         let mut buf = vec![0u8; 1 << 16];
         loop {
@@ -479,7 +479,7 @@ fn check<R: Read + Seek>(piece: Local<R>, key: &str, hash: &str, limits: &Limits
         all.update([b'\n']);
     }
     if hex::encode(all.finalize()) != hash {
-        return Err(bad("doesn't match its name".into()).into());
+        return Err(bad("does not match its name".into()).into());
     }
     Ok(())
 }
@@ -500,7 +500,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     let prefix = prefix(key)?;
     let dir = dir_of(flavour_dir, &prefix);
     if key != SETTINGS && is_link(&dir) {
-        bail!("{} is a link: HearthSync leaves it alone", addon_name(key).unwrap_or(key));
+        bail!("{} is a link: skipped", addon_name(key).unwrap_or(key));
     }
     let mut zip = zip::ZipArchive::new(fs::File::open(piece)?)?;
     if zip.len() > limits.files {
@@ -513,7 +513,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             continue;
         }
         if !inside(&name, &prefix) {
-            bail!("piece {key} has a file it can't put in {prefix}: {name}");
+            bail!("piece {key} has a file it cannot put in {prefix}: {name}");
         }
         entries.push((i, name));
     }
@@ -581,12 +581,12 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         return Err(e.context(format!("unpacking {name}")));
     }
     if dir.exists() {
-        fs::rename(&dir, &old).with_context(|| format!("moving the old {name} aside"))?;
+        fs::rename(&dir, &old).with_context(|| format!("moving old {name} aside"))?;
     }
     if let Err(e) = fs::rename(&staging, &dir) {
         let _ = fs::rename(&old, &dir);
         let _ = fs::remove_dir_all(&staging);
-        return Err(anyhow::Error::from(e).context(format!("putting the new {name} in place")));
+        return Err(anyhow::Error::from(e).context(format!("putting new {name} in place")));
     }
     let _ = fs::remove_dir_all(&old);
     Ok(())

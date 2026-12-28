@@ -79,7 +79,7 @@ impl OAuth {
         for (k, v) in self.extra {
             query.append_pair(k, v);
         }
-        open::that(format!("{}?{}", self.auth_uri, query.finish())).context("opening the browser")?;
+        open::that(format!("{}?{}", self.auth_uri, query.finish())).context("opening browser")?;
 
         let (mut stream, _) = listener.accept()?;
         let mut request_line = String::new();
@@ -94,7 +94,7 @@ impl OAuth {
         let page = if ok {
             format!("Signed in to {} for HearthSync. You can close this tab.", self.name)
         } else {
-            "HearthSync sign-in didn't complete. You can close this tab and try again.".to_string()
+            "HearthSync sign-in did not complete. You can close this tab and try again.".to_string()
         };
         write!(
             stream,

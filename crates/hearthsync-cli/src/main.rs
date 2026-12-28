@@ -22,8 +22,7 @@ use std::process::ExitCode;
 use std::sync::Arc;
 
 #[derive(Parser)]
-#[command(name = "hearthsync-cli", version, about = "HearthSync from the command line: sync World of Warcraft \
-settings and addons through the app's storage. Works on the HearthSync app's own settings and sign-ins.")]
+#[command(name = "hearthsync-cli", version, about = "HearthSync from command line: sync World of Warcraft settings and addons through the app's storage. Works on the HearthSync app's own settings and sign-ins.")]
 struct Cli {
     /// Print the result as JSON (on stdout); progress and messages stay off.
     #[arg(long, global = true)]
@@ -174,7 +173,7 @@ impl App {
         let text = match std::fs::read_to_string(&path) {
             Ok(text) => text,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                return Err(Stop::NotSetUp("HearthSync isn't set up on this computer: open the app once first".into()));
+                return Err(Stop::NotSetUp("HearthSync is not set up on this computer: open the app once first".into()));
             }
             Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", path.display())).into()),
         };
@@ -203,7 +202,7 @@ impl App {
     /// Settings changes need the app closed: it keeps the settings in memory and would write over them.
     fn settings_free(&self) -> Res<()> {
         if hearthsync_config::app_running(&self.data_dir) {
-            return Err(Stop::NotYet("the HearthSync app is running: change this in its window, or quit it first".into()));
+            return Err(Stop::NotYet("HearthSync app is running: change this in its window, or quit it first".into()));
         }
         Ok(())
     }
@@ -238,7 +237,7 @@ impl App {
         let flavour_dir = self
             .config
             .flavour_dir(flavour)
-            .ok_or_else(|| Stop::NotSetUp(format!("{}: its game directory isn't there", flavour_label(flavour))))?;
+            .ok_or_else(|| Stop::NotSetUp(format!("{}: game directory not found", flavour_label(flavour))))?;
         let options = self.config.flavours.get(flavour).map(|f| f.options.clone()).unwrap_or_default();
         let label = flavour_label(flavour);
         // Progress only for someone watching a terminal: scripts and agents get the result alone.
@@ -374,12 +373,12 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
     match o {
         Outcome::UpToDate => (format!("{label}: up to date"), json!({ "result": "up-to-date" }), false),
         Outcome::UploadOnly { from } => (
-            format!("{label}: upload only: {from}'s changes aren't downloaded"),
+            format!("{label}: upload only: {from}'s changes are not downloaded"),
             json!({ "result": "upload-only", "from": from }),
             false,
         ),
         Outcome::DownloadOnly { playing } => (
-            format!("{label}: download only: {}", if *playing { "this session isn't uploaded" } else { "changes made here aren't uploaded" }),
+            format!("{label}: download only: {}", if *playing { "this session is not uploaded" } else { "changes made here are not uploaded" }),
             json!({ "result": "download-only", "playing": playing }),
             false,
         ),
@@ -483,7 +482,7 @@ fn history(app: &App, client: &str, keep: Option<&str>) -> Res<Value> {
 
 fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
     if !app.config.reviewed {
-        return Err(Stop::NotSetUp("choose what to sync in the HearthSync window first".into()));
+        return Err(Stop::NotSetUp("choose what to sync in HearthSync settings first".into()));
     }
     let remote = app.storage()?;
     let _lock = app.lock()?;
@@ -514,7 +513,7 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
         let why = match what {
             "restore" => "overwrites this computer's files (the version it replaces is kept)",
             "download-instead" => "overwrites this computer's files (its session is kept as a spare copy)",
-            _ => "deletes files and can't be undone",
+            _ => "deletes files and cannot be undone",
         };
         return Err(Stop::NotYet(format!("{what} {why}: run again with --yes")));
     }
@@ -530,11 +529,11 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
         "restore" => match version {
             Some(id) => {
                 let v = app.engine(&*remote, &flavour)?.restore_version(id)?;
-                format!("{label}: loaded the version from {} ({id}); your other computers get it next", v.computer)
+                format!("{label}: loaded the version from {} ({id}). Changes will be propagated.", v.computer)
             }
             None => {
                 let from = app.engine(&*remote, &flavour)?.restore()?.machine.name;
-                format!("{label}: loaded the backup from {from}; your other computers get it next")
+                format!("{label}: loaded the backup from {from}. Changes will be propagated.")
             }
         },
         "remove-backup" => {

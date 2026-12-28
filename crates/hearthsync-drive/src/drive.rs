@@ -165,7 +165,7 @@ impl DriveRemote {
 
     /// What a search finds, oldest first, a page at a time and never past `storage::MAX_LISTED`.
     fn query(&self, query: &str) -> Result<Vec<FileRef>> {
-        storage::list_pages("a folder on Google Drive", storage::MAX_LISTED, |page| {
+        storage::list_pages("a directory on Google Drive", storage::MAX_LISTED, |page| {
             let list: FileList = self
                 .send("listing files", |agent, auth| {
                     let mut request = agent
@@ -201,7 +201,7 @@ impl DriveRemote {
         let id = if let Some(f) = self.query(&tagged)?.into_iter().next() {
             f.id
         } else if let Some(f) = self.query(&by_name)?.into_iter().next() {
-            self.send("tagging the directory", |agent, auth| {
+            self.send("tagging directory", |agent, auth| {
                 agent
                     .patch(format!("{API}/{}", f.id))
                     .header("Authorization", auth)
@@ -210,7 +210,7 @@ impl DriveRemote {
             f.id
         } else {
             let created: FileRef = self
-                .send("creating the directory", |agent, auth| {
+                .send("creating directory", |agent, auth| {
                     agent.post(API).header("Authorization", auth).query("fields", "id").send_json(serde_json::json!({
                         "name": FOLDER_NAME,
                         "mimeType": FOLDER_MIME,
@@ -237,7 +237,7 @@ impl DriveRemote {
         let read = || -> Result<Named> {
             let id = self.folder()?;
             Ok(self
-                .send("reading the directory", |agent, auth| {
+                .send("reading directory", |agent, auth| {
                     agent.get(format!("{API}/{id}")).header("Authorization", auth).query("fields", "name,trashed").call()
                 })?
                 .body_mut()
@@ -260,10 +260,10 @@ impl DriveRemote {
     pub fn rename_folder(&self, name: &str) -> Result<()> {
         let name = name.trim();
         if name.is_empty() || name.len() > 100 {
-            anyhow::bail!("The directory name must be 1 to 100 characters.");
+            anyhow::bail!("Directory name must be 1 to 100 characters.");
         }
         let id = self.folder()?;
-        self.send("renaming the directory", |agent, auth| {
+        self.send("renaming directory", |agent, auth| {
             agent.patch(format!("{API}/{id}")).header("Authorization", auth).send_json(serde_json::json!({ "name": name }))
         })?;
         Ok(())

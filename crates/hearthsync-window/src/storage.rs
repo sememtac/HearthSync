@@ -39,7 +39,7 @@ fn tile<'a>(id: &str, name: &str, chosen: bool) -> Element<'a, Message> {
     ]
     .spacing(6)
     .align_x(Alignment::Center);
-    let hint = if id == "folder" { "Keep settings in a directory all your computers can reach, like a network share".to_string() } else { format!("Keep settings in {name}") };
+    let hint = if id == "folder" { "Store settings in a directory all your devices can reach, such as a network share".to_string() } else { format!("Store settings in {name}") };
     let face = button(content)
         .padding(theme::pad(10.0, 6.0, 8.0, 6.0, 1.0))
         .width(Length::Fill)
@@ -100,12 +100,12 @@ pub fn section(app: &App) -> Element<'_, Message> {
                 .align_y(Alignment::Center),
             )
             .push(space().height(6))
-            .push(text("Pick a directory all your computers can reach, such as network share or NAS.", Look::new(13.0, MUTED)))
+            .push(text("Select a directory all your devices can reach, such as a network share or NAS.", Look::new(13.0, MUTED)))
             .push(space().height(8));
     }
     if app.storage_hint {
         body = body.push(text(
-            "Switching storage doesn't move your files: new storage starts empty, initial backup is offered.",
+            "Switching storage will not affect your files. You may perform initial backup in new empty storage.",
             Look::new(13.0, MUTED),
         ));
         body = body.push(space().height(8));
@@ -124,7 +124,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
     } else if state.signed_in {
         "Signed in.".into()
     } else {
-        format!("Sign in to keep settings on your own {provider}. HearthSync sees only files it creates.")
+        format!("Sign in to store settings on {provider}.")
     };
     let has_account = !account.is_empty();
     if has_account {

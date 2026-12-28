@@ -86,9 +86,9 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         head = head.push(theme::badge(&playing, MUTED));
     }
     let one_way = if !f.options.upload {
-        Some(("Download only", "This computer doesn't upload this client's changes"))
+        Some(("Download only", "This computer will not upload client's changes"))
     } else if !f.options.download {
-        Some(("Upload only", "This computer doesn't download this client's changes"))
+        Some(("Upload only", "This computer will not download client's changes"))
     } else {
         None
     };
@@ -111,7 +111,7 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         Element::from(space().width(Length::Fill))
     } else {
         let line = s.queued.as_deref().unwrap_or(&s.text);
-        let color = if line.starts_with("Couldn't") { theme::ERROR } else { MUTED };
+        let color = if line.starts_with("Could not") { theme::ERROR } else { MUTED };
         container(text(line, Look::new(14.0, color))).padding(Padding { top: 2.0, ..Padding::ZERO }).width(Length::Fill).into()
     });
     if !busy {
@@ -291,7 +291,7 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
         String::new()
     };
     let made = rows(&made, Look::new(12.0, MUTED));
-    let made = if s.backup_size.is_some() { tip(made, "The size is what the backup takes up in your storage, zipped") } else { made };
+    let made = if s.backup_size.is_some() { tip(made, "Size of zipped backup data in your storage") } else { made };
     let mut line = row![container(made).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     line = line.push(wow_button("Back up", Size::Small, false, (!busy).then(|| Message::Ask(name.to_string(), Confirm::Make))));
     line = line.push(tip(wow_button("Load backup", Size::Small, false, (!load_blocked).then(|| Message::Ask(name.to_string(), Confirm::Load))), load_hint));

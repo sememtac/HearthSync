@@ -77,7 +77,7 @@ pub fn open(app: &AppHandle) {
         Ok(child) => child,
         Err(e) => {
             use tauri_plugin_notification::NotificationExt;
-            let body = format!("Couldn't open the settings window ({}): {e}", exe.display());
+            let body = format!("Could not open settings window ({}): {e}", exe.display());
             let _ = app.notification().builder().title("HearthSync").body(body).show();
             return;
         }

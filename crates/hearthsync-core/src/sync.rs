@@ -119,15 +119,15 @@ impl TryFrom<UncheckedSync> for SyncState {
 
     fn try_from(s: UncheckedSync) -> Result<SyncState, String> {
         if !is_hash(&s.hash) {
-            return Err(format!("{:?} isn't a sync's hash", s.hash));
+            return Err(format!("{:?} is not a sync's hash", s.hash));
         }
         if let Some((key, hash)) = s.pieces.iter().find(|(key, hash)| !pieces::is_key(key) || !is_hash(hash)) {
-            return Err(format!("{key:?} at {hash:?} isn't a piece"));
+            return Err(format!("{key:?} at {hash:?} is not a piece"));
         }
         // Changes are noticed by the sync's hash, so it has to be the hash of these pieces: a record whose pieces
         // were swapped under an old hash would otherwise look unchanged.
         if s.hash != pieces::sync_hash(&s.pieces) {
-            return Err(format!("{:?} isn't the hash of its pieces", s.hash));
+            return Err(format!("{:?} is not the hash of its pieces", s.hash));
         }
         if s.machine.id.chars().count() > MACHINE_FIELD_MAX || s.machine.name.chars().count() > MACHINE_FIELD_MAX {
             return Err("its computer's id or name is far longer than HearthSync's".into());
@@ -665,7 +665,7 @@ impl<R: Remote> Engine<R> {
             // stops the upload before anything is published, and the next scan reads that piece afresh.
             if pieces::build(&self.flavour_dir, key, &file)? != **hash {
                 HashCache::forget(&self.data_file("hashes.json"), key)?;
-                let why = format!("{} changed while being uploaded; trying again", piece_name(key));
+                let why = format!("{} changed while being uploaded. Retrying", piece_name(key));
                 bail!(StorageError::new(ErrorKind::Busy, why));
             }
             let bytes = |done, total| self.report(Step::Uploading, i + 1, todo.len(), key, done, total);
@@ -709,15 +709,15 @@ impl<R: Remote> Engine<R> {
             Ok(true) => checked,
             // Rare (a storage that gave no version for the copy): nothing removed, and nothing to wait for.
             Ok(false) if copy.0.is_none() => checked.context(format!(
-                "the storage can't tell this copy of {} from another, so it's left there: remove {}/pieces/{hash}.zip by hand",
+                "storage cannot tell this copy of {} from another. Skipping: remove {}/pieces/{hash}.zip by hand",
                 piece_name(key),
                 self.flavour
             )),
             Ok(false) => bail!(StorageError::new(
                 ErrorKind::Busy,
-                format!("{} was damaged, and another copy has arrived since; trying that one", piece_name(key))
+                format!("{} was damaged, and another copy has arrived since. Retrying", piece_name(key))
             )),
-            Err(e) => Err(e.context(format!("{} is damaged, and couldn't be removed from the storage", piece_name(key)))),
+            Err(e) => Err(e.context(format!("{} is damaged. Could not be removed from storage", piece_name(key)))),
         }
     }
 
@@ -799,14 +799,14 @@ impl<R: Remote> Engine<R> {
         if let Some(sync) = &head.sync {
             if marker.remote_hash.as_deref() != Some(sync.hash.as_str()) && sync.machine.id != self.me.id {
                 warnings.push(format!(
-                    "{}'s newer settings hadn't downloaded yet: when you quit, this session replaces them and theirs are kept as a spare copy",
+                    "{}'s newer settings are not downloaded. When you quit, they will be replaced and a copy of them kept.",
                     sync.machine.name
                 ));
             }
         }
         if let Some(c) = &head.claim {
             if !c.released && c.machine.id != self.me.id {
-                warnings.push(format!("{}'s session wasn't uploaded; it will be kept as a spare copy", c.machine.name));
+                warnings.push(format!("{}'s session was not uploaded. A copy of it will be kept.", c.machine.name));
             }
         }
         let start = now();
@@ -969,7 +969,7 @@ impl<R: Remote> Engine<R> {
                 return Ok(Outcome::UpToDate);
             }
             if !self.options.upload {
-                return Ok(Outcome::Waiting { reason: "nothing uploaded yet, and this computer only downloads".into() });
+                return Ok(Outcome::Waiting { reason: "nothing uploaded yet. This computer only downloads".into() });
             }
             if allow(&Action::Upload) {
                 return self.upload_unseen_session(allow);
@@ -1211,7 +1211,7 @@ impl<R: Remote> Engine<R> {
         }
         let head = self.remote.head(&self.flavour)?;
         if let Some(c) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id) {
-            bail!("{} is playing; load it after it quits", c.machine.name);
+            bail!("{} is playing. Load after it quits", c.machine.name);
         }
         Ok(())
     }
@@ -1249,7 +1249,7 @@ impl<R: Remote> Engine<R> {
         let saved = self.new_snapshot_dir();
         for (i, (key, hash)) in todo.iter().enumerate() {
             if game::wow_running(&self.flavour_dir) {
-                bail!("WoW started while loading; load it again after you quit");
+                bail!("WoW started while loading. Load again after you quit");
             }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
@@ -1315,7 +1315,7 @@ impl<R: Remote> Engine<R> {
             // WoW started mid-download: stop between pieces; the rest comes after it quits (the marker isn't
             // updated, so the next idle picks up the remaining pieces).
             if game::wow_running(&self.flavour_dir) {
-                return Ok(Outcome::Waiting { reason: "WoW started; the download finishes after you quit".into() });
+                return Ok(Outcome::Waiting { reason: "WoW started. Download will finish after you quit".into() });
             }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;

@@ -102,7 +102,7 @@ fn main() {
             let config_reviewed = config.reviewed;
 
             let status = MenuItem::with_id(app, "status", "Starting…", false, None::<&str>)?;
-            let paused = CheckMenuItem::with_id(app, "pause", "Pause syncing", true, config.paused, None::<&str>)?;
+            let paused = CheckMenuItem::with_id(app, "pause", "Pause sync", true, config.paused, None::<&str>)?;
             let menu = Menu::with_items(
                 app,
                 &[

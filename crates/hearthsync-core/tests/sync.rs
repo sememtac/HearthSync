@@ -478,7 +478,7 @@ fn a_session_started_before_the_other_upload_arrived_keeps_it_as_a_spare_copy() 
     write(&mac.flavour_dir, SV, "x = mac");
     mac.exit().unwrap();
     let Outcome::Claimed { warnings } = pc.launch().unwrap() else { panic!("not claimed") };
-    assert!(warnings.iter().any(|w| w.contains("Mac") && w.contains("spare copy")), "{warnings:?}");
+    assert!(warnings.iter().any(|w| w.contains("Mac") && w.contains("a copy of them kept")), "{warnings:?}");
     write(&pc.flavour_dir, SV, "x = pc");
     assert!(matches!(pc.exit().unwrap(), Outcome::Uploaded { .. }));
 
@@ -1228,7 +1228,7 @@ fn a_bad_record_is_refused_as_damaged_not_a_crash() {
     swapped["sync"]["pieces"]["settings"] = other;
     fs::write(&path, swapped.to_string()).unwrap();
     let err = pc.idle().unwrap_err();
-    assert!(kind_of(&err) == ErrorKind::Damaged && format!("{err:#}").contains("isn't the hash of its pieces"), "{err:#}");
+    assert!(kind_of(&err) == ErrorKind::Damaged && format!("{err:#}").contains("is not the hash of its pieces"), "{err:#}");
 
     // A spare copy like that is passed over rather than stopping History or the cleanup.
     fs::write(&path, good.to_string()).unwrap();
@@ -1418,7 +1418,7 @@ fn a_damaged_copy_that_cant_be_removed_says_so() {
     let (settings, piece, _good) = damaged_settings(&w, &pc);
     let err = meddled(&w, "Mac", &|| {}, true, false).idle().unwrap_err();
     let shown = format!("{err:#}");
-    assert!(shown.contains("couldn't be removed") && shown.contains("access denied"), "{shown}");
+    assert!(shown.contains("Could not be removed") && shown.contains("access denied"), "{shown}");
     assert!(FolderRemote(w.remote()).list_pieces("_forever_").unwrap().contains(&settings));
     assert_eq!(fs::read_to_string(&piece).unwrap(), "not the piece");
 

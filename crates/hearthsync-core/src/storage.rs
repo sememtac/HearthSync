@@ -44,14 +44,14 @@ pub struct RecordLimits {
 
 /// History's own listing.
 pub const HISTORY_LIMITS: RecordLimits =
-    RecordLimits { most: MAX_RECORDS, bytes: MAX_RECORDS_BYTES, then: "the next cleanup, after an upload, trims it back" };
+    RecordLimits { most: MAX_RECORDS, bytes: MAX_RECORDS_BYTES, then: "Trimming after an upload on the next cleanup." };
 
 /// The cleanup's. Past these it removes nothing at all (it would take the pieces of records it didn't read for
 /// unused), and syncing goes on without it.
 pub const CLEANUP_LIMITS: RecordLimits = RecordLimits {
     most: CLEANUP_MAX_RECORDS,
     bytes: CLEANUP_MAX_RECORDS_BYTES,
-    then: "syncing goes on, but nothing is cleaned up (or removed) until you remove the files there you don't recognize",
+    then: "Syncing will continue. Nothing is cleaned up (or removed) until you remove files you do not recognize",
 };
 
 /// The spare copies and earlier uploads among a folder's files (`<name>.json`; `place` names the folder), each read
@@ -114,7 +114,7 @@ pub fn list_pages<T>(place: &str, most: usize, mut page: impl FnMut(Option<Strin
 
 /// A folder of the storage (`place`) holding more files than HearthSync's ever does: damaged or hostile.
 pub fn too_many(place: &str) -> StorageError {
-    StorageError::new(ErrorKind::Damaged, format!("{place} holds more files than HearthSync's storage ever does"))
+    StorageError::new(ErrorKind::Damaged, format!("{place} exceeded HearthSync's file limit"))
 }
 
 /// Passes writes on up to a limit: past it, writes fail and `over` is set, so the failure can be told apart from a
@@ -135,7 +135,7 @@ impl<W: Write> Write for Bounded<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         if buf.len() as u64 > self.left {
             self.over = true;
-            return Err(std::io::Error::other("more than the limit"));
+            return Err(std::io::Error::other("exceeded limit"));
         }
         let n = self.inner.write(buf)?;
         self.left -= n as u64;
@@ -186,7 +186,7 @@ pub trait Storage: Remote + Send + Sync {
 
     /// Renames the folder; other computers must keep finding it.
     fn rename_location(&self, _name: &str) -> Result<()> {
-        bail!("This storage can't rename its directory")
+        bail!("This storage cannot rename its directory")
     }
 
     /// A link that opens the folder (a web page, or a file:// path); None when there's none.
@@ -196,7 +196,7 @@ pub trait Storage: Remote + Send + Sync {
 
     /// Deletes everything of one client (flavour) from the storage. Local files are untouched.
     fn delete_flavour(&self, _flavour: &str) -> Result<()> {
-        bail!("This storage can't delete a client's files")
+        bail!("This storage cannot delete a client's files")
     }
 }
 

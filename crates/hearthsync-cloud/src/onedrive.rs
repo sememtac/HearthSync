@@ -76,7 +76,7 @@ impl OneDriveFiles {
     /// before that.
     fn open_app_folder(&self) -> Result<()> {
         if self.folders.lock().unwrap().insert(String::new()) {
-            self.api.send("opening the app directory", |agent, auth| agent.get(ROOT).header("Authorization", auth).call())?;
+            self.api.send("opening app directory", |agent, auth| agent.get(ROOT).header("Authorization", auth).call())?;
         }
         Ok(())
     }
@@ -211,7 +211,7 @@ impl FileStore for OneDriveFiles {
         }
         let web: Web = self
             .api
-            .send("reading the directory", |agent, auth| agent.get(format!("{ROOT}?$select=webUrl")).header("Authorization", auth).call())?
+            .send("reading directory", |agent, auth| agent.get(format!("{ROOT}?$select=webUrl")).header("Authorization", auth).call())?
             .body_mut()
             .read_json()?;
         Ok(web.web_url)

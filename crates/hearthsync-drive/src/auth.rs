@@ -100,7 +100,7 @@ pub fn sign_in(client: &Client) -> Result<()> {
     let page = if ok {
         "HearthSync: signed in. You can close this tab."
     } else {
-        "HearthSync: sign-in didn't complete. Close this tab and try again."
+        "HearthSync: sign-in did not complete. Close this tab and try again."
     };
     write!(
         stream,
@@ -166,9 +166,9 @@ impl Tokens {
                 return Err(StorageError::new(ErrorKind::SignedOut, "Google sign-in expired or was revoked").into());
             }
             Err(ureq::Error::StatusCode(status)) => {
-                return Err(StorageError::new(ErrorKind::Busy, format!("refreshing the sign-in: HTTP {status}")).into());
+                return Err(StorageError::new(ErrorKind::Busy, format!("refreshing sign-in: HTTP {status}")).into());
             }
-            Err(e) => return Err(StorageError::new(ErrorKind::Offline, format!("refreshing the sign-in: {e}")).into()),
+            Err(e) => return Err(StorageError::new(ErrorKind::Offline, format!("refreshing sign-in: {e}")).into()),
         };
         let token: TokenResponse = response.body_mut().read_json()?;
         let until = Instant::now() + Duration::from_secs(token.expires_in.saturating_sub(60));
