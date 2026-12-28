@@ -137,6 +137,7 @@ fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
         auto_update: config.auto_update,
         folded_sections: config.folded_sections.clone(),
         version: app.package_info().version.to_string(),
+        update_ready: crate::updater::waiting_for_wow(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         status: shared.status.lock().unwrap().clone(),
     }

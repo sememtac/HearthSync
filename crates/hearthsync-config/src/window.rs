@@ -79,6 +79,8 @@ pub struct WindowState {
     pub auto_update: bool,
     pub folded_sections: Vec<String>,
     pub version: String,
+    /// A newer version found while WoW runs, waiting to install when it quits.
+    pub update_ready: Option<String>,
     pub autostart: bool,
     /// The status line.
     pub status: String,

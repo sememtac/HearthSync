@@ -531,6 +531,7 @@ impl App {
                     }
                     state.status = fresh.status;
                     state.location = fresh.location;
+                    state.update_ready = fresh.update_ready;
                     self.clicked.clear();
                 }
             }

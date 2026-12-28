@@ -16,6 +16,13 @@ pub fn section(app: &App) -> Element<'_, Message> {
         .style(|_, status| theme::input_style(status));
     let check = |on: bool, label: &str, field: Field| theme::check(on, text(label, Look::new(14.0, WHITE)), Some(Message::Toggle(field)), false);
     let privacy = theme::plain(text("Privacy policy", Look::inherit(12.0).underline()), MUTED, GOLD, Message::OpenPage("privacy"));
+    // An update found while WoW runs waits for it to quit: said here too, as a notification is easily missed.
+    let ready: Element<'_, Message> = match &state.update_ready {
+        Some(version) => container(text(format!("HearthSync {version} is ready. It will install when you quit WoW."), Look::new(12.0, GOLD)))
+            .padding(Padding { top: 2.0, left: 6.0, ..Padding::ZERO })
+            .into(),
+        None => space().into(),
+    };
     let body = column![
         text("Computer Name", Look::new(14.0, GOLD)),
         space().height(4),
@@ -29,6 +36,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
         ]
         .spacing(5),
         container(text(format!("HearthSync {}", state.version), Look::new(12.0, MUTED))).padding(Padding { top: 10.0, left: 6.0, ..Padding::ZERO }),
+        ready,
         container(privacy).padding(Padding { top: 2.0, left: 6.0, ..Padding::ZERO }),
     ];
     theme::section("Settings", app.folded.contains("config"), Message::Fold("config"), body)

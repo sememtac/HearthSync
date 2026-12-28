@@ -3,6 +3,7 @@
 //! quit, and says so.
 
 use crate::worker::Shared;
+use hearthsync_config::window::Push;
 use hearthsync_core::game;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
@@ -17,6 +18,19 @@ const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
 /// The version of an update found and waiting to install (or installing). A check meanwhile only says so, rather
 /// than starting a second wait that would install alongside it.
 static WAITING: Mutex<Option<String>> = Mutex::new(None);
+
+/// The version waiting for WoW to quit, which the window shows too (a notification is easily missed).
+static FOR_WOW: Mutex<Option<String>> = Mutex::new(None);
+
+/// An update ready and waiting for WoW to quit, for the window to say so.
+pub fn waiting_for_wow() -> Option<String> {
+    FOR_WOW.lock().unwrap().clone()
+}
+
+fn set_waiting_for_wow(version: Option<String>) {
+    *FOR_WOW.lock().unwrap() = version;
+    crate::window::push(Push::State);
+}
 
 fn notify(app: &AppHandle, body: &str) {
     let _ = app.notification().builder().title("HearthSync").body(body).show();
@@ -34,7 +48,7 @@ fn safe_to_restart(shared: &Shared) -> bool {
 }
 
 fn waits_for_wow(version: &str) -> String {
-    format!("HearthSync {version} is ready. It installs when you quit WoW.")
+    format!("HearthSync {version} is ready. It will install when you quit WoW.")
 }
 
 fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error> {
@@ -79,10 +93,12 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
     if !safe_to_restart(shared) {
         if playing(shared) {
             notify(app, &waits_for_wow(&update.version));
+            set_waiting_for_wow(Some(update.version.clone()));
         }
         while !safe_to_restart(shared) {
             std::thread::sleep(Duration::from_secs(30));
         }
+        set_waiting_for_wow(None);
         // The wait can last days: install what's newest by then.
         if let Ok(Some(newer)) = newest(app) {
             update = newer;
