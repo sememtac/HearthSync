@@ -1,35 +1,55 @@
 //! Self-updates from the latest published GitHub release. An update is installed only while no synced WoW
-//! client is running and no sync is in progress, then the app restarts.
+//! client is running and no sync is in progress, then the app restarts. One found while WoW runs waits for it to
+//! quit, and says so.
 
 use crate::worker::Shared;
 use hearthsync_core::game;
-use std::sync::Arc;
 use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
-use tauri_plugin_updater::UpdaterExt;
+use tauri_plugin_updater::{Update, UpdaterExt};
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+
+/// The version of an update found and waiting to install (or installing). A check meanwhile only says so, rather
+/// than starting a second wait that would install alongside it.
+static WAITING: Mutex<Option<String>> = Mutex::new(None);
 
 fn notify(app: &AppHandle, body: &str) {
     let _ = app.notification().builder().title("HearthSync").body(body).show();
 }
 
+/// A synced WoW client running here.
+fn playing(shared: &Shared) -> bool {
+    let config = shared.config.lock().unwrap().clone();
+    config.enabled().iter().any(|(_, dir, _)| game::wow_running(dir))
+}
+
 /// No synced game running and no sync in progress.
 fn safe_to_restart(shared: &Shared) -> bool {
-    let config = shared.config.lock().unwrap().clone();
-    !shared.busy.load(Ordering::SeqCst) && !config.enabled().iter().any(|(_, dir, _)| game::wow_running(dir))
+    !shared.busy.load(Ordering::SeqCst) && !playing(shared)
+}
+
+fn waits_for_wow(version: &str) -> String {
+    format!("HearthSync {version} is ready. It installs when you quit WoW.")
+}
+
+fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error> {
+    tauri::async_runtime::block_on(async { app.updater()?.check().await })
 }
 
 /// Checks once. `manual` reports "up to date" too, and installs even with automatic updates off.
 pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
-    let result = tauri::async_runtime::block_on(async {
-        let update = app.updater()?.check().await?;
-        Ok::<_, tauri_plugin_updater::Error>(update)
-    });
-    let update = match result {
+    if let Some(version) = WAITING.lock().unwrap().clone() {
+        if manual && playing(shared) {
+            notify(app, &waits_for_wow(&version));
+        }
+        return;
+    }
+    let mut update = match newest(app) {
         Ok(Some(update)) => update,
         Ok(None) => {
             if manual {
@@ -49,8 +69,24 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         notify(app, &format!("HearthSync {} available. Install via Check for updates.", update.version));
         return;
     }
-    while !safe_to_restart(shared) {
-        std::thread::sleep(Duration::from_secs(30));
+    {
+        let mut waiting = WAITING.lock().unwrap();
+        if waiting.is_some() {
+            return; // another check got here first
+        }
+        *waiting = Some(update.version.clone());
+    }
+    if !safe_to_restart(shared) {
+        if playing(shared) {
+            notify(app, &waits_for_wow(&update.version));
+        }
+        while !safe_to_restart(shared) {
+            std::thread::sleep(Duration::from_secs(30));
+        }
+        // The wait can last days: install what's newest by then.
+        if let Ok(Some(newer)) = newest(app) {
+            update = newer;
+        }
     }
     notify(app, &format!("Updating HearthSync to {}…", update.version));
     let installed = tauri::async_runtime::block_on(update.download(|_, _| {}, || {})).and_then(|bytes| {
@@ -60,7 +96,10 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
     });
     match installed {
         Ok(()) => app.restart(),
-        Err(e) => notify(app, &format!("Update didn't install: {e}")),
+        Err(e) => {
+            *WAITING.lock().unwrap() = None;
+            notify(app, &format!("Update didn't install: {e}"));
+        }
     }
 }
 
