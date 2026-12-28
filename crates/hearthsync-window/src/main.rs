@@ -87,6 +87,7 @@ pub enum Field {
     AskDownload,
     AskUpload,
     AutoUpdate,
+    Notifications,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -108,6 +109,7 @@ pub struct Edits {
     pub ask_download: bool,
     pub ask_upload: bool,
     pub auto_update: bool,
+    pub notifications: bool,
     pub flavours: Vec<FlavourEdit>,
 }
 
@@ -133,6 +135,7 @@ impl Edits {
             ask_download: state.ask_before_download,
             ask_upload: state.ask_before_upload,
             auto_update: state.auto_update,
+            notifications: state.notifications,
             flavours: state
                 .flavours
                 .iter()
@@ -158,6 +161,7 @@ impl Edits {
             ask_before_download: self.ask_download,
             ask_before_upload: self.ask_upload,
             auto_update: self.auto_update,
+            notifications: self.notifications,
             flavours: self
                 .flavours
                 .iter()
@@ -794,6 +798,7 @@ impl App {
                     Field::AskDownload => &mut e.ask_download,
                     Field::AskUpload => &mut e.ask_upload,
                     Field::AutoUpdate => &mut e.auto_update,
+                    Field::Notifications => &mut e.notifications,
                 };
                 *value = !*value;
             }

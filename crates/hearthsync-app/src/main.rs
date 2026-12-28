@@ -27,6 +27,11 @@ struct Tray {
     paused: CheckMenuItem<tauri::Wry>,
 }
 
+/// Settings' "Show notifications": whether HearthSync shows notifications for what it does by itself.
+pub fn notifications_on(app: &AppHandle) -> bool {
+    app.try_state::<Arc<Shared>>().is_none_or(|shared| shared.config.lock().unwrap().notifications)
+}
+
 struct TrayUi {
     app: AppHandle,
 }
@@ -43,6 +48,12 @@ impl worker::Ui for TrayUi {
     }
 
     fn notify(&self, title: &str, body: &str) {
+        if notifications_on(&self.app) {
+            self.reply(title, body);
+        }
+    }
+
+    fn reply(&self, title: &str, body: &str) {
         let _ = self.app.notification().builder().title(title).body(body).show();
     }
 

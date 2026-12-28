@@ -40,6 +40,10 @@ pub struct Config {
     /// Install new HearthSync versions without asking.
     #[serde(default = "yes")]
     pub auto_update: bool,
+    /// Notifications for what HearthSync does by itself: syncs, questions, updates found. Off, those show only in
+    /// the window and the tray; an answer to something just asked for (Check for updates) still shows.
+    #[serde(default = "yes")]
+    pub notifications: bool,
     /// The storage provider's id (see `make_provider`).
     #[serde(default = "default_provider")]
     pub provider: String,
@@ -58,7 +62,7 @@ fn default_provider() -> String {
     "google-drive".into()
 }
 
-fn yes() -> bool {
+pub(crate) fn yes() -> bool {
     true
 }
 
@@ -104,6 +108,7 @@ impl Config {
             ask_before_download: false,
             ask_before_upload: false,
             auto_update: true,
+            notifications: true,
             provider: default_provider(),
             folder_path: None,
             folded_sections: Vec::new(),

@@ -192,6 +192,7 @@ fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
         ask_before_download: config.ask_before_download,
         ask_before_upload: config.ask_before_upload,
         auto_update: config.auto_update,
+        notifications: config.notifications,
         folded_sections: config.folded_sections.clone(),
         version: app.package_info().version.to_string(),
         update_ready: crate::updater::waiting_for_wow(),
@@ -221,6 +222,7 @@ fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> 
         config.ask_before_download = settings.ask_before_download;
         config.ask_before_upload = settings.ask_before_upload;
         config.auto_update = settings.auto_update;
+        config.notifications = settings.notifications;
         if !settings.machine_name.trim().is_empty() {
             config.machine.name = settings.machine_name.trim().chars().take(hearthsync_core::sync::MACHINE_NAME_MAX).collect();
         }

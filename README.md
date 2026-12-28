@@ -86,6 +86,9 @@ waits for your OK: Download or Upload in its window, or on the notification it s
 opens the window). `hearthsync-cli sync --dry-run` shows the same without changing anything. On macOS the
 notification's button shows when you point at it, or always with HearthSync's notifications set to Alerts.
 
+**Notifications.** Uncheck "Show notifications" in Settings for no pop-ups: questions then wait in the window,
+under Status, and what HearthSync did shows there and in the tray. Check for updates still answers when you use it.
+
 **Direction.** Each computer chooses which way each client's changes go, with two boxes under the client:
 
 - both checked (the default): it uploads its changes and downloads the other computers';

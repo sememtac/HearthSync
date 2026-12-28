@@ -79,6 +79,8 @@ pub struct WindowState {
     pub ask_before_download: bool,
     pub ask_before_upload: bool,
     pub auto_update: bool,
+    #[serde(default = "crate::config::yes")]
+    pub notifications: bool,
     pub folded_sections: Vec<String>,
     pub version: String,
     /// A newer version found while WoW runs, waiting to install when it quits.
@@ -177,6 +179,8 @@ pub struct SettingsChoice {
     pub ask_before_download: bool,
     pub ask_before_upload: bool,
     pub auto_update: bool,
+    #[serde(default = "crate::config::yes")]
+    pub notifications: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
@@ -310,5 +314,15 @@ mod tests {
         assert_eq!(flavour["status"]["pendingSmaller"], json!([3, 40]));
         let back: WindowState = serde_json::from_value(value).unwrap();
         assert_eq!(back.flavours[0].status, state.flavours[0].status);
+    }
+
+    #[test]
+    fn settings_from_before_the_notifications_choice_keep_them_on() {
+        let mut config = serde_json::to_value(crate::Config::new()).unwrap();
+        config.as_object_mut().unwrap().remove("notifications");
+        assert!(serde_json::from_value::<crate::Config>(config).unwrap().notifications);
+        let mut state = serde_json::to_value(WindowState::default()).unwrap();
+        state.as_object_mut().unwrap().remove("notifications");
+        assert!(serde_json::from_value::<WindowState>(state).unwrap().notifications);
     }
 }

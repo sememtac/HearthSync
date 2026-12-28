@@ -1,6 +1,6 @@
 //! The Settings section and the footer (Saved, Sync now, Save).
 
-use crate::theme::{self, GOLD, GREEN, Look, MUTED, Size, WHITE, text, wow_button};
+use crate::theme::{self, GOLD, GREEN, Look, MUTED, Size, WHITE, text, tip, wow_button};
 use crate::{App, Field, Message, frame};
 use iced::widget::{column, container, row, space, text_input};
 use iced::{Alignment, Element, Length, Padding};
@@ -18,7 +18,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
     let privacy = theme::plain(text("Privacy policy", Look::inherit(12.0).underline()), MUTED, GOLD, Message::OpenPage("privacy"));
     // An update found while WoW runs waits for it to quit: said here too, as a notification is easily missed.
     let ready: Element<'_, Message> = match &state.update_ready {
-        Some(version) => container(text(format!("HearthSync {version} is ready. It will install when you quit WoW."), Look::new(12.0, GOLD)))
+        Some(version) => container(text(format!("HearthSync {version} is ready. Installation will start when you quit WoW."), Look::new(12.0, GOLD)))
             .padding(Padding { top: 2.0, left: 6.0, ..Padding::ZERO })
             .into(),
         None => space().into(),
@@ -33,6 +33,10 @@ pub fn section(app: &App) -> Element<'_, Message> {
             check(e.ask_download, "Ask before downloading", Field::AskDownload),
             check(e.ask_upload, "Ask before uploading", Field::AskUpload),
             check(e.auto_update, "Install updates automatically", Field::AutoUpdate),
+            tip(
+                check(e.notifications, "Show notifications", Field::Notifications),
+                "Pop-ups for syncs, questions and updates. Unchecked, these show only in this window and the tray."
+            ),
         ]
         .spacing(5),
         container(text(format!("HearthSync {}", state.version), Look::new(12.0, MUTED))).padding(Padding { top: 10.0, left: 6.0, ..Padding::ZERO }),

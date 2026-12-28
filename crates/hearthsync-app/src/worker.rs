@@ -101,7 +101,13 @@ pub struct Shared {
 /// What the worker reports: a status line, notifications, and "the picture changed".
 pub trait Ui: Send + Sync + 'static {
     fn status(&self, text: &str);
+    /// A notification, unless they're turned off in Settings.
     fn notify(&self, title: &str, body: &str);
+    /// A notification answering something the user asked for just now: shown even with notifications off, as
+    /// nothing else would answer.
+    fn reply(&self, title: &str, body: &str) {
+        self.notify(title, body);
+    }
     /// A notification asking for the OK an upload or download waits for, with a button that gives it.
     fn ask(&self, flavour: &str, title: &str, body: &str, what: Ask);
     /// Takes that notification back: the question was answered, or isn't asked any more.
@@ -778,7 +784,7 @@ fn cancel_job<U: Ui>(job: &mut Option<Job>, flavour: &str, shared: &Shared, ui: 
     if let Some(status) = shared.flavours.lock().unwrap().get_mut(flavour) {
         status.queued = None;
     }
-    ui.notify(&format!("HearthSync: {}", flavour_label(flavour)), "Could not do that now: syncing is paused, signed out or off for this client.");
+    ui.reply(&format!("HearthSync: {}", flavour_label(flavour)), "Could not do that now: syncing is paused, signed out or off for this client.");
     // The window lets its buttons be pressed again.
     ui.changed();
 }

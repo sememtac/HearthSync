@@ -37,7 +37,7 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
                 "Estimated zipped size of the checked settings and addons: what a first upload or a backup sends and your storage keeps. On this computer they take up {}.",
                 size_text(size.disk)
             );
-            row![title, space().width(Length::Fill), tip(text(format!("~{}", size_text(size.packed)), Look::new(13.0, faded(MUTED, !edit.enabled))), hint)]
+            row![title, space().width(Length::Fill), tip(text(estimate(size.packed), Look::new(13.0, faded(MUTED, !edit.enabled))), hint)]
                 .align_y(Alignment::Center)
                 .into()
         }
@@ -73,6 +73,19 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
 }
 
 /// What a client's ticked settings and addons take up (a linked addon isn't synced).
+/// An estimate: "~" and 10 KB steps below 1 GB, finer than other sizes, so unchecking even a small addon moves it
+/// (most zip to well under 1 MB).
+fn estimate(bytes: u64) -> String {
+    let mb = bytes as f64 / 1e6;
+    if mb >= 1000.0 {
+        format!("~{:.2} GB", mb / 1000.0)
+    } else if mb >= 1.0 {
+        format!("~{mb:.2} MB")
+    } else {
+        format!("~{} KB", (bytes as f64 / 1e3).ceil() as u64)
+    }
+}
+
 fn ticked_size(sizes: &ClientSizes, f: &FlavourView, edit: &FlavourEdit) -> PieceSize {
     let settings = if edit.settings { sizes.settings } else { PieceSize::default() };
     settings + if edit.addons { ticked_addons_size(sizes, f, edit) } else { PieceSize::default() }
@@ -89,7 +102,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
     let name = f.name.as_str();
     let synced = f.addons.iter().filter(|a| !edit.excluded.contains(*a) && !f.linked.contains(*a)).count();
     let sizes = app.client_sizes.get(name);
-    let size = sizes.map(|s| format!(", ~{}", size_text(ticked_addons_size(s, f, edit).packed))).unwrap_or_default();
+    let size = sizes.map(|s| format!(", {}", estimate(ticked_addons_size(s, f, edit).packed))).unwrap_or_default();
     let summary = row![
         text(format!("Choose addons ({synced} of {} synced{size})", f.addons.len()), Look::inherit(14.0)),
         space().width(Length::Fill),
@@ -153,7 +166,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
         };
         let hint = match sizes.and_then(|s| s.addons.get(addon)) {
             _ if linked => format!("{addon}: a linked folder. HearthSync leaves it alone on this computer."),
-            Some(size) => format!("{addon} · ~{} zipped, {} on this computer", size_text(size.packed), size_text(size.disk)),
+            Some(size) => format!("{addon} · {} zipped, {} on this computer", estimate(size.packed), size_text(size.disk)),
             None => addon.clone(),
         };
         tip(container(check).padding(Padding { top: 2.0, bottom: 2.0, ..Padding::ZERO }), hint)

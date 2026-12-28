@@ -32,8 +32,11 @@ fn set_waiting_for_wow(version: Option<String>) {
     crate::window::push(Push::State);
 }
 
-fn notify(app: &AppHandle, body: &str) {
-    let _ = app.notification().builder().title("HearthSync").body(body).show();
+/// A notification: always for a check the user asked for (`manual`), otherwise only with notifications on.
+fn notify(app: &AppHandle, manual: bool, body: &str) {
+    if manual || crate::notifications_on(app) {
+        let _ = app.notification().builder().title("HearthSync").body(body).show();
+    }
 }
 
 /// A synced WoW client running here.
@@ -59,7 +62,7 @@ fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error
 pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
     if let Some(version) = WAITING.lock().unwrap().clone() {
         if manual && playing(shared) {
-            notify(app, &waits_for_wow(&version));
+            notify(app, manual, &waits_for_wow(&version));
         }
         return;
     }
@@ -67,20 +70,20 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         Ok(Some(update)) => update,
         Ok(None) => {
             if manual {
-                notify(app, &format!("Up to date ({}).", app.package_info().version));
+                notify(app, manual, &format!("Up to date ({}).", app.package_info().version));
             }
             return;
         }
         Err(e) => {
             if manual {
-                notify(app, &format!("Could not check for updates: {e}"));
+                notify(app, manual, &format!("Could not check for updates: {e}"));
             }
             return;
         }
     };
     let auto = shared.config.lock().unwrap().auto_update;
     if !auto && !manual {
-        notify(app, &format!("HearthSync {} available. Install via Check for updates.", update.version));
+        notify(app, manual, &format!("HearthSync {} available. Install via Check for updates.", update.version));
         return;
     }
     {
@@ -91,10 +94,10 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         *waiting = Some(update.version.clone());
     }
     if playing(shared) {
-        notify(app, &waits_for_wow(&update.version));
+        notify(app, manual, &waits_for_wow(&update.version));
         set_waiting_for_wow(Some(update.version.clone()));
     }
-    let installed = install_when_safe(&Real { app, shared });
+    let installed = install_when_safe(&Real { app, shared, manual });
     set_waiting_for_wow(None);
     match installed {
         // The sync lock is held until the restart: no sync starts in between.
@@ -102,7 +105,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         Ok(None) => *WAITING.lock().unwrap() = None,
         Err(e) => {
             *WAITING.lock().unwrap() = None;
-            notify(app, &format!("Update did not install: {e}"));
+            notify(app, manual, &format!("Update did not install: {e}"));
         }
     }
 }
@@ -165,6 +168,7 @@ fn install_when_safe<I: Installs>(it: &I) -> Result<Option<I::Lock>, String> {
 struct Real<'a> {
     app: &'a AppHandle,
     shared: &'a Shared,
+    manual: bool,
 }
 
 impl Installs for Real<'_> {
@@ -186,7 +190,7 @@ impl Installs for Real<'_> {
         hearthsync_config::try_lock(&self.shared.data_dir, hearthsync_config::SYNC_LOCK).ok().flatten()
     }
     fn install(&self, found: Update, bytes: Vec<u8>) -> Result<(), String> {
-        notify(self.app, &format!("Updating HearthSync to {}…", found.version));
+        notify(self.app, self.manual, &format!("Updating HearthSync to {}…", found.version));
         // The installer replaces the settings window's program too, which mustn't be running then.
         crate::window::close();
         found.install(bytes).map_err(|e| e.to_string())

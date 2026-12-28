@@ -30,8 +30,13 @@ impl Ask {
 
 const NOT_NOW: &str = "Not now";
 
-/// Shows a client's question, in place of an earlier one; the answer is acted on when it comes.
+/// Shows a client's question, in place of an earlier one; the answer is acted on when it comes. With notifications
+/// off it waits in the window, under Status.
 pub fn ask(app: &AppHandle, flavour: &str, title: &str, body: &str, what: Ask) {
+    if !crate::notifications_on(app) {
+        platform::withdraw(app, flavour);
+        return;
+    }
     let reply = {
         let (app, flavour) = (app.clone(), flavour.to_string());
         move |button: Option<String>| answer(&app, &flavour, what, button)
