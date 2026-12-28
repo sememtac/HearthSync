@@ -129,10 +129,14 @@ fn list_records(dir: &Path, most: usize, budget: u64) -> Result<Vec<(String, Syn
             bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
         }
         let Some(name) = file.strip_suffix(".json") else { continue };
-        let Some(bytes) = read_capped(&path)? else { continue };
         count += 1;
+        if count > most {
+            bail!(over());
+        }
+        // One that isn't a plain file (a link, say) is skipped like any damaged record.
+        let Some(bytes) = storage::skip_damaged(read_capped(&path))? else { continue };
         read += bytes.len() as u64;
-        if count > most || read > budget {
+        if read > budget {
             bail!(over());
         }
         if let Some(sync) = storage::skip_damaged(record::<SyncState>(&path, &bytes).map(Some))? {
@@ -436,6 +440,16 @@ mod tests {
             let err = list_records(tmp.path(), most, budget).unwrap_err();
             assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
         }
+    }
+
+    #[test]
+    fn a_record_that_isnt_a_plain_file_is_skipped_not_fatal() {
+        // A folder here, as a link could be on the Mac: skipped like any damaged record, the rest still listed.
+        let tmp = tempfile::TempDir::new().unwrap();
+        fs::write(tmp.path().join("Mac-1.json"), a_record()).unwrap();
+        fs::create_dir(tmp.path().join("Mac-2.json")).unwrap();
+        let listed = list_records(tmp.path(), 10, 1 << 20).unwrap();
+        assert_eq!(listed.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["Mac-1"]);
     }
 
     #[cfg(unix)]
