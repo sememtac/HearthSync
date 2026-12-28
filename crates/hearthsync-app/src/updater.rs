@@ -44,7 +44,7 @@ fn playing(shared: &Shared) -> bool {
 
 /// No synced game running and no sync in progress.
 fn safe_to_restart(shared: &Shared) -> bool {
-    !shared.busy.load(Ordering::SeqCst) && !playing(shared)
+    shared.busy.load(Ordering::SeqCst) == 0 && !playing(shared)
 }
 
 fn waits_for_wow(version: &str) -> String {

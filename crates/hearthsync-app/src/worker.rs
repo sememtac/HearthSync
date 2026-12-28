@@ -1,20 +1,21 @@
-//! The background loop: watches each synced flavour's WoW client and runs the sync engine when the game
-//! starts (claim), exits (upload), and every minute while it's closed (pull another machine's settings).
-//! It keeps a per-flavour picture for the window and tray: which computer has the latest settings, who is
-//! playing, and what is waiting for the user's OK.
+//! The background workers, one per synced client (flavour), each on its own thread so clients sync at the same time:
+//! each watches its WoW client and runs the sync engine when the game starts (claim), exits (upload), and every
+//! minute while it's closed (pull another machine's settings). They keep a per-flavour picture for the window and
+//! tray: which computer has the latest settings, who is playing, and what is waiting for the user's OK.
 
 use crate::asking::Ask;
-use hearthsync_config::window::{FlavourStatus, changes_summary};
+use hearthsync_config::window::{FlavourStatus, changes_summary, progress_line, status_line};
 use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Remote, Step, SyncState};
 use hearthsync_core::storage::{Provider, Storage};
-use std::collections::{BTreeMap, HashMap, HashSet};
-use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, RecvTimeoutError};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub enum Msg {
@@ -70,8 +71,12 @@ pub struct Shared {
     pub data_dir: PathBuf,
     pub status: Mutex<String>,
     pub flavours: Mutex<BTreeMap<String, FlavourStatus>>,
-    /// A sync is running; the updater waits for it.
-    pub busy: AtomicBool,
+    /// How many clients are syncing; the updater waits for none.
+    pub busy: AtomicUsize,
+    /// The sync lock, shared by the clients' workers (`SyncLock`).
+    pub sync_lock: SyncLock,
+    /// Why nothing syncs (paused, signed out...), when that's so: every client's status.
+    pub blocked: Mutex<Option<String>>,
     /// Where the storage keeps the files, as the user knows it (the Drive folder's current name).
     pub location: Mutex<Option<String>>,
     /// Each client's linked addon folders, with when they were worked out (`commands::linked_addons`).
@@ -93,21 +98,6 @@ pub trait Ui: Send + Sync + 'static {
 
 const TICK: Duration = Duration::from_secs(5);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
-
-/// 0..=100 across all pieces, counting bytes within the current one.
-pub fn percent(p: &Progress) -> u32 {
-    let within = if p.total > 0 { p.bytes as f64 / p.total as f64 } else { 0.0 };
-    let done = (p.piece.saturating_sub(1) as f64 + within) / p.pieces.max(1) as f64;
-    (done * 100.0).round().clamp(0.0, 100.0) as u32
-}
-
-fn progress_line(label: &str, p: &Progress) -> String {
-    match p.step {
-        Step::Checking => format!("{label}: checking files {} of {}", p.piece, p.pieces),
-        Step::Uploading => format!("{label}: uploading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
-        Step::Downloading => format!("{label}: downloading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
-    }
-}
 
 /// Reports a flavour's progress to the window and tray, at most a few times a second.
 fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label: String) -> ProgressFn {
@@ -197,10 +187,10 @@ fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
     }
 }
 
-/// What each client's latest sync and backup take up in the storage. Working it out lists the pieces (a request),
-/// so it's done again only when either of them changed.
+/// What a client's latest sync and backup take up in the storage. Working it out lists the pieces (a request), so it's
+/// done again only when either of them changed.
 #[derive(Default)]
-struct Sizes(HashMap<String, (String, LatestAndBackup)>);
+struct Sizes(Option<(String, LatestAndBackup)>);
 
 /// Bytes the latest sync and the backup take up, where known.
 type LatestAndBackup = (Option<u64>, Option<u64>);
@@ -208,14 +198,14 @@ type LatestAndBackup = (Option<u64>, Option<u64>);
 impl Sizes {
     fn of<R: Remote>(&mut self, engine: &Engine<R>, head: &Head, backup: Option<&SyncState>) -> LatestAndBackup {
         let key = format!("{}/{}", head.sync.as_ref().map_or("", |s| s.hash.as_str()), backup.map_or("", |b| b.hash.as_str()));
-        if let Some((seen, sizes)) = self.0.get(&engine.flavour)
+        if let Some((seen, sizes)) = &self.0
             && *seen == key
         {
             return *sizes;
         }
         match guarded(|| engine.sizes(head, backup)) {
             Ok(sizes) => {
-                self.0.insert(engine.flavour.clone(), (key, sizes));
+                self.0 = Some((key, sizes));
                 sizes
             }
             Err(_) => (None, None),
@@ -239,28 +229,184 @@ fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_h
     };
 }
 
+/// The sync lock (`hearthsync_config::SYNC_LOCK`), held while any client's worker syncs: the command line and an update
+/// wait for all of them, and they wait for those.
+#[derive(Default)]
+pub struct SyncLock(Mutex<(usize, Option<hearthsync_config::Lock>)>);
+
+/// A worker's share of the sync lock, for one pass.
+struct Share<'a>(&'a SyncLock);
+
+impl SyncLock {
+    /// A share of the lock; None while the command line or an update holds it.
+    fn share(&self, data_dir: &Path) -> Option<Share<'_>> {
+        let mut held = self.0.lock().unwrap();
+        if held.0 == 0 {
+            held.1 = Some(hearthsync_config::try_lock(data_dir, hearthsync_config::SYNC_LOCK).ok().flatten()?);
+        }
+        held.0 += 1;
+        Some(Share(self))
+    }
+}
+
+impl Drop for Share<'_> {
+    fn drop(&mut self) {
+        let mut held = self.0 .0.lock().unwrap();
+        held.0 -= 1;
+        if held.0 == 0 {
+            held.1 = None;
+        }
+    }
+}
+
+/// Counts a client as syncing while it lives: the updater waits for none.
+struct Syncing<'a>(&'a AtomicUsize);
+
+impl<'a> Syncing<'a> {
+    fn start(count: &'a AtomicUsize) -> Syncing<'a> {
+        count.fetch_add(1, Ordering::SeqCst);
+        Syncing(count)
+    }
+}
+
+impl Drop for Syncing<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::SeqCst);
+    }
+}
+
+/// Why no client can sync now (shown as every client's status), or the storage to sync with.
+fn ready(config: &Config, provider: &dyn Provider) -> Result<Arc<dyn Storage>, String> {
+    if !config.reviewed {
+        return Err("Choose what to sync in Settings, then Save".into());
+    }
+    if config.paused {
+        return Err("Paused".into());
+    }
+    if let Some(reason) = provider.unavailable() {
+        return Err(reason);
+    }
+    if provider.needs_sign_in() && !provider.signed_in() {
+        return Err(format!("Sign in to {} to sync", provider.name()));
+    }
+    provider.storage().map_err(|e| format!("Can't use {}: {e:#}", provider.name()))
+}
+
+/// Starts and ends a worker per synced client (`client`), so each syncs on its own: one client's long upload or backup
+/// never holds up another's. Hands each its messages, and says why nothing syncs when that's so.
 pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let ui = Arc::new(ui);
-    let mut running: HashMap<String, bool> = HashMap::new();
-    let mut last_idle: HashMap<String, Instant> = HashMap::new();
-    let mut approved: HashSet<String> = HashSet::new();
-    let mut sizes = Sizes::default();
-    let mut announced_pending: HashMap<String, String> = HashMap::new();
-    let mut seen_claims: HashMap<String, i64> = HashMap::new();
-    // Clients whose backup suggestion has already opened the window this run.
-    let mut suggested: HashSet<String> = HashSet::new();
-    // The jobs the user asked for, one per flavour.
-    let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
-    // When the storage's location (its directory name, which can change on the web) was last read.
+    // Each synced client's worker, with its messages: dropping the sender ends the worker after its pass.
+    let mut clients: HashMap<String, (Sender<Msg>, JoinHandle<()>)> = HashMap::new();
+    // Workers of clients turned off, maybe still finishing a pass: a client turned back on waits for its old worker.
+    let mut stopping: HashMap<String, JoinHandle<()>> = HashMap::new();
+    // When the storage's location (its directory name, which can change on the web) was last read, and whether a read
+    // is under way.
     let mut location_read: Option<Instant> = None;
-    // Per client: the failure already announced (so it's announced once), and how long to wait between
-    // checks (longer while offline).
-    let mut announced_error: HashMap<String, String> = HashMap::new();
-    let mut wait: HashMap<String, Duration> = HashMap::new();
-    // When each client last had its files scanned.
-    let mut last_scan: HashMap<String, Instant> = HashMap::new();
-    // Since when each client's syncs have failed as busy (waiting for files to arrive, say).
-    let mut busy_since: HashMap<String, Instant> = HashMap::new();
+    let reading = Arc::new(AtomicBool::new(false));
+
+    loop {
+        let first = match rx.recv_timeout(TICK) {
+            Ok(msg) => Some(msg),
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => return,
+        };
+        let messages: Vec<Msg> = first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())).collect();
+        let config = shared.config.lock().unwrap().clone();
+        let provider = shared.provider();
+        let enabled: BTreeSet<String> = config.enabled().into_iter().map(|(name, _, _)| name).collect();
+
+        let turned_off: Vec<String> = clients.keys().filter(|name| !enabled.contains(*name)).cloned().collect();
+        for name in turned_off {
+            if let Some((_, worker)) = clients.remove(&name) {
+                stopping.insert(name, worker);
+            }
+        }
+        stopping.retain(|_, worker| !worker.is_finished());
+        for name in &enabled {
+            // A worker that stopped (it never should) starts again.
+            let alive = clients.get(name).is_some_and(|(_, worker)| !worker.is_finished());
+            if !alive && !stopping.contains_key(name) {
+                let (tx, worker_rx) = channel();
+                let (client_name, shared, ui) = (name.clone(), shared.clone(), ui.clone());
+                let worker = std::thread::spawn(move || client(client_name, shared, ui, worker_rx));
+                clients.insert(name.clone(), (tx, worker));
+            }
+        }
+
+        let sync_now = messages.iter().any(|msg| matches!(msg, Msg::SyncNow));
+        for msg in messages {
+            match msg {
+                Msg::SyncNow => {
+                    for (tx, _) in clients.values() {
+                        let _ = tx.send(Msg::SyncNow);
+                    }
+                }
+                Msg::Approve(flavour) => {
+                    if let Some((tx, _)) = clients.get(&flavour) {
+                        let _ = tx.send(Msg::Approve(flavour));
+                    }
+                }
+                Msg::Job(kind, flavour) => match clients.get(&flavour) {
+                    Some((tx, _)) => {
+                        let _ = tx.send(Msg::Job(kind, flavour));
+                    }
+                    None => cancel_job(&mut Some(kind), &flavour, &shared, &*ui),
+                },
+            }
+        }
+
+        let blocked = match ready(&config, &*provider) {
+            Err(reason) => Some(reason),
+            Ok(_) if enabled.is_empty() => Some("Nothing to sync: choose a game directory in Settings".into()),
+            Ok(_) => None,
+        };
+        if *shared.blocked.lock().unwrap() != blocked {
+            if let Some(reason) = &blocked {
+                ui.status(reason);
+                *shared.status.lock().unwrap() = reason.clone();
+            }
+            *shared.blocked.lock().unwrap() = blocked.clone();
+            ui.changed();
+        }
+        if blocked.is_none() && (sync_now || location_read.is_none_or(|t| t.elapsed() >= SCAN_EVERY)) && !reading.swap(true, Ordering::SeqCst) {
+            location_read = Some(Instant::now());
+            let (shared, reading) = (shared.clone(), reading.clone());
+            std::thread::spawn(move || {
+                if let Ok(location) = shared.provider().storage().and_then(|storage| storage.location()) {
+                    *shared.location.lock().unwrap() = Some(location);
+                }
+                reading.store(false, Ordering::SeqCst);
+            });
+        }
+    }
+}
+
+/// One synced client's worker: watches its WoW, runs its syncs (a claim when the game starts, an upload when it quits,
+/// a look for other computers' changes every minute while it's closed) and the jobs the user asks for it, and keeps
+/// its picture for the window and tray. Ends when its messages' sender is dropped (the client was turned off).
+fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg>) {
+    let label = flavour_label(&name);
+    let title = format!("HearthSync: {label}");
+    let mut running = false;
+    let mut last_idle: Option<Instant> = None;
+    // The user OK'd the upload or download waiting for it.
+    let mut approved = false;
+    let mut sizes = Sizes::default();
+    let mut announced_pending: Option<String> = None;
+    let mut seen_claim: Option<i64> = None;
+    // Whether the backup suggestion has already opened the window this run.
+    let mut suggested = false;
+    // The job the user asked for.
+    let mut job: Option<Job> = None;
+    // The failure already announced (so it's announced once), and how long to wait between checks (longer while
+    // offline).
+    let mut announced_error: Option<String> = None;
+    let mut wait: Option<Duration> = None;
+    // When the files were last scanned.
+    let mut last_scan: Option<Instant> = None;
+    // Since when syncs have failed as busy (waiting for files to arrive, say).
+    let mut busy_since: Option<Instant> = None;
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -270,400 +416,437 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
         let first = match rx.recv_timeout(TICK) {
             Ok(msg) => Some(msg),
             Err(RecvTimeoutError::Timeout) => None,
-            Err(RecvTimeoutError::Disconnected) => return,
+            Err(RecvTimeoutError::Disconnected) => {
+                cancel_job(&mut job, &name, &shared, &*ui);
+                return;
+            }
         };
-        // Everything asked for during the last pass is taken in this one: a job for each client, say.
+        // Everything asked for during the last pass is taken in this one.
         let mut force = false;
         for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
             force = true;
             match msg {
                 Msg::SyncNow => {}
-                Msg::Approve(flavour) => {
-                    approved.insert(flavour);
-                }
-                Msg::Job(kind, flavour) => {
-                    jobs.insert(flavour, kind);
-                }
+                Msg::Approve(_) => approved = true,
+                Msg::Job(kind, _) => job = Some(kind),
             }
         }
         let config = shared.config.lock().unwrap().clone();
         let provider = shared.provider();
-        let flavours = config.enabled();
-        let ready = || -> Result<Arc<dyn Storage>, String> {
-            if !config.reviewed {
-                return Err("Choose what to sync in Settings, then Save".into());
-            }
-            if config.paused {
-                return Err("Paused".into());
-            }
-            if let Some(reason) = provider.unavailable() {
-                return Err(reason);
-            }
-            if provider.needs_sign_in() && !provider.signed_in() {
-                return Err(format!("Sign in to {} to sync", provider.name()));
-            }
-            let remote = provider.storage().map_err(|e| format!("Can't use {}: {e:#}", provider.name()))?;
-            if flavours.is_empty() {
-                return Err("Nothing to sync: choose a game directory in Settings".into());
-            }
-            Ok(remote)
+        // Turned off (this worker is ending), or nothing can sync (`run` says why): a job asked for can't run.
+        let synced = config.enabled().into_iter().find(|(n, _, _)| *n == name);
+        let (Some((_, dir, options)), Ok(remote)) = (synced, ready(&config, &*provider)) else {
+            cancel_job(&mut job, &name, &shared, &*ui);
+            continue;
         };
-        let remote = match ready() {
-            Ok(remote) => remote,
-            Err(reason) => {
-                set_status(reason);
-                cancel_jobs(&mut jobs, &shared, &*ui);
-                continue;
-            }
-        };
-        // The command line may be syncing: wait for it (a job waits too) rather than sync at the same time.
-        let Ok(Some(_syncing)) = hearthsync_config::try_lock(&shared.data_dir, hearthsync_config::SYNC_LOCK) else {
+        // The command line may be syncing, or an update installing: wait for it (a job waits too).
+        let Some(_syncing) = shared.sync_lock.share(&shared.data_dir) else {
             continue;
         };
 
-        if force || location_read.is_none_or(|t| t.elapsed() >= SCAN_EVERY) {
-            location_read = Some(Instant::now());
-            if let Ok(location) = remote.location() {
-                *shared.location.lock().unwrap() = Some(location);
-            }
-        }
+        let me = config.machine.name.clone();
+        let now_running = game::wow_running(&dir);
+        let was_running = std::mem::replace(&mut running, now_running);
+        let due = force || last_idle.is_none_or(|t| t.elapsed() >= wait.unwrap_or(IDLE_EVERY));
+        let engine = Engine {
+            remote: &*remote,
+            flavour: name.clone(),
+            flavour_dir: dir,
+            data_dir: shared.data_dir.clone(),
+            me: config.machine.clone(),
+            options,
+            progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
+            gc_grace: GC_GRACE,
+        };
+        let ok = approved;
+        let allow = |action: &Action| match action {
+            Action::Upload => ok || !config.ask_before_upload,
+            // The settings guard: only the user's own OK, whatever the "ask before" settings.
+            Action::UploadSmaller { .. } => ok,
+            Action::Download { .. } => ok || !config.ask_before_download,
+        };
 
-        for (name, dir, options) in flavours {
-            let label = flavour_label(&name);
-            let title = format!("HearthSync: {label}");
-            let me = config.machine.name.clone();
-            let now_running = game::wow_running(&dir);
-            let was_running = running.insert(name.clone(), now_running).unwrap_or(false);
-            let every = wait.get(&name).copied().unwrap_or(IDLE_EVERY);
-            let due = force || last_idle.get(&name).is_none_or(|t| t.elapsed() >= every);
-            let engine = Engine {
-                remote: &*remote,
-                flavour: name.clone(),
-                flavour_dir: dir,
-                data_dir: shared.data_dir.clone(),
-                me: config.machine.clone(),
-                options,
-                progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
-                gc_grace: GC_GRACE,
+        if let Some(kind) = job.take() {
+            // Its turn: the card shows it running rather than waiting.
+            if let Some(status) = shared.flavours.lock().unwrap().get_mut(&name) {
+                status.queued = None;
+            }
+            ui.changed();
+            let syncing = Syncing::start(&shared.busy);
+            let (what, done) = match kind {
+                Job::Backup => ("Couldn't back up", guarded(|| engine.backup()).map(|_| {
+                    ("Backed up".to_string(), "Backed up this computer's files.".to_string())
+                })),
+                Job::Restore => ("Couldn't load the backup", guarded(|| engine.restore()).map(|b| {
+                    let from = b.machine.name;
+                    (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
+                })),
+                Job::Remove => ("Couldn't remove the files", remote.delete_flavour(&name).map(|()| {
+                    // The storage is empty for this client again: the backup popup may come back.
+                    suggested = false;
+                    ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
+                })),
+                Job::RestoreVersion(id) => ("Couldn't load that version", guarded(|| engine.restore_version(&id)).map(|v| {
+                    (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
+                })),
+                Job::KeepRemote => ("Couldn't download the latest", guarded(|| engine.keep_remote()).map(|_| {
+                    ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
+                })),
+                Job::RemoveBackup => ("Couldn't remove the backup", guarded(|| engine.remove_backup()).map(|()| {
+                    ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
+                })),
             };
-            let ok = approved.contains(&name);
-            let allow = |action: &Action| match action {
-                Action::Upload => ok || !config.ask_before_upload,
-                // The settings guard: only the user's own OK, whatever the "ask before" settings.
-                Action::UploadSmaller { .. } => ok,
-                Action::Download { .. } => ok || !config.ask_before_download,
+            drop(syncing);
+            // Asked for by the user just now, so always say what happened; then show the client afresh.
+            let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
+            status.text = match done {
+                Ok((text, notice)) => {
+                    ui.notify(&title, &notice);
+                    text
+                }
+                Err(e) => {
+                    let failure = describe(&e, what, provider.as_ref());
+                    ui.notify(&title, failure.notice());
+                    failure.text
+                }
             };
-
-            if let Some(kind) = jobs.remove(&name) {
-                // Its turn: the card shows it running rather than waiting.
-                if let Some(status) = shared.flavours.lock().unwrap().get_mut(&name) {
-                    status.queued = None;
-                }
-                ui.changed();
-                shared.busy.store(true, Ordering::SeqCst);
-                let (what, done) = match kind {
-                    Job::Backup => ("Couldn't back up", guarded(|| engine.backup()).map(|_| {
-                        ("Backed up".to_string(), "Backed up this computer's files.".to_string())
-                    })),
-                    Job::Restore => ("Couldn't load the backup", guarded(|| engine.restore()).map(|b| {
-                        let from = b.machine.name;
-                        (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
-                    })),
-                    Job::Remove => ("Couldn't remove the files", remote.delete_flavour(&name).map(|()| {
-                        // The storage is empty for this client again: the backup popup may come back.
-                        suggested.remove(&name);
-                        ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
-                    })),
-                    Job::RestoreVersion(id) => ("Couldn't load that version", guarded(|| engine.restore_version(&id)).map(|v| {
-                        (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
-                    })),
-                    Job::KeepRemote => ("Couldn't download the latest", guarded(|| engine.keep_remote()).map(|_| {
-                        ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
-                    })),
-                    Job::RemoveBackup => ("Couldn't remove the backup", guarded(|| engine.remove_backup()).map(|()| {
-                        ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
-                    })),
-                };
-                shared.busy.store(false, Ordering::SeqCst);
-                // Asked for by the user just now, so always say what happened; then show the client afresh.
-                let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
-                status.text = match done {
-                    Ok((text, notice)) => {
-                        ui.notify(&title, &notice);
-                        text
-                    }
-                    Err(e) => {
-                        let failure = describe(&e, what, provider.as_ref());
-                        ui.notify(&title, failure.notice());
-                        failure.text
-                    }
-                };
-                let backup = engine.backup_info().ok();
-                if let Some(backup) = &backup {
-                    status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
-                    status.backup_time = backup.as_ref().map(|b| b.created_at);
-                }
-                if let Ok(head) = engine.remote.head(&name) {
-                    read_head(&mut status, &head, &config, now_running);
-                    if let Some(backup) = &backup {
-                        (status.latest_size, status.backup_size) = sizes.of(&engine, &head, backup.as_ref());
-                    }
-                }
-                set_status(format!("{label}: {}", status.text));
-                shared.flavours.lock().unwrap().insert(name.clone(), status);
-                ui.changed();
-                continue;
+            let backup = engine.backup_info().ok();
+            if let Some(backup) = &backup {
+                status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
+                status.backup_time = backup.as_ref().map(|b| b.created_at);
             }
-
-            // A client with nothing in the storage yet (a new user): suggest a backup before the first upload. A
-            // session played meanwhile still uploads when WoW quits, since that path isn't held.
-            // The head, read once for this pass while WoW is closed; the checks below share it.
-            let head = if !now_running && (was_running || due) { engine.remote.head(&name).ok() } else { None };
-            // Not on a computer that only downloads: it puts nothing in the storage.
-            let skip = !engine.options.upload || config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
-            if !skip && !now_running && !was_running && due {
-                let empty = head.as_ref().is_some_and(|h| h.sync.is_none() && h.claim.is_none())
-                    && engine.backup_info().is_ok_and(|b| b.is_none());
-                if empty {
-                    last_idle.insert(name.clone(), Instant::now());
-                    let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
-                    status.label = label.clone();
-                    status.progress = None;
-                    status.suggest_backup = true;
-                    let place = provider.place();
-                    status.text = format!("No files found {place}");
-                    set_status(format!("{label}: back up first (recommended)"));
-                    shared.flavours.lock().unwrap().insert(name.clone(), status);
-                    ui.changed();
-                    if suggested.insert(name.clone()) {
-                        ui.notify(&title, &format!("No files found {place}. Back up this computer's files first?"));
-                        ui.attention();
-                    }
-                    continue;
-                }
-            }
-
-            shared.busy.store(true, Ordering::SeqCst);
-            let result = if now_running && !was_running {
-                Some(guarded(|| engine.launch()))
-            } else if now_running && force {
-                // Uploads turned off or on while WoW runs (or Sync now): the session follows, and so does the status.
-                match guarded(|| engine.while_playing()).transpose() {
-                    Some(result) => Some(result),
-                    None => {
-                        shared.busy.store(false, Ordering::SeqCst);
-                        continue;
-                    }
-                }
-            } else if !now_running && (was_running || due) {
-                last_idle.insert(name.clone(), Instant::now());
-                let scan_due = force
-                    || was_running
-                    || announced_error.contains_key(&name)
-                    || wait.contains_key(&name)
-                    || last_scan.get(&name).is_none_or(|t| t.elapsed() >= SCAN_EVERY);
-                if !scan_due && head.as_ref().is_some_and(|h| guarded(|| engine.news_in(h)).is_ok_and(|news| !news)) {
-                    // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
-                    None
-                } else {
-                    last_scan.insert(name.clone(), Instant::now());
-                    Some(guarded(|| engine.idle_with(allow)))
-                }
-            } else {
-                shared.busy.store(false, Ordering::SeqCst);
-                continue;
-            };
-            shared.busy.store(false, Ordering::SeqCst);
-
-            let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
-            status.label = label.clone();
-            status.progress = None;
-            status.suggest_backup = false;
-            let checked = result.is_some();
-            match result {
-                None => {}
-                Some(Ok(outcome)) => {
-                    announced_error.remove(&name);
-                    busy_since.remove(&name);
-                    wait.remove(&name);
-                    if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
-                        approved.remove(&name);
-                    }
-                    if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.remove(&name).is_some() {
-                        ui.withdraw(&name);
-                    }
-                    if !matches!(outcome, Outcome::Pending { .. }) {
-                        status.pending_upload = false;
-                        status.pending_download = None;
-                        status.pending_smaller = None;
-                        status.pending_changes = Vec::new();
-                    }
-                    status.text = match outcome {
-                        Outcome::UpToDate => "Up to date".into(),
-                        Outcome::DownloadOnly { playing: true } => "Download only: this session isn't uploaded".into(),
-                        Outcome::DownloadOnly { playing: false } => "Download only: changes made here aren't uploaded".into(),
-                        Outcome::UploadOnly { from } => format!("Upload only: {from}'s changes aren't downloaded"),
-                        Outcome::Waiting { reason } => format!("Waiting: {reason}"),
-                        Outcome::Claimed { warnings } => {
-                            ui.notify(
-                                &title,
-                                "Source: this computer. Settings upload when you quit WoW.",
-                            );
-                            for warning in warnings {
-                                ui.notify(&title, &warning);
-                            }
-                            "Playing here; uploads when you quit WoW".into()
-                        }
-                        Outcome::Uploaded { pieces } => {
-                            ui.notify(
-                                &title,
-                                &format!("Uploaded from {me}. Safe to play elsewhere."),
-                            );
-                            format!("Uploaded ({pieces} changed)")
-                        }
-                        Outcome::Superseded { by } => {
-                            ui.notify(
-                                &title,
-                                &format!("{by} logged in; this session was kept as a spare copy."),
-                            );
-                            format!("{by} took over")
-                        }
-                        Outcome::Pulled { from, pieces } => {
-                            if pieces > 0 {
-                                ui.notify(
-                                    &title,
-                                    &format!("Downloaded from {from}. Up to date."),
-                                );
-                            }
-                            format!("Downloaded from {from}")
-                        }
-                        Outcome::Pending { action, changes } => {
-                            let summary = changes_summary(&changes);
-                            let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
-                            status.pending_changes = changes;
-                            let (key, body, text, what) = match &action {
-                                Action::Upload => (
-                                    "upload".to_string(),
-                                    format!("Ready to upload.{changes_line}"),
-                                    "Upload waiting for your OK".to_string(),
-                                    Ask::Upload,
-                                ),
-                                Action::Download { from } => (
-                                    format!("download:{from}"),
-                                    format!("{from} has newer settings.{changes_line}"),
-                                    format!("Newer settings from {from} waiting for your OK"),
-                                    Ask::Download,
-                                ),
-                                Action::UploadSmaller { files, previous } => (
-                                    "upload-smaller".to_string(),
-                                    format!("This computer's settings are much smaller than the last upload ({files} files, was {previous})."),
-                                    format!("Settings shrank to {files} files (were {previous}): waiting for your choice"),
-                                    Ask::Choose,
-                                ),
-                            };
-                            status.pending_upload = action == Action::Upload;
-                            status.pending_smaller = match &action {
-                                Action::UploadSmaller { files, previous } => Some((*files, *previous)),
-                                _ => None,
-                            };
-                            status.pending_download = match action {
-                                Action::Download { from } => Some(from),
-                                _ => None,
-                            };
-                            if announced_pending.get(&name) != Some(&key) {
-                                if announced_pending.contains_key(&name) {
-                                    ui.withdraw(&name);
-                                }
-                                ui.ask(&name, &title, &body, what);
-                                announced_pending.insert(name.clone(), key);
-                            }
-                            text
-                        }
-                    };
-                }
-                Some(Err(e)) => {
-                    let mut failure = describe(&e, "Couldn't sync", provider.as_ref());
-                    if errors::kind_of(&e) == ErrorKind::Busy {
-                        let since = *busy_since.entry(name.clone()).or_insert_with(Instant::now);
-                        if since.elapsed() >= BUSY_NOTICE_AFTER {
-                            failure.notify = Some(format!("Still waiting: {e:#}"));
-                        }
-                    } else {
-                        busy_since.remove(&name);
-                    }
-                    if failure.back_off {
-                        let next = wait.get(&name).copied().unwrap_or(IDLE_EVERY) * 2;
-                        wait.insert(name.clone(), next.min(IDLE_MAX));
-                    }
-                    if let Some(body) = failure.notify {
-                        let key = format!("{:?}", errors::kind_of(&e));
-                        if announced_error.get(&name) != Some(&key) {
-                            ui.notify(&title, &body);
-                            announced_error.insert(name.clone(), key);
-                        }
-                    }
-                    status.text = failure.text;
-                }
-            }
-
-            // A check that ran may have changed the head; a skipped one already read it.
-            let head = if checked { engine.remote.head(&name).ok() } else { head };
-            // The backup changes only by request (here or on another computer): refreshed with each full check, with
-            // what it and the latest sync take up in the storage.
-            if force || checked {
-                if let Ok(backup) = engine.backup_info() {
-                    status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
-                    status.backup_time = backup.as_ref().map(|b| b.created_at);
-                    if let Some(head) = &head {
-                        (status.latest_size, status.backup_size) = sizes.of(&engine, head, backup.as_ref());
-                    }
-                }
-            }
-            if let Some(head) = head {
-                if let Some(claim) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != config.machine.id) {
-                    if seen_claims.insert(name.clone(), claim.session_start) != Some(claim.session_start)
-                        && !now_running
-                    {
-                        ui.notify(
-                            &title,
-                            &format!("{} is playing. Its settings arrive when it quits.", claim.machine.name),
-                        );
-                    }
-                }
+            if let Ok(head) = engine.remote.head(&name) {
                 read_head(&mut status, &head, &config, now_running);
+                if let Some(backup) = &backup {
+                    (status.latest_size, status.backup_size) = sizes.of(&engine, &head, backup.as_ref());
+                }
             }
-            // Where the game is being played, if anywhere: that computer's settings are the ones that count.
-            let playing = if status.playing_here {
-                " · playing here".to_string()
-            } else if let Some(other) = &status.playing_on {
-                format!(" · playing on {other}")
-            } else {
-                String::new()
-            };
-            set_status(format!("{label}: {}{playing}", status.text));
+            set_status(status_line(&label, &status));
             shared.flavours.lock().unwrap().insert(name.clone(), status);
             ui.changed();
+            continue;
         }
-        // A job for a client that isn't synced here (turned off, game directory gone) can't run.
-        cancel_jobs(&mut jobs, &shared, &*ui);
+
+        // A client with nothing in the storage yet (a new user): suggest a backup before the first upload. A session
+        // played meanwhile still uploads when WoW quits, since that path isn't held.
+        // The head, read once for this pass while WoW is closed; the checks below share it.
+        let head = if !now_running && (was_running || due) { engine.remote.head(&name).ok() } else { None };
+        // Not on a computer that only downloads: it puts nothing in the storage.
+        let skip = !engine.options.upload || config.flavours.get(&name).is_some_and(|f| f.skip_backup_suggestion);
+        if !skip && !now_running && !was_running && due {
+            let empty = head.as_ref().is_some_and(|h| h.sync.is_none() && h.claim.is_none())
+                && engine.backup_info().is_ok_and(|b| b.is_none());
+            if empty {
+                last_idle = Some(Instant::now());
+                let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+                status.label = label.clone();
+                status.progress = None;
+                status.suggest_backup = true;
+                let place = provider.place();
+                status.text = format!("No files found {place}");
+                set_status(format!("{label}: back up first (recommended)"));
+                shared.flavours.lock().unwrap().insert(name.clone(), status);
+                ui.changed();
+                if !std::mem::replace(&mut suggested, true) {
+                    ui.notify(&title, &format!("No files found {place}. Back up this computer's files first?"));
+                    ui.attention();
+                }
+                continue;
+            }
+        }
+
+        let syncing = Syncing::start(&shared.busy);
+        let result = if now_running && !was_running {
+            Some(guarded(|| engine.launch()))
+        } else if now_running && force {
+            // Uploads turned off or on while WoW runs (or Sync now): the session follows, and so does the status.
+            match guarded(|| engine.while_playing()).transpose() {
+                Some(result) => Some(result),
+                None => continue,
+            }
+        } else if !now_running && (was_running || due) {
+            last_idle = Some(Instant::now());
+            let scan_due =
+                force || was_running || announced_error.is_some() || wait.is_some() || last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY);
+            if !scan_due && head.as_ref().is_some_and(|h| guarded(|| engine.news_in(h)).is_ok_and(|news| !news)) {
+                // Nothing new in the storage and no scan due: keep the status, refresh who's playing.
+                None
+            } else {
+                last_scan = Some(Instant::now());
+                Some(guarded(|| engine.idle_with(allow)))
+            }
+        } else {
+            continue;
+        };
+        drop(syncing);
+
+        let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
+        status.label = label.clone();
+        status.progress = None;
+        status.suggest_backup = false;
+        let checked = result.is_some();
+        match result {
+            None => {}
+            Some(Ok(outcome)) => {
+                announced_error = None;
+                busy_since = None;
+                wait = None;
+                if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
+                    approved = false;
+                }
+                if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.take().is_some() {
+                    ui.withdraw(&name);
+                }
+                if !matches!(outcome, Outcome::Pending { .. }) {
+                    status.pending_upload = false;
+                    status.pending_download = None;
+                    status.pending_smaller = None;
+                    status.pending_changes = Vec::new();
+                }
+                status.text = match outcome {
+                    Outcome::UpToDate => "Up to date".into(),
+                    Outcome::DownloadOnly { playing: true } => "Download only: this session isn't uploaded".into(),
+                    Outcome::DownloadOnly { playing: false } => "Download only: changes made here aren't uploaded".into(),
+                    Outcome::UploadOnly { from } => format!("Upload only: {from}'s changes aren't downloaded"),
+                    Outcome::Waiting { reason } => format!("Waiting: {reason}"),
+                    Outcome::Claimed { warnings } => {
+                        ui.notify(&title, "Source: this computer. Settings upload when you quit WoW.");
+                        for warning in warnings {
+                            ui.notify(&title, &warning);
+                        }
+                        "Playing here; uploads when you quit WoW".into()
+                    }
+                    Outcome::Uploaded { pieces } => {
+                        ui.notify(&title, &format!("Uploaded from {me}. Safe to play elsewhere."));
+                        format!("Uploaded ({pieces} changed)")
+                    }
+                    Outcome::Superseded { by } => {
+                        ui.notify(&title, &format!("{by} logged in; this session was kept as a spare copy."));
+                        format!("{by} took over")
+                    }
+                    Outcome::Pulled { from, pieces } => {
+                        if pieces > 0 {
+                            ui.notify(&title, &format!("Downloaded from {from}. Up to date."));
+                        }
+                        format!("Downloaded from {from}")
+                    }
+                    Outcome::Pending { action, changes } => {
+                        let summary = changes_summary(&changes);
+                        let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
+                        status.pending_changes = changes;
+                        let (key, body, text, what) = match &action {
+                            Action::Upload => (
+                                "upload".to_string(),
+                                format!("Ready to upload.{changes_line}"),
+                                "Upload waiting for your OK".to_string(),
+                                Ask::Upload,
+                            ),
+                            Action::Download { from } => (
+                                format!("download:{from}"),
+                                format!("{from} has newer settings.{changes_line}"),
+                                format!("Newer settings from {from} waiting for your OK"),
+                                Ask::Download,
+                            ),
+                            Action::UploadSmaller { files, previous } => (
+                                "upload-smaller".to_string(),
+                                format!("This computer's settings are much smaller than the last upload ({files} files, was {previous})."),
+                                format!("Settings shrank to {files} files (were {previous}): waiting for your choice"),
+                                Ask::Choose,
+                            ),
+                        };
+                        status.pending_upload = action == Action::Upload;
+                        status.pending_smaller = match &action {
+                            Action::UploadSmaller { files, previous } => Some((*files, *previous)),
+                            _ => None,
+                        };
+                        status.pending_download = match action {
+                            Action::Download { from } => Some(from),
+                            _ => None,
+                        };
+                        if announced_pending.as_ref() != Some(&key) {
+                            if announced_pending.is_some() {
+                                ui.withdraw(&name);
+                            }
+                            ui.ask(&name, &title, &body, what);
+                            announced_pending = Some(key);
+                        }
+                        text
+                    }
+                };
+            }
+            Some(Err(e)) => {
+                let mut failure = describe(&e, "Couldn't sync", provider.as_ref());
+                if errors::kind_of(&e) == ErrorKind::Busy {
+                    if busy_since.get_or_insert_with(Instant::now).elapsed() >= BUSY_NOTICE_AFTER {
+                        failure.notify = Some(format!("Still waiting: {e:#}"));
+                    }
+                } else {
+                    busy_since = None;
+                }
+                if failure.back_off {
+                    wait = Some((wait.unwrap_or(IDLE_EVERY) * 2).min(IDLE_MAX));
+                }
+                if let Some(body) = failure.notify {
+                    let key = format!("{:?}", errors::kind_of(&e));
+                    if announced_error.as_ref() != Some(&key) {
+                        ui.notify(&title, &body);
+                        announced_error = Some(key);
+                    }
+                }
+                status.text = failure.text;
+            }
+        }
+
+        // A check that ran may have changed the head; a skipped one already read it.
+        let head = if checked { engine.remote.head(&name).ok() } else { head };
+        // The backup changes only by request (here or on another computer): refreshed with each full check, with what it
+        // and the latest sync take up in the storage.
+        if (force || checked)
+            && let Ok(backup) = engine.backup_info()
+        {
+            status.backup_machine = backup.as_ref().map(|b| b.machine.name.clone());
+            status.backup_time = backup.as_ref().map(|b| b.created_at);
+            if let Some(head) = &head {
+                (status.latest_size, status.backup_size) = sizes.of(&engine, head, backup.as_ref());
+            }
+        }
+        if let Some(head) = head {
+            if let Some(claim) = head.claim.as_ref().filter(|c| c.active() && c.machine.id != config.machine.id)
+                && seen_claim.replace(claim.session_start) != Some(claim.session_start)
+                && !now_running
+            {
+                ui.notify(&title, &format!("{} is playing. Its settings arrive when it quits.", claim.machine.name));
+            }
+            read_head(&mut status, &head, &config, now_running);
+        }
+        set_status(status_line(&label, &status));
+        shared.flavours.lock().unwrap().insert(name.clone(), status);
+        ui.changed();
     }
 }
 
-/// Drops the jobs the user asked for that can't run now (paused, signed out, client turned off) and says so, rather
-/// than running them later, perhaps against other storage.
-fn cancel_jobs<U: Ui>(jobs: &mut BTreeMap<String, Job>, shared: &Shared, ui: &U) {
-    if jobs.is_empty() {
+/// Drops a job the user asked for that can't run now (paused, signed out, client turned off) and says so, rather than
+/// running it later, perhaps against other storage.
+fn cancel_job<U: Ui>(job: &mut Option<Job>, flavour: &str, shared: &Shared, ui: &U) {
+    if job.take().is_none() {
         return;
     }
-    for flavour in std::mem::take(jobs).into_keys() {
-        if let Some(status) = shared.flavours.lock().unwrap().get_mut(&flavour) {
-            status.queued = None;
-        }
-        ui.notify(
-            &format!("HearthSync: {}", flavour_label(&flavour)),
-            "Couldn't do that now: syncing is paused, signed out or off for this client.",
-        );
+    if let Some(status) = shared.flavours.lock().unwrap().get_mut(flavour) {
+        status.queued = None;
     }
+    ui.notify(&format!("HearthSync: {}", flavour_label(flavour)), "Couldn't do that now: syncing is paused, signed out or off for this client.");
     // The window lets its buttons be pressed again.
     ui.changed();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearthsync_core::folder::SyncedFolder;
+    use hearthsync_core::sync::Options;
+
+    #[test]
+    fn clients_share_the_sync_lock_and_the_command_line_waits_for_all_of_them() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let cli = || hearthsync_config::try_lock(tmp.path(), hearthsync_config::SYNC_LOCK).unwrap();
+        let lock = SyncLock::default();
+        let first = lock.share(tmp.path()).unwrap();
+        let second = lock.share(tmp.path()).expect("two clients sync at once");
+        assert!(cli().is_none());
+        drop(first);
+        assert!(cli().is_none(), "one client still syncs");
+        drop(second);
+        let held = cli().expect("free once no client syncs");
+        assert!(lock.share(tmp.path()).is_none(), "the clients wait for the command line");
+        drop(held);
+        assert!(lock.share(tmp.path()).is_some());
+    }
+
+    /// The app around the workers, as a test sees it: what they announce, and the first status line starting with
+    /// `hold` waiting (at most half a minute) to be let go.
+    struct Watch {
+        notices: Mutex<Sender<(String, String)>>,
+        hold: &'static str,
+        held: Arc<AtomicBool>,
+        release: Mutex<Receiver<()>>,
+    }
+
+    impl Ui for Watch {
+        fn status(&self, text: &str) {
+            if text.starts_with(self.hold) && !self.held.swap(true, Ordering::SeqCst) {
+                let _ = self.release.lock().unwrap().recv_timeout(Duration::from_secs(30));
+            }
+        }
+        fn notify(&self, title: &str, body: &str) {
+            let _ = self.notices.lock().unwrap().send((title.to_string(), body.to_string()));
+        }
+        fn ask(&self, _: &str, _: &str, _: &str, _: Ask) {}
+        fn withdraw(&self, _: &str) {}
+        fn changed(&self) {}
+        fn attention(&self) {}
+    }
+
+    #[test]
+    fn clients_sync_at_the_same_time() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let game = tmp.path().join("game");
+        for flavour in ["_classic_", "_classic_era_"] {
+            for (rel, text) in [
+                ("WTF/Account/ME/SavedVariables/A.lua", "a = 1"),
+                ("Interface/AddOns/A/A.toc", "## Title: A"),
+                ("Interface/AddOns/B/B.toc", "## Title: B"),
+            ] {
+                let path = game.join(flavour).join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
+        }
+        let storage = tmp.path().join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        let client = serde_json::json!({ "enabled": true, "options": Options::default(), "skip_backup_suggestion": true });
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "machine": { "id": "id-PC", "name": "PC" },
+            "game_root": game,
+            "flavours": { "_classic_": client, "_classic_era_": client },
+            "provider": "folder",
+            "folder_path": storage,
+        }))
+        .unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(SyncedFolder::new(Some(storage)));
+        let shared = Arc::new(Shared {
+            provider: std::sync::RwLock::new(provider),
+            config: Mutex::new(config),
+            config_path: tmp.path().join("config.json"),
+            data_dir: tmp.path().join("data"),
+            status: Mutex::default(),
+            flavours: Mutex::default(),
+            busy: AtomicUsize::default(),
+            sync_lock: SyncLock::default(),
+            blocked: Mutex::default(),
+            location: Mutex::default(),
+            linked: Mutex::default(),
+        });
+        let (notices_tx, notices) = channel();
+        let (release, release_rx) = channel();
+        let held = Arc::new(AtomicBool::new(false));
+        let ui = Watch { notices: Mutex::new(notices_tx), hold: "Classic: uploading", held: held.clone(), release: Mutex::new(release_rx) };
+        let (tx, rx) = channel();
+        std::thread::spawn(move || run(shared, rx, ui));
+        tx.send(Msg::Job(Job::Backup, "_classic_".into())).unwrap();
+        tx.send(Msg::Job(Job::Backup, "_classic_era_".into())).unwrap();
+
+        let backed_up = |label: &str| (format!("HearthSync: {label}"), "Backed up this computer's files.".to_string());
+        let next_backup = || loop {
+            let notice = notices.recv_timeout(Duration::from_secs(60)).expect("no backup finished");
+            if notice.1 == backed_up("").1 {
+                return notice;
+            }
+        };
+        // Classic is held in its first upload; Classic Era backs up meanwhile...
+        assert_eq!(next_backup(), backed_up("Classic Era"), "a client waited for another");
+        assert!(held.load(Ordering::SeqCst), "Classic was held meanwhile");
+        // ...and Classic, let go, finishes too.
+        release.send(()).unwrap();
+        assert_eq!(next_backup(), backed_up("Classic"));
+    }
 }

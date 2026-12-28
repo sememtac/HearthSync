@@ -235,6 +235,8 @@ pub struct App {
     pub clicked: HashSet<(String, Click)>,
     /// "Later" in the backup popup: hidden until the window opens again.
     pub backup_later: bool,
+    /// The client picked in Status, whose status the header shows.
+    pub selected: Option<String>,
     pub history: Option<History>,
     pub removing: Option<Removing>,
     /// The popup asking before a client's uploads or downloads are turned off: the client, and which.
@@ -274,6 +276,8 @@ struct Bench {
 #[derive(Debug, Clone)]
 pub enum Message {
     Loaded(Result<WindowState, String>),
+    /// A client's card was clicked: the header shows its status (clicked again, nothing).
+    Select(String),
     Refreshed(Result<WindowState, String>),
     App(ipc::Event),
     ClientIcons(Result<BTreeMap<String, String>, String>),
@@ -420,6 +424,7 @@ impl App {
             confirming: None,
             clicked: HashSet::new(),
             backup_later: false,
+            selected: None,
             history: None,
             removing: None,
             direction_ask: None,
@@ -509,6 +514,7 @@ impl App {
         match message {
             Message::Loaded(Ok(state)) => {
                 self.status = state.status.clone();
+                self.selected = state.selected_client.clone();
                 if !self.folds_restored {
                     self.folds_restored = true;
                     self.folded = state.folded_sections.iter().cloned().collect();
@@ -532,6 +538,7 @@ impl App {
                         }
                     }
                     state.status = fresh.status;
+                    state.blocked = fresh.blocked;
                     state.location = fresh.location;
                     state.update_ready = fresh.update_ready;
                     self.clicked.clear();
@@ -871,6 +878,11 @@ impl App {
                 return send("skip_backup_suggestion", flavour_arg(&name));
             }
             Message::BackupLater => self.backup_later = true,
+            Message::Select(name) => {
+                // Picked again: nothing is picked, and the header shows nothing.
+                self.selected = (self.selected.as_ref() != Some(&name)).then_some(name);
+                return send("select_client", json!({ "flavour": self.selected }));
+            }
             Message::Ask(name, what) => {
                 let has_backup = self.status_of(&name).is_some_and(|s| s.backup_time.is_some());
                 if what == Confirm::Make && !has_backup {

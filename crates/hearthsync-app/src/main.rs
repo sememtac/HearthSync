@@ -160,6 +160,8 @@ fn main() {
                 status: Mutex::new("Starting…".into()),
                 flavours: Mutex::new(Default::default()),
                 busy: Default::default(),
+                sync_lock: Default::default(),
+                blocked: Default::default(),
                 location: Default::default(),
                 linked: Default::default(),
             });

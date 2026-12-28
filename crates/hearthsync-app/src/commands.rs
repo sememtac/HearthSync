@@ -52,6 +52,10 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "make_backup" => Ok(done(queue(app, shared, Job::Backup, flavour()?))),
         "load_backup" => Ok(done(queue(app, shared, Job::Restore, flavour()?))),
         "skip_backup_suggestion" => skip_backup_suggestion(app, shared, &flavour()?).map(done),
+        "select_client" => {
+            let picked = args.get("flavour").and_then(Value::as_str).map(str::to_string);
+            edit_config(shared, |config| config.selected_client = picked).map(|_| Value::Null)
+        }
         "set_folded_sections" => {
             let sections: Vec<String> = serde_json::from_value(args.get("sections").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
             edit_config(shared, |config| config.folded_sections = sections).map(|_| Value::Null)
@@ -148,6 +152,8 @@ fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
         update_ready: crate::updater::waiting_for_wow(),
         autostart: app.autolaunch().is_enabled().unwrap_or(false),
         status: shared.status.lock().unwrap().clone(),
+        blocked: shared.blocked.lock().unwrap().clone(),
+        selected_client: config.selected_client.clone(),
     }
 }
 

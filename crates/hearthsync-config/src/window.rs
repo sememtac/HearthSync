@@ -3,7 +3,7 @@
 //! (`Reply`, same id); the app also tells the window when something changed (`Push`). The window exits when its
 //! stdin closes, so it never outlives the app.
 
-use hearthsync_core::sync::{Options, Progress};
+use hearthsync_core::sync::{Options, Progress, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::PathBuf;
@@ -84,6 +84,12 @@ pub struct WindowState {
     pub autostart: bool,
     /// The status line.
     pub status: String,
+    /// Why nothing syncs (paused, signed out...), when that's so: every client's status.
+    #[serde(default)]
+    pub blocked: Option<String>,
+    /// The client picked in Status, whose status the header shows.
+    #[serde(default)]
+    pub selected_client: Option<String>,
 }
 
 /// A storage provider the window offers: (id, name) from `PROVIDERS`.
@@ -166,6 +172,38 @@ pub struct FlavourChoice {
     pub name: String,
     pub enabled: bool,
     pub options: Options,
+}
+
+/// 0..=100 across all pieces, counting bytes within the current one.
+pub fn percent(p: &Progress) -> u32 {
+    let within = if p.total > 0 { p.bytes as f64 / p.total as f64 } else { 0.0 };
+    let done = (p.piece.saturating_sub(1) as f64 + within) / p.pieces.max(1) as f64;
+    (done * 100.0).round().clamp(0.0, 100.0) as u32
+}
+
+/// A check, upload or download in a line: "Classic: uploading 3 of 10 (40%)".
+pub fn progress_line(label: &str, p: &Progress) -> String {
+    match p.step {
+        Step::Checking => format!("{label}: checking files {} of {}", p.piece, p.pieces),
+        Step::Uploading => format!("{label}: uploading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
+        Step::Downloading => format!("{label}: downloading {} of {} ({}%)", p.piece, p.pieces, percent(p)),
+    }
+}
+
+/// A client's status in a line, as the header and the tray show it: what it's doing, waiting to do or last did, and
+/// where the game is played ("Forever: Up to date · playing on Mac").
+pub fn status_line(label: &str, s: &FlavourStatus) -> String {
+    if let Some(p) = &s.progress {
+        return progress_line(label, p);
+    }
+    let playing = if s.playing_here {
+        " · playing here".to_string()
+    } else if let Some(other) = &s.playing_on {
+        format!(" · playing on {other}")
+    } else {
+        String::new()
+    };
+    format!("{label}: {}{playing}", s.queued.as_deref().unwrap_or(&s.text))
 }
 
 /// What an upload or download would change, as people read it: "settings and 3 addons".

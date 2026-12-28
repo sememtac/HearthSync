@@ -2,15 +2,16 @@
 
 use crate::theme::{self, GOLD, Look, MUTED, Size, WHITE, rows, text, tip, wow_button};
 use crate::{App, Click, Confirm, Message, frame, when};
-use hearthsync_config::window::{FlavourStatus, FlavourView, changes_summary, size_text};
+use hearthsync_config::window::{FlavourStatus, FlavourView, changes_summary, size_text, status_line};
 use hearthsync_core::sync::Step;
 use iced::widget::{Column, column, container, image, mouse_area, row, space};
 use iced::{Alignment, Element, Length, Padding};
 
-/// The worker's line reads "Forever: Up to date · playing on Mac"; the header shows where the game is played on its
-/// own row.
+/// The header's line: why nothing syncs, when that's so; else the status of the client picked in Status (or of the only
+/// one synced); else nothing. "Forever: Up to date · playing on Mac" shows where the game is played on its own row.
 pub fn header(app: &App) -> Element<'_, Message> {
-    let (what, playing) = app.status.split_once(" · ").unwrap_or((app.status.as_str(), ""));
+    let line = banner(app);
+    let (what, playing) = line.split_once(" · ").unwrap_or((line.as_str(), ""));
     let mut lines = column![text(what, Look::new(13.0, WHITE))];
     if !playing.is_empty() {
         let mut chars = playing.chars();
@@ -18,6 +19,21 @@ pub fn header(app: &App) -> Element<'_, Message> {
         lines = lines.push(container(text(playing, Look::new(12.0, MUTED))).padding(Padding { top: 1.0, ..Padding::ZERO }));
     }
     lines.into()
+}
+
+fn banner(app: &App) -> String {
+    // Before the state arrives: the app's own line ("Starting…").
+    let Some(state) = &app.state else { return app.status.clone() };
+    if let Some(blocked) = &state.blocked {
+        return blocked.clone();
+    }
+    let synced: Vec<&FlavourView> = state.flavours.iter().filter(|f| f.enabled).collect();
+    let shown = match &app.selected {
+        Some(name) => synced.iter().find(|f| &f.name == name).copied(),
+        None if synced.len() == 1 => synced.first().copied(),
+        None => None,
+    };
+    shown.and_then(|f| Some(status_line(&f.label, f.status.as_ref()?))).unwrap_or_default()
 }
 
 /// The portrait opens the product page; under the mouse the frame shows its gold-ringed corner (`App::view`).
@@ -132,7 +148,9 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         body = body.push(space().height(8)).push(theme::question_box(content, false, Padding { top: 6.0, right: 8.0, bottom: 6.0, left: 10.0 }));
     }
     body = body.push(backup_part(app, f, s));
-    theme::card(body)
+    // Clicking the card (not one of its buttons) picks it for the header.
+    let picked = app.selected.as_deref() == Some(name);
+    mouse_area(theme::card(body, picked)).on_press(Message::Select(name.to_string())).interaction(iced::mouse::Interaction::Pointer).into()
 }
 
 /// A check, upload or download in progress: the bar, then the addon and the size on rows under it.

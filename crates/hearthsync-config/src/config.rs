@@ -49,6 +49,9 @@ pub struct Config {
     /// The window sections the user folded away ("status", "storage", ...), kept across restarts.
     #[serde(default)]
     pub folded_sections: Vec<String>,
+    /// The client picked in the window's Status, whose status its header shows.
+    #[serde(default)]
+    pub selected_client: Option<String>,
 }
 
 fn default_provider() -> String {
@@ -104,6 +107,7 @@ impl Config {
             provider: default_provider(),
             folder_path: None,
             folded_sections: Vec::new(),
+            selected_client: None,
         };
         config.refresh_flavours();
         config

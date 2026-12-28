@@ -605,8 +605,9 @@ impl<R: Remote> Engine<R> {
         }
     }
 
+    /// A temporary file of this client's (its own folder: clients sync at the same time).
     fn scratch(&self, name: &str) -> Result<PathBuf> {
-        let dir = self.data_dir.join("tmp");
+        let dir = self.data_dir.join("tmp").join(&self.flavour);
         fs::create_dir_all(&dir)?;
         Ok(dir.join(name))
     }
