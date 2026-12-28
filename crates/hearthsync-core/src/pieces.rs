@@ -30,9 +30,7 @@ fn prefix(key: &str) -> Result<String> {
         return Ok("WTF/Account".into());
     }
     match addon_name(key) {
-        Some(name) if !name.is_empty() && !name.contains(['/', '\\', ':']) && name != "." && name != ".." => {
-            Ok(format!("Interface/AddOns/{name}"))
-        }
+        Some(name) if portable(name) => Ok(format!("Interface/AddOns/{name}")),
         _ => bail!("not a piece: {key}"),
     }
 }
@@ -51,13 +49,27 @@ fn skipped(name: &str) -> bool {
     name.ends_with(".bak") || name.ends_with(".old") || name == ".DS_Store" || name.starts_with("._")
 }
 
+/// Whether every computer can hold a file or folder name as it is. Windows drops a trailing dot or space from the
+/// last name in a path (an addon named "..." would be AddOns itself, a file "a." is written as "a"), keeps device
+/// names (CON, PRN, COM1...) and refuses some characters: a name like that is never synced, and a downloaded piece
+/// or a record that holds one is refused. No name ends in a dot, so "." and ".." are out too.
+pub(crate) fn portable(name: &str) -> bool {
+    let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
+    let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered;
+    !name.is_empty()
+        && !name.ends_with(['.', ' '])
+        && !device
+        && !name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
+}
+
 /// Whether a path is a link (a symlink, or a junction on Windows), not following it.
 fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
 /// Links inside a piece are never followed: what they point to isn't the game's, and a link back up the tree
-/// would never end.
+/// would never end. A name another computer couldn't hold (`portable`) is left out too.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
     entries.sort_by_key(|e| e.file_name());
@@ -66,7 +78,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
         let path = entry.path();
         let child = format!("{rel}/{name}");
         let kind = entry.file_type()?;
-        if kind.is_symlink() {
+        if kind.is_symlink() || !portable(&name) {
             continue;
         } else if kind.is_dir() {
             walk(&path, &child, out)?;
@@ -98,12 +110,13 @@ pub fn linked(flavour_dir: &Path, key: &str) -> bool {
     is_link(&dir) || holds_link(&dir)
 }
 
-/// The files of one piece: paths relative to the flavour folder with forward slashes, sorted.
+/// The files of one piece: paths relative to the flavour folder with forward slashes, sorted. An addon folder that
+/// is itself a link has none here: like `apply`, this never reads where it points (`linked`).
 pub fn files(flavour_dir: &Path, key: &str) -> Result<Vec<(String, PathBuf)>> {
     let prefix = prefix(key)?;
     let dir = dir_of(flavour_dir, &prefix);
     let mut out = Vec::new();
-    if dir.is_dir() {
+    if dir.is_dir() && (key == SETTINGS || !is_link(&dir)) {
         walk(&dir, &prefix, &mut out)?;
     }
     Ok(out)
@@ -286,8 +299,7 @@ fn verify_within(piece: &Path, key: &str, hash: &str, limits: &Limits) -> Result
 
 fn inside(rel: &str, prefix: &str) -> bool {
     let Some(rest) = rel.strip_prefix(prefix).and_then(|r| r.strip_prefix('/')) else { return false };
-    !rest.is_empty()
-        && rest.split('/').all(|p| !p.is_empty() && p != "." && p != ".." && !p.contains('\\') && !p.contains(':'))
+    rest.split('/').all(portable)
 }
 
 /// Puts a downloaded piece into the flavour folder, backing up what it replaces into `backup` first. An
@@ -314,7 +326,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             continue;
         }
         if !inside(&name, &prefix) {
-            bail!("piece {key} has a file outside {prefix}: {name}");
+            bail!("piece {key} has a file it can't put in {prefix}: {name}");
         }
         entries.push((i, name));
     }
@@ -492,6 +504,30 @@ mod tests {
         for bad in ["addon:../x", "addon:..", "addon:.", "addon:", "addon:a/b", r"addon:a\b", "addon:C:x", "Interface", ""] {
             assert!(!is_key(bad), "{bad}");
         }
-        assert!(is_key("settings") && is_key("addon:WeakAuras"));
+        // Names Windows keeps differently. As the last part of a path it drops a trailing dot or space, so
+        // "addon:..." would be AddOns itself, "addon:.. " Interface and "addon:Big." the addon Big; device names and
+        // some characters it refuses.
+        for bad in ["addon:...", "addon:.. ", "addon:Big.", "addon:Big ", "addon:CON", "addon:com1.lua", "addon:a?b", "addon:a|b"] {
+            assert!(!is_key(bad), "{bad}");
+        }
+        assert!(is_key("settings") && is_key("addon:WeakAuras") && is_key("addon:!KalielsTracker") && is_key("addon:Big Wigs"));
+    }
+
+    #[test]
+    fn a_piece_holding_a_name_windows_would_change_is_refused() {
+        // Windows would write "a." as "a", over the piece's own "a".
+        let tmp = tempfile::TempDir::new().unwrap();
+        let big = tmp.path().join("game").join("Interface").join("AddOns").join("Big");
+        fs::create_dir_all(&big).unwrap();
+        fs::write(big.join("Big.toc"), "## Title: Big").unwrap();
+        let zip = tmp.path().join("piece.zip");
+        let mut out = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for name in ["Interface/AddOns/Big/a", "Interface/AddOns/Big/a."] {
+            out.start_file(name, SimpleFileOptions::default()).unwrap();
+            out.write_all(name.as_bytes()).unwrap();
+        }
+        out.finish().unwrap();
+        assert!(apply(&zip, &tmp.path().join("game"), "addon:Big", &tmp.path().join("backup.zip")).is_err());
+        assert!(big.join("Big.toc").exists() && !big.join("a").exists(), "the addon is left as it was");
     }
 }

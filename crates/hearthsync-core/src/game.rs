@@ -62,6 +62,8 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
         .filter_map(|e| e.ok())
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.file_name().to_string_lossy().into_owned())
+        // A folder another computer couldn't hold as it's named isn't an addon HearthSync can sync.
+        .filter(|name| crate::pieces::portable(name))
         .collect();
     out.sort();
     Ok(out)
