@@ -3,7 +3,7 @@
 
 use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button, wow_button_width};
 use crate::{App, Message, when};
-use hearthsync_config::window::{FlavourView, size_text};
+use hearthsync_config::window::size_text;
 use hearthsync_core::sync::{KEEP_MONTH, KEEP_WEEK, VersionKind};
 use iced::widget::{Column, center, column, container, opaque, row, scrollable, space};
 use iced::{Alignment, Background, Element, Length, Padding};
@@ -61,7 +61,7 @@ fn backup(app: &App) -> Option<Element<'_, Message>> {
         let pressed = app.clicked.contains(&(f.name.clone(), crate::Click::Backup)) || app.clicked.contains(&(f.name.clone(), crate::Click::Skip));
         list_row(
             row![
-                container(text(backup_label(f), Look::new(14.0, WHITE))).width(Length::Fill),
+                container(text(&f.label, Look::new(14.0, WHITE))).width(Length::Fill),
                 wow_button("Back up", Size::Regular, false, (!pressed).then(|| Message::MakeBackup(f.name.clone()))),
                 wow_button("Skip", Size::Regular, false, (!pressed).then(|| Message::SkipBackup(f.name.clone()))),
             ]
@@ -81,14 +81,6 @@ fn backup(app: &App) -> Option<Element<'_, Message>> {
         actions(vec![wow_button("Later", Size::Regular, false, Some(Message::BackupLater))]),
     ];
     Some(theme::modal_box(body, 440.0))
-}
-
-/// A client in the backup popup, with the most its backup sends ("Classic Era (up to 1.3 GB)").
-fn backup_label(f: &FlavourView) -> String {
-    match f.status.as_ref().and_then(|s| s.files_size) {
-        Some(bytes) => format!("{} (up to {})", f.label, size_text(bytes)),
-        None => f.label.clone(),
-    }
 }
 
 fn kind_name(kind: VersionKind) -> &'static str {

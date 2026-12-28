@@ -6,6 +6,7 @@
 use hearthsync_core::sync::{Options, Progress, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// A command the window asks the app to run, with its arguments.
@@ -155,13 +156,14 @@ pub struct FlavourStatus {
     /// Cancel was pressed: what runs (or waits) stops at its next step.
     #[serde(default)]
     pub cancelling: bool,
-    /// What this computer's synced files take up unpacked: the most a backup or a first upload sends.
-    #[serde(default)]
-    pub files_size: Option<u64>,
-    /// What the held upload or download moves: an upload's files unpacked (it sends at most that), a download's pieces
-    /// as stored.
-    #[serde(default)]
-    pub pending_size: Option<u64>,
+}
+
+/// What a client's files take up on this computer (`disk_sizes`): its settings, and each addon folder (a linked one
+/// counts nothing: it isn't synced). The window adds up what's ticked.
+#[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
+pub struct DiskSizes {
+    pub settings: u64,
+    pub addons: BTreeMap<String, u64>,
 }
 
 /// The window's Save: what `save_settings` takes.

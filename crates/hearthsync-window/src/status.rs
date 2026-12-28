@@ -142,9 +142,8 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
     if s.suggest_backup && !busy {
         let backup = (!app.clicked.contains(&(name.to_string(), Click::Backup))).then(|| Message::MakeBackup(name.to_string()));
         let skip = (!app.clicked.contains(&(name.to_string(), Click::Skip))).then(|| Message::SkipBackup(name.to_string()));
-        let suggestion = format!("We recommend backing up this computer's files first{}.", up_to(s.files_size, " (up to {})"));
         let content = row![
-            container(text(suggestion, Look::new(14.0, WHITE))).width(Length::Fill),
+            container(text("We recommend backing up this computer's files first.", Look::new(14.0, WHITE))).width(Length::Fill),
             wow_button("Back up", Size::Regular, false, backup),
             wow_button("Skip", Size::Regular, false, skip),
         ]
@@ -165,11 +164,6 @@ fn stop<'a>(app: &App, name: &str, s: &FlavourStatus) -> Element<'a, Message> {
     }
     let pressed = app.clicked.contains(&(name.to_string(), Click::Cancel));
     tip(wow_button("Cancel", Size::Small, true, (!pressed).then(|| Message::Cancel(name.to_string()))), "Stop this, as far as it got")
-}
-
-/// `form` with the size in it ("{}" marks where), or nothing when the size isn't known.
-fn up_to(bytes: Option<u64>, form: &str) -> String {
-    bytes.map(|b| form.replace("{}", &size_text(b))).unwrap_or_default()
 }
 
 /// A check, upload or download in progress: the bar, then the addon and the size on rows under it.
@@ -222,9 +216,7 @@ fn approval<'a>(app: &App, name: &str, s: &FlavourStatus) -> Option<Element<'a, 
             Some(from) if !s.pending_upload => format!("{from} has newer settings"),
             _ => "Ready to upload".into(),
         };
-        // An upload sends at most its files' unpacked size; a download takes its pieces as stored.
-        let size = up_to(s.pending_size, if s.pending_upload { ", up to {}" } else { ", {}" });
-        let changes = if s.pending_changes.is_empty() { String::new() } else { format!("Changes: {}{size}", changes_summary(&s.pending_changes)) };
+        let changes = if s.pending_changes.is_empty() { String::new() } else { format!("Changes: {}", changes_summary(&s.pending_changes)) };
         (vec![what, changes], vec![wow_button(if s.pending_upload { "Upload" } else { "Download" }, Size::Regular, false, approve)])
     } else {
         return None;
@@ -257,10 +249,9 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
                 // "PC 3 min ago", or "PC on 12/23/2026" once it's a date.
                 let old = app.now.saturating_sub(time) >= 86400;
                 vec![format!(
-                    "A backup already exists, made on {machine} {}{}. Replace it with this computer's files{}?",
+                    "A backup already exists, made on {machine} {}{}. Replace it with this computer's files?",
                     if old { "on " } else { "" },
-                    when::ago(time, app.now),
-                    up_to(s.files_size, " (up to {})")
+                    when::ago(time, app.now)
                 )]
             }
             Confirm::Load => vec![
@@ -298,8 +289,7 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
         String::new()
     };
     let mut line = row![container(rows(&made, Look::new(12.0, MUTED))).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
-    let back_up = wow_button("Back up", Size::Small, false, (!busy).then(|| Message::Ask(name.to_string(), Confirm::Make)));
-    line = line.push(tip(back_up, up_to(s.files_size, "Back up this computer's files: up to {}")));
+    line = line.push(wow_button("Back up", Size::Small, false, (!busy).then(|| Message::Ask(name.to_string(), Confirm::Make))));
     line = line.push(tip(wow_button("Load backup", Size::Small, false, (!load_blocked).then(|| Message::Ask(name.to_string(), Confirm::Load))), load_hint));
     if has {
         line = line.push(tip(

@@ -136,6 +136,11 @@ pub fn files(flavour_dir: &Path, key: &str) -> Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
+/// What a piece's files take up on this computer, as they are (unpacked): what Available Clients shows.
+pub fn disk_size(flavour_dir: &Path, key: &str) -> Result<u64> {
+    Ok(files(flavour_dir, key)?.iter().map(|(_, path)| fs::symlink_metadata(path).map_or(0, |m| m.len())).sum())
+}
+
 /// Remembers each file's hash by size and modification time, so checking 500 MB of addons for changes
 /// reads only the files that changed.
 #[derive(Serialize, Deserialize, Default)]

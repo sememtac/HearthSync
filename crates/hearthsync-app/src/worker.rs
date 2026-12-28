@@ -4,7 +4,7 @@
 //! tray: which computer has the latest settings, who is playing, and what is waiting for the user's OK.
 
 use crate::asking::Ask;
-use hearthsync_config::window::{FlavourStatus, changes_summary, progress_line, size_text, status_line};
+use hearthsync_config::window::{FlavourStatus, changes_summary, progress_line, status_line};
 use hearthsync_config::{Config, flavour_label};
 use hearthsync_core::cancel;
 use hearthsync_core::errors::{self, ErrorKind};
@@ -432,8 +432,6 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     // Sync now, a job, or WoW starting or quitting.
     let request = shared.cancels.lock().unwrap().entry(name.clone()).or_default().clone();
     let mut held = false;
-    // What this computer's synced files take up, worked out again at most once a scan (or on Sync now).
-    let mut files_size: Option<(Instant, u64)> = None;
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -575,14 +573,10 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 && engine.backup_info().is_ok_and(|b| b.is_none());
             if empty {
                 last_idle = Some(Instant::now());
-                if force || files_size.is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY) {
-                    files_size = cancellable(&request, || engine.files_size(None)).ok().map(|size| (Instant::now(), size));
-                }
                 let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
                 status.label = label.clone();
                 status.progress = None;
                 status.cancelling = false;
-                status.files_size = files_size.map(|(_, size)| size);
                 status.suggest_backup = true;
                 let place = provider.place();
                 status.text = format!("No files found {place}");
@@ -652,7 +646,6 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                     status.pending_download = None;
                     status.pending_smaller = None;
                     status.pending_changes = Vec::new();
-                    status.pending_size = None;
                 }
                 status.text = match outcome {
                     Outcome::UpToDate => "Up to date".into(),
@@ -682,18 +675,8 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                         format!("Downloaded from {from}")
                     }
                     Outcome::Pending { action, changes } => {
-                        status.pending_size = match &action {
-                            Action::Upload => cancellable(&request, || engine.files_size(Some(&changes))).ok(),
-                            Action::Download { .. } => guarded(|| engine.download_size(&changes)).ok().flatten(),
-                            Action::UploadSmaller { .. } => None,
-                        };
-                        let size = match status.pending_size {
-                            Some(bytes) if action == Action::Upload => format!(", up to {}", size_text(bytes)),
-                            Some(bytes) => format!(", {}", size_text(bytes)),
-                            None => String::new(),
-                        };
                         let summary = changes_summary(&changes);
-                        let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}{size}.") };
+                        let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
                         status.pending_changes = changes;
                         let (key, body, text, what) = match &action {
                             Action::Upload => (
@@ -762,12 +745,6 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
         let head = if checked { engine.remote.head(&name).ok() } else { head };
         // The backup changes only by request (here or on another computer): refreshed with each full check, with what it
         // and the latest sync take up in the storage.
-        if force || checked {
-            if force || files_size.is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY) {
-                files_size = cancellable(&request, || engine.files_size(None)).ok().map(|size| (Instant::now(), size));
-            }
-            status.files_size = files_size.map(|(_, size)| size);
-        }
         if (force || checked)
             && let Ok(backup) = engine.backup_info()
         {

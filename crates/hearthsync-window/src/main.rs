@@ -17,7 +17,7 @@ mod theme;
 mod when;
 mod widgets;
 
-use hearthsync_config::window::{FlavourChoice, Push, SettingsChoice, WindowState};
+use hearthsync_config::window::{DiskSizes, FlavourChoice, Push, SettingsChoice, WindowState};
 use hearthsync_core::sync::{self, Options};
 use iced::widget::{column, container, image, mouse_area, operation, scrollable, space, stack};
 use iced::{Element, Length, Padding, Size, Subscription, Task, window};
@@ -220,6 +220,8 @@ pub struct App {
     pub folded: BTreeSet<String>,
     folds_restored: bool,
     pub client_icons: HashMap<String, image::Handle>,
+    /// What each client's settings and addon folders take up on this computer, once the app has worked it out.
+    pub disk_sizes: BTreeMap<String, DiskSizes>,
     /// Per flavour, per addon folder.
     pub addon_icons: HashMap<String, HashMap<String, image::Handle>>,
     icons_asked: HashSet<String>,
@@ -281,6 +283,7 @@ pub enum Message {
     Select(String),
     /// Cancel on a card: what the client is doing (or waits to do) stops.
     Cancel(String),
+    DiskSizes(Result<BTreeMap<String, DiskSizes>, String>),
     Refreshed(Result<WindowState, String>),
     App(ipc::Event),
     ClientIcons(Result<BTreeMap<String, String>, String>),
@@ -414,6 +417,7 @@ impl App {
             folded: BTreeSet::new(),
             folds_restored: false,
             client_icons: HashMap::new(),
+            disk_sizes: BTreeMap::new(),
             addon_icons: HashMap::new(),
             icons_asked: HashSet::new(),
             storage_error: None,
@@ -502,6 +506,8 @@ impl App {
         if self.icons_asked.insert("*clients".into()) {
             tasks.push(Task::perform(ipc::call::<BTreeMap<String, String>>("client_icons", Value::Null), Message::ClientIcons));
         }
+        // Worked out afresh with each look at the clients (a new game directory, addons updated since).
+        tasks.push(Task::perform(ipc::call::<BTreeMap<String, DiskSizes>>("disk_sizes", Value::Null), Message::DiskSizes));
         for f in state.flavours.iter().filter(|f| f.found) {
             if self.icons_asked.insert(f.name.clone()) {
                 let name = f.name.clone();
@@ -565,6 +571,8 @@ impl App {
                 }
             }
             Message::App(ipc::Event::Gone) => return iced::exit(),
+            Message::DiskSizes(Ok(sizes)) => self.disk_sizes = sizes,
+            Message::DiskSizes(Err(_)) => {}
             Message::ClientIcons(Ok(urls)) => {
                 self.client_icons = urls.iter().filter_map(|(k, v)| Some((k.clone(), data_url_image(v)?))).collect();
             }

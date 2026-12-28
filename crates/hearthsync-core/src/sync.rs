@@ -638,31 +638,6 @@ impl<R: Remote> Engine<R> {
         Ok(keys.into_iter().filter(|k| self.syncs(k)).collect())
     }
 
-    /// What this computer's files take up unpacked: those of `names` (pieces as `Outcome::Pending` names them:
-    /// "settings", an addon's folder), or all it syncs. An upload or backup packs them smaller: it sends at most this.
-    pub fn files_size(&self, names: Option<&[String]>) -> Result<u64> {
-        let keys = match names {
-            Some(names) => names.iter().map(|n| if n == SETTINGS { n.clone() } else { pieces::addon_key(n) }).collect(),
-            None => self.synced_keys()?,
-        };
-        let mut total = 0;
-        for key in keys {
-            cancel::check()?;
-            for (_, path) in pieces::files(&self.flavour_dir, &key)? {
-                total += fs::symlink_metadata(&path).map_or(0, |m| m.len());
-            }
-        }
-        Ok(total)
-    }
-
-    /// What downloading the latest sync's pieces of `names` takes: their packed sizes in the storage, where known.
-    pub fn download_size(&self, names: &[String]) -> Result<Option<u64>> {
-        let Some(latest) = self.remote.head(&self.flavour)?.sync else { return Ok(None) };
-        let sizes = self.remote.piece_sizes(&self.flavour)?;
-        let keys = names.iter().map(|n| if n == SETTINGS { n.clone() } else { pieces::addon_key(n) });
-        Ok(keys.filter_map(|key| latest.pieces.get(&key)).map(|hash| sizes.get(hash).copied()).sum())
-    }
-
     /// The sync this machine would upload: its own pieces, minus ones deleted here since the last sync, plus
     /// the head's pieces for everything it doesn't sync or never had.
     fn merged(&self, local: &BTreeMap<String, String>, marker: &Marker, head: &Head) -> BTreeMap<String, String> {

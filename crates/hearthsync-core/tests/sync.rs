@@ -1496,17 +1496,15 @@ fn a_cancelled_backup_stops_and_leaves_no_backup() {
 }
 
 #[test]
-fn the_size_shown_before_a_sync_is_what_it_would_move() {
+fn a_clients_size_on_disk_is_what_it_would_sync() {
     let w = World::new();
-    let (pc, _mac) = synced_pair(&w);
-    // Unpacked, for an upload or a backup: all this computer syncs, or the pieces named.
-    let (settings, addon) = ("x = 1".len() as u64, "## Title: Mine".len() as u64);
-    assert_eq!(pc.files_size(None).unwrap(), settings + addon);
-    assert_eq!(pc.files_size(Some(&["settings".to_string()])).unwrap(), settings);
-    assert_eq!(pc.files_size(Some(&["MyAddon".to_string()])).unwrap(), addon);
-    // A download: the latest sync's pieces as stored.
-    let remote = FolderRemote(w.remote());
-    let latest = remote.head("_forever_").unwrap().sync.unwrap();
-    let stored = remote.piece_sizes("_forever_").unwrap()[&latest.pieces["settings"]];
-    assert_eq!(pc.download_size(&["settings".to_string()]).unwrap(), Some(stored));
+    let pc = w.machine("PC");
+    write(&pc.flavour_dir, SV, "x = 1");
+    write(&pc.flavour_dir, TOC, "## Title: Mine");
+    // Left out like in a sync: Config.wtf (outside WTF/Account) and a .bak beside a saved file.
+    write(&pc.flavour_dir, "WTF/Config.wtf", "SET a 1");
+    write(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/MyAddon.lua.bak", "old");
+    assert_eq!(pieces::disk_size(&pc.flavour_dir, pieces::SETTINGS).unwrap(), "x = 1".len() as u64);
+    assert_eq!(pieces::disk_size(&pc.flavour_dir, &pieces::addon_key("MyAddon")).unwrap(), "## Title: Mine".len() as u64);
+    assert_eq!(pieces::disk_size(&pc.flavour_dir, &pieces::addon_key("Gone")).unwrap(), 0);
 }

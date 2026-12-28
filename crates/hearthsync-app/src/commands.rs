@@ -2,7 +2,7 @@
 
 use crate::worker::{Job, Msg, Shared};
 use crate::{icons, window};
-use hearthsync_config::window::{FlavourView, ProviderInfo, Push, SettingsChoice, WindowState};
+use hearthsync_config::window::{DiskSizes, FlavourView, ProviderInfo, Push, SettingsChoice, WindowState};
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::folder;
 use hearthsync_core::game;
@@ -26,6 +26,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "get_state" => Ok(json!(get_state(app, shared))),
         "addon_icons" => addon_icons(shared, &flavour()?).map(|icons| json!(icons)),
         "client_icons" => Ok(json!(client_icons(app, shared))),
+        "disk_sizes" => Ok(json!(disk_sizes(shared))),
         "save_settings" => {
             let settings = serde_json::from_value(args.get("settings").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
             save_settings(app, shared, settings).map(done)
@@ -73,6 +74,26 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "restore_version" => Ok(done(queue(app, shared, Job::RestoreVersion(text("id")?), flavour()?))),
         _ => Err(format!("Unknown command {cmd}")),
     }
+}
+
+/// What each client's files take up on this computer, for Available Clients: its settings and each addon folder (a
+/// linked one counts nothing). Read from the files' sizes, not their contents.
+fn disk_sizes(shared: &Shared) -> std::collections::BTreeMap<String, DiskSizes> {
+    let config = shared.config.lock().unwrap().clone();
+    let of = |dir: &Path, key: &str| pieces::disk_size(dir, key).unwrap_or(0);
+    config
+        .flavours
+        .keys()
+        .filter_map(|name| {
+            let dir = config.flavour_dir(name)?;
+            let addons = game::addon_folders(&dir).unwrap_or_default();
+            let sizes = DiskSizes {
+                settings: of(&dir, pieces::SETTINGS),
+                addons: addons.iter().map(|a| (a.clone(), of(&dir, &pieces::addon_key(a)))).collect(),
+            };
+            Some((name.clone(), sizes))
+        })
+        .collect()
 }
 
 /// Changes the settings and saves them, one change at a time: commands run on their own threads, and two changes
