@@ -2,6 +2,7 @@
 //! zip named by the hash of its files, so a piece that didn't change is never uploaded or downloaded again.
 
 use crate::errors::{ErrorKind, StorageError};
+use crate::newfile;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -44,9 +45,13 @@ fn dir_of(flavour_dir: &Path, prefix: &str) -> PathBuf {
     prefix.split('/').fold(flavour_dir.to_path_buf(), |p, part| p.join(part))
 }
 
-/// Files a client writes beside the real ones (WoW's backups, Finder's metadata). Never synced.
+/// The end of a settings file's name while a download writes it (`newfile::write`).
+const PART: &str = ".hearthsync-part";
+
+/// Files a client writes beside the real ones (WoW's backups, Finder's metadata), and what a download cut short
+/// left. Never synced.
 fn skipped(name: &str) -> bool {
-    name.ends_with(".bak") || name.ends_with(".old") || name == ".DS_Store" || name.starts_with("._")
+    name.ends_with(".bak") || name.ends_with(".old") || name == ".DS_Store" || name.starts_with("._") || name.ends_with(PART)
 }
 
 /// Whether every computer can hold a file or folder name as it is. Windows drops a trailing dot or space from the
@@ -341,21 +346,23 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     }
     // Each file is copied with what's left of the limit (plus one byte, to notice going over).
     let mut left = limits.bytes;
-    let mut unpack = |zip: &mut zip::ZipArchive<fs::File>, i: usize, dest: &Path| -> Result<()> {
-        let n = std::io::copy(&mut zip.by_index(i)?.take(left + 1), &mut fs::File::create(dest)?)?;
+    let mut unpack = |zip: &mut zip::ZipArchive<fs::File>, i: usize, to: &mut fs::File| -> Result<u64> {
+        let n = std::io::copy(&mut zip.by_index(i)?.take(left + 1), to)?;
         if n > left {
             bail!("piece {key} unpacks to more than {} bytes", limits.bytes);
         }
         left -= n;
-        Ok(())
+        Ok(n)
     };
 
     if !files(flavour_dir, key)?.is_empty() {
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
     if key == SETTINGS {
-        // Overlaid file by file; each file is written beside its target and renamed over it. A file whose
-        // place is reached through a link (or is one) is left as it is, like the links themselves.
+        // Overlaid file by file, each written as a new file beside its target and renamed over it
+        // (`newfile::write`). A file whose place is reached through a link (or is one) is left as it is, like the
+        // links themselves.
+        let mut cleared = HashSet::new();
         for (i, rel) in entries {
             let mut place = dir.clone();
             let through_link = rel[prefix.len() + 1..].split('/').any(|part| {
@@ -366,13 +373,13 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
                 continue;
             }
             let dest = dir_of(flavour_dir, &rel);
-            fs::create_dir_all(dest.parent().unwrap())?;
-            let part = dest.with_file_name(format!("{}.hearthsync-part", dest.file_name().unwrap().to_string_lossy()));
-            if let Err(e) = unpack(&mut zip, i, &part) {
-                let _ = fs::remove_file(&part);
-                return Err(e);
+            let folder = dest.parent().unwrap();
+            fs::create_dir_all(folder)?;
+            if cleared.insert(folder.to_path_buf()) {
+                newfile::clear_leftovers(folder, PART);
             }
-            fs::rename(&part, &dest)?;
+            let name = dest.file_name().unwrap().to_string_lossy().into_owned();
+            newfile::write(folder, &name, PART, |file| unpack(&mut zip, i, file))?;
         }
         return Ok(());
     }
@@ -383,14 +390,16 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     let name = dir.file_name().context("addon directory has no name")?.to_string_lossy().into_owned();
     let staging = parent.join(format!(".hearthsync-new-{name}"));
     let old = parent.join(format!(".hearthsync-old-{name}"));
-    recover_swap(&dir, &old);
+    recover_swap(&dir, &old)?;
     let _ = fs::remove_dir_all(&staging);
     let mut unpack_all = || -> Result<()> {
         for (i, rel) in &entries {
             let inner = rel.strip_prefix(&prefix).unwrap_or(rel).trim_start_matches('/');
             let dest = inner.split('/').fold(staging.clone(), |p, part| p.join(part));
             fs::create_dir_all(dest.parent().unwrap())?;
-            unpack(&mut zip, *i, &dest)?;
+            // A fresh folder: each file is new there (a second entry of the same name is refused).
+            let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&dest)?;
+            unpack(&mut zip, *i, &mut file)?;
         }
         Ok(())
     };
@@ -411,29 +420,38 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 }
 
 /// Undoes or finishes every addon swap a crash interrupted, and drops half-unpacked copies. Runs before the
-/// addons are looked at, so an interrupted swap never looks like an uninstalled addon.
-pub fn recover_interrupted(flavour_dir: &Path) {
+/// addons are looked at, so an interrupted swap never looks like an uninstalled addon; an AddOns folder that can't
+/// be listed in full fails it (it's tried again), rather than leaving an old addon hidden.
+pub fn recover_interrupted(flavour_dir: &Path) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
-    let Ok(entries) = fs::read_dir(&addons) else { return };
-    for entry in entries.filter_map(|e| e.ok()) {
+    let entries = match fs::read_dir(&addons) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(e.into()),
+    };
+    for entry in entries {
+        let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(addon) = name.strip_prefix(".hearthsync-old-") {
-            recover_swap(&addons.join(addon), &entry.path());
+            recover_swap(&addons.join(addon), &entry.path())?;
         } else if name.starts_with(".hearthsync-new-") {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
+    Ok(())
 }
 
-/// Finishes or undoes a swap a crash interrupted: the old folder comes back if the new one never landed.
-fn recover_swap(dir: &Path, old: &Path) {
+/// Finishes or undoes a swap a crash interrupted: the old folder comes back if the new one never landed. That
+/// failing is an error (the addon would stay hidden); clearing a leftover isn't.
+fn recover_swap(dir: &Path, old: &Path) -> Result<()> {
     if old.is_dir() {
         if dir.is_dir() {
             let _ = fs::remove_dir_all(old);
         } else {
-            let _ = fs::rename(old, dir);
+            fs::rename(old, dir).with_context(|| format!("putting {} back after an interrupted download", dir.display()))?;
         }
     }
+    Ok(())
 }
 
 /// One hash for a whole sync: equal hashes mean the same pieces.
@@ -544,5 +562,36 @@ mod tests {
         out.finish().unwrap();
         assert!(apply(&zip, &tmp.path().join("game"), "addon:Big", &tmp.path().join("backup.zip")).is_err());
         assert!(big.join("Big.toc").exists() && !big.join("a").exists(), "the addon is left as it was");
+    }
+
+    #[test]
+    fn a_settings_download_never_writes_through_a_name_planted_beside_a_file() {
+        // Before 0.6.6 each settings file was written through one known name beside it: a second name for
+        // another file (a hard link, which needs no special rights) or a link planted there was written through.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let game = tmp.path().join("game");
+        let saved = game.join("WTF").join("Account").join("ME").join("SavedVariables");
+        fs::create_dir_all(&saved).unwrap();
+        let victim = tmp.path().join("victim.txt");
+        fs::write(&victim, "precious").unwrap();
+        fs::hard_link(&victim, saved.join("Hard.lua.hearthsync-part")).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&victim, saved.join("Soft.lua.hearthsync-part")).unwrap();
+        let zip = tmp.path().join("piece.zip");
+        let mut out = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+        for name in ["Hard", "Soft"] {
+            out.start_file(format!("WTF/Account/ME/SavedVariables/{name}.lua"), SimpleFileOptions::default()).unwrap();
+            out.write_all(b"x = 1").unwrap();
+        }
+        out.finish().unwrap();
+
+        apply(&zip, &game, SETTINGS, &tmp.path().join("backup.zip")).unwrap();
+
+        assert_eq!(fs::read_to_string(&victim).unwrap(), "precious");
+        assert_eq!(fs::read_to_string(saved.join("Hard.lua")).unwrap(), "x = 1");
+        assert_eq!(fs::read_to_string(saved.join("Soft.lua")).unwrap(), "x = 1");
+        // And a file a download left half-written is never synced.
+        let listed: Vec<String> = files(&game, SETTINGS).unwrap().into_iter().map(|(rel, _)| rel).collect();
+        assert_eq!(listed, ["WTF/Account/ME/SavedVariables/Hard.lua", "WTF/Account/ME/SavedVariables/Soft.lua"]);
     }
 }

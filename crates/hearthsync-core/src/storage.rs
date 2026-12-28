@@ -19,6 +19,15 @@ pub const MAX_RECORD_BYTES: u64 = 16 << 20;
 /// (`download_bounded`), whatever the storage says a piece's size is.
 pub const MAX_PIECE_BYTES: u64 = 4 << 30;
 
+/// The most files a folder of the storage is listed with. Real ones hold a few hundred pieces and a few dozen
+/// records: a folder holding more is damaged or hostile, and isn't listed to the end.
+pub const MAX_LISTED: usize = 100_000;
+
+/// The most spare copies and earlier uploads read, and the most bytes of them in all. History keeps a few dozen
+/// of a few KB each.
+pub const MAX_RECORDS: usize = 2_000;
+pub const MAX_RECORDS_BYTES: u64 = 64 << 20;
+
 /// Passes writes on up to a limit: past it, writes fail and `over` is set, so the failure can be told apart from a
 /// broken connection. A record collects in a `Vec`; a piece goes to its file.
 pub struct Bounded<W> {

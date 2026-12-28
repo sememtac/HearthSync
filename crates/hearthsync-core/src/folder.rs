@@ -18,6 +18,7 @@
 //! size cap, and files are only ever written as new ones, under names nobody can guess, then renamed into place.
 
 use crate::errors::{ErrorKind, StorageError, damaged};
+use crate::newfile;
 use crate::storage::{self, Provider, Storage};
 use crate::sync::{Head, HistoryLength, Remote, SyncState};
 use anyhow::{Result, bail};
@@ -26,73 +27,40 @@ use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
 
 /// The storage itself: its root is the HearthSync folder (tests point it at a scratch folder).
 pub struct FolderRemote(pub PathBuf);
 
-/// The end of a file's name while it's being written. One a day old is what a write cut short left (a crash, a
-/// computer turned off) and is cleared.
+/// The end of a file's name while it's being written; one a day old is what a write cut short left, and is cleared.
 const TMP: &str = ".hearthsync-tmp";
 
 /// Nothing in the HearthSync folder is a link: one there could send reads and writes anywhere on this computer,
-/// so a folder or file that is one is refused as damaged.
+/// so a folder or file that is one is refused as damaged. So is a check that couldn't be made: only "not there"
+/// passes.
 fn not_a_link(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         Ok(meta) if meta.file_type().is_symlink() => bail!(StorageError::new(
             ErrorKind::Damaged,
             format!("{} is a link, which HearthSync's storage never holds", path.display())
         )),
-        _ => Ok(()),
+        Ok(_) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(read_error(path, e)),
     }
 }
 
-/// 32 hex digits nobody else can guess: the standard library seeds each `RandomState` from the system's random
-/// source.
-fn unguessable() -> String {
-    use std::hash::{BuildHasher, Hasher};
-    let state = std::collections::hash_map::RandomState::new();
-    let half = |n: u64| {
-        let mut hasher = state.build_hasher();
-        hasher.write_u64(n);
-        hasher.finish()
-    };
-    format!("{:016x}{:016x}", half(0), half(1))
-}
-
-/// Writes `name` in `dir` through `fill`: into a new file beside it, under a name nobody can guess that mustn't
-/// exist yet (so nothing planted under a known name, like a link, catches the write), then renamed over it in one
-/// step, so a sync program never picks up half a file.
-fn write_new(dir: &Path, name: &str, fill: impl FnOnce(&mut fs::File) -> std::io::Result<u64>) -> Result<u64> {
-    clear_leftovers(dir);
-    let tmp = dir.join(format!("{name}.{}{TMP}", unguessable()));
-    let mut file = fs::OpenOptions::new().write(true).create_new(true).open(&tmp)?;
-    let written = fill(&mut file);
-    drop(file);
-    match written.and_then(|n| fs::rename(&tmp, dir.join(name)).map(|()| n)) {
-        Ok(n) => Ok(n),
-        Err(e) => {
-            let _ = fs::remove_file(&tmp);
-            Err(e.into())
-        }
-    }
+/// Writes `name` in `dir` (`newfile::write`), clearing what writes cut short left there first.
+fn write_file(dir: &Path, name: &str, fill: impl FnOnce(&mut fs::File) -> Result<u64>) -> Result<u64> {
+    newfile::clear_leftovers(dir, TMP);
+    newfile::write(dir, name, TMP, fill)
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
-    write_new(dir, name, |file| file.write_all(bytes).map(|()| bytes.len() as u64)).map(|_| ())
-}
-
-/// Removes the day-old leftovers of writes in `dir` (plain files only, never a link).
-fn clear_leftovers(dir: &Path) {
-    let (Ok(list), Some(day_ago)) = (fs::read_dir(dir), SystemTime::now().checked_sub(Duration::from_secs(86_400))) else {
-        return;
-    };
-    for path in list.flatten().map(|e| e.path()) {
-        let leftover = path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(TMP));
-        if leftover && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t < day_ago)) {
-            let _ = fs::remove_file(&path);
-        }
-    }
+    write_file(dir, name, |file| {
+        file.write_all(bytes)?;
+        Ok(bytes.len() as u64)
+    })
+    .map(|_| ())
 }
 
 /// Opens a file of the storage for reading; `None` when it isn't there. Only a plain file is opened, never
@@ -124,18 +92,54 @@ fn open_file(path: &Path) -> Result<Option<fs::File>> {
     Ok(Some(file))
 }
 
-fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+/// What a record file holds, read once and never past the record cap (one byte more shows it's over): a size looked
+/// up first could change before the read. `None` when it isn't there.
+fn read_capped(path: &Path) -> Result<Option<Vec<u8>>> {
     let Some(file) = open_file(path)? else {
         not_evicted(path)?;
         return Ok(None);
     };
-    // Read once, through the cap: a size looked up first could change before the read.
     let mut bytes = Vec::new();
     file.take(storage::MAX_RECORD_BYTES + 1).read_to_end(&mut bytes).map_err(|e| read_error(path, e))?;
+    Ok(Some(bytes))
+}
+
+/// The record in `bytes`, read from `path`.
+fn record<T: serde::de::DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
     if bytes.len() as u64 > storage::MAX_RECORD_BYTES {
         bail!(StorageError::new(ErrorKind::Damaged, format!("{} is too large to be HearthSync's", path.display())));
     }
-    Ok(Some(serde_json::from_slice(&bytes).map_err(|e| damaged(&path.display().to_string(), e))?))
+    serde_json::from_slice(bytes).map_err(|e| damaged(&path.display().to_string(), e))
+}
+
+fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
+    read_capped(path)?.map(|bytes| record(path, &bytes)).transpose()
+}
+
+/// The spare copies and earlier uploads in `dir`, a damaged one skipped. At most `most` of them and `budget` bytes
+/// in all are read: the rules keep a few dozen of a few KB, so more is damaged or hostile, and fails the listing
+/// rather than leaving records out (the cleanup would take their pieces for unused).
+fn list_records(dir: &Path, most: usize, budget: u64) -> Result<Vec<(String, SyncState)>> {
+    let over = || StorageError::new(ErrorKind::Damaged, format!("{} holds more than HearthSync's storage ever does", dir.display()));
+    let (mut out, mut count, mut read) = (Vec::new(), 0, 0);
+    for path in entries(dir)? {
+        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        // A spare copy iCloud moved off the Mac still holds on to its pieces: stop the cleanup for now.
+        if file.starts_with('.') && file.ends_with(".json.icloud") {
+            bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
+        }
+        let Some(name) = file.strip_suffix(".json") else { continue };
+        let Some(bytes) = read_capped(&path)? else { continue };
+        count += 1;
+        read += bytes.len() as u64;
+        if count > most || read > budget {
+            bail!(over());
+        }
+        if let Some(sync) = storage::skip_damaged(record::<SyncState>(&path, &bytes).map(Some))? {
+            out.push((name.to_string(), sync));
+        }
+    }
+    Ok(out)
 }
 
 /// The stub macOS (before 14) leaves in place of a file iCloud moved off the Mac: ".name.icloud".
@@ -180,13 +184,26 @@ fn remove_if_there(path: &Path) -> Result<()> {
 }
 
 /// The paths in a directory; none when it isn't there. One that can't be read fails the listing, rather than
-/// leaving a file out (the cleanup would take it for gone).
+/// leaving a file out (the cleanup would take it for gone), and so does a directory holding more than
+/// `storage::MAX_LISTED`, which isn't listed to the end.
 fn entries(dir: &Path) -> Result<Vec<PathBuf>> {
-    match fs::read_dir(dir) {
-        Ok(list) => Ok(list.map(|e| e.map(|e| e.path())).collect::<std::io::Result<_>>()?),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Vec::new()),
-        Err(e) => Err(e.into()),
+    entries_within(dir, storage::MAX_LISTED)
+}
+
+fn entries_within(dir: &Path, most: usize) -> Result<Vec<PathBuf>> {
+    let list = match fs::read_dir(dir) {
+        Ok(list) => list,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e.into()),
+    };
+    let mut out = Vec::new();
+    for entry in list {
+        if out.len() == most {
+            bail!(StorageError::new(ErrorKind::Damaged, format!("{} holds more files than HearthSync's storage ever does", dir.display())));
+        }
+        out.push(entry?.path());
     }
+    Ok(out)
 }
 
 impl FolderRemote {
@@ -262,7 +279,7 @@ impl Remote for FolderRemote {
     }
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let mut from = fs::File::open(src)?;
-        let n = write_new(&self.made_dir(flavour, "pieces")?, &format!("{hash}.zip"), |to| std::io::copy(&mut from, to))?;
+        let n = write_file(&self.made_dir(flavour, "pieces")?, &format!("{hash}.zip"), |to| Ok(std::io::copy(&mut from, to)?))?;
         bytes(n, n);
         Ok(())
     }
@@ -276,19 +293,7 @@ impl Remote for FolderRemote {
         write_atomic(&self.made_dir(flavour, "superseded")?, &format!("{name}.json"), &serde_json::to_vec(sync)?)
     }
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let mut out = Vec::new();
-        for path in entries(&self.dir(flavour, "superseded")?)? {
-            let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-            // A spare copy iCloud moved off the Mac still holds on to its pieces: stop the cleanup for now.
-            if file.starts_with('.') && file.ends_with(".json.icloud") {
-                bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
-            }
-            let Some(name) = file.strip_suffix(".json") else { continue };
-            if let Some(sync) = storage::skip_damaged(read_json::<SyncState>(&path))? {
-                out.push((name.to_string(), sync));
-            }
-        }
-        Ok(out)
+        list_records(&self.dir(flavour, "superseded")?, storage::MAX_RECORDS, storage::MAX_RECORDS_BYTES)
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         remove_if_there(&self.dir(flavour, "superseded")?.join(format!("{name}.json")))
@@ -392,4 +397,62 @@ impl Provider for SyncedFolder {
 pub fn icloud_dir() -> Option<PathBuf> {
     let home = PathBuf::from(std::env::var_os("HOME").or_else(|| std::env::var_os("USERPROFILE"))?);
     [home.join("iCloudDrive"), home.join("Library/Mobile Documents/com~apple~CloudDocs")].into_iter().find(|p| p.is_dir())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::errors::kind_of;
+
+    fn a_record() -> String {
+        let map = BTreeMap::from([("settings".to_string(), "a".repeat(64))]);
+        serde_json::json!({
+            "machine": {"id": "id-PC", "name": "PC"}, "session_start": 1, "created_at": 2,
+            "pieces": map, "hash": crate::pieces::sync_hash(&map),
+        })
+        .to_string()
+    }
+
+    #[test]
+    fn a_folder_holding_more_than_the_cap_isnt_listed_to_the_end() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for i in 0..4 {
+            fs::write(tmp.path().join(i.to_string()), "").unwrap();
+        }
+        assert_eq!(entries_within(tmp.path(), 4).unwrap().len(), 4);
+        assert_eq!(kind_of(&entries_within(tmp.path(), 3).unwrap_err()), ErrorKind::Damaged);
+    }
+
+    #[test]
+    fn more_records_than_history_ever_keeps_fails_the_listing() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        for i in 0..3 {
+            fs::write(tmp.path().join(format!("Mac-{i}.json")), a_record()).unwrap();
+        }
+        let size = a_record().len() as u64;
+        assert_eq!(list_records(tmp.path(), 3, 3 * size).unwrap().len(), 3);
+        // One record too many, or one byte too many in all: refused, not listed short.
+        for (most, budget) in [(2, 3 * size), (3, 3 * size - 1)] {
+            let err = list_records(tmp.path(), most, budget).unwrap_err();
+            assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_check_that_cant_be_made_isnt_taken_as_passed() {
+        use std::os::unix::fs::PermissionsExt;
+        // Root reads everything: nothing to show then.
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let tmp = tempfile::TempDir::new().unwrap();
+        let shut = tmp.path().join("shut");
+        fs::create_dir(&shut).unwrap();
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o000)).unwrap();
+        let checked = not_a_link(&shut.join("pieces"));
+        fs::set_permissions(&shut, fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(checked.is_err());
+        assert!(not_a_link(&shut.join("pieces")).is_ok(), "not there passes");
+    }
 }

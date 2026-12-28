@@ -695,14 +695,14 @@ fn a_claim_left_for_a_day_no_longer_holds_the_others() {
 
 #[test]
 fn a_claim_from_the_future_or_a_time_no_clock_gives_doesnt_hold_the_others() {
-    use hearthsync_core::sync::{CLAIM_AHEAD, Claim};
+    use hearthsync_core::sync::{CLOCK_AHEAD, Claim};
     let w = World::new();
     let (pc, mac) = synced_pair(&w);
     let remote = FolderRemote(w.remote());
     let now = pieces::now();
     // A clock an hour fast still counts as playing; one further ahead than a clock could be off, or a time the
     // storage made up, holds nobody back.
-    for (start, holds) in [(now + 3600, true), (now + CLAIM_AHEAD + 3600, false), (i64::MAX, false), (i64::MIN, false)] {
+    for (start, holds) in [(now + 3600, true), (now + CLOCK_AHEAD + 3600, false), (i64::MAX, false), (i64::MIN, false)] {
         let mut head = remote.head("_forever_").unwrap();
         head.claim = Some(Claim { machine: pc.me.clone(), session_start: start, released: false });
         remote.put_head("_forever_", &head).unwrap();
@@ -711,6 +711,38 @@ fn a_claim_from_the_future_or_a_time_no_clock_gives_doesnt_hold_the_others() {
         write(&mac.flavour_dir, SV, &format!("x = {start}"));
         let outcome = mac.idle().unwrap();
         assert_eq!(matches!(outcome, Outcome::Waiting { .. }), holds, "a claim from {start}: {outcome:?}");
+    }
+}
+
+#[test]
+fn records_dated_far_ahead_cant_crowd_out_history() {
+    use hearthsync_core::sync::{AHEAD_KEPT, SyncState};
+    use std::collections::BTreeSet;
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let now = pieces::now();
+    let put = |name: String, made: i64| {
+        remote.put_superseded("_forever_", &name, &SyncState { created_at: made, ..latest.clone() }).unwrap();
+        name
+    };
+    // History as it should be: earlier uploads and spare copies from the last few hours...
+    let earlier: Vec<String> = (1..=5).map(|h| put(format!("upload.PC-{}-{}", now - h * 3600, &latest.hash[..8]), now - h * 3600)).collect();
+    let spares: Vec<String> = (1..=5).map(|h| put(format!("Mac-{}", now - h * 3600), now - h * 3600)).collect();
+    // ...and hundreds more dated a year and more ahead, each on a day of its own, as both kinds.
+    for day in 0..300 {
+        let made = now + (365 + day) * 86_400;
+        put(format!("upload.Bad-{made}-{}", &latest.hash[..8]), made);
+        put(format!("Bad-{made}"), made);
+    }
+
+    pc.remove_backup().unwrap(); // a cleanup
+
+    let left: BTreeSet<String> = remote.list_superseded("_forever_").unwrap().into_iter().map(|(n, _)| n).collect();
+    assert!(left.iter().filter(|n| n.contains("Bad-")).count() <= AHEAD_KEPT, "{left:?}");
+    for name in earlier.iter().chain(&spares) {
+        assert!(left.contains(name), "{name} went to make room for records from ahead");
     }
 }
 

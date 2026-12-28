@@ -34,9 +34,10 @@ pub struct Claim {
 /// that computer comes back, its session is still uploaded (or kept as a spare copy if another took over).
 pub const CLAIM_ABANDONED: i64 = 24 * 3600;
 
-/// How far past this computer's clock a claim may start and still count: clocks drift or are set wrong, but a
-/// claim from further ahead is damage, not a computer playing, and would hold the others back until that date.
-pub const CLAIM_AHEAD: i64 = 24 * 3600;
+/// How far past this computer's clock a time from the storage may be and still be believed: clocks drift or are
+/// set wrong, but further ahead is damage. A claim from further ahead holds nobody back (it would until that date);
+/// a record from further ahead gets no place of its own in History (`AHEAD_KEPT`).
+pub const CLOCK_AHEAD: i64 = 24 * 3600;
 
 impl Claim {
     /// Whether this claim still means a computer is playing: not released, not abandoned, and not from further
@@ -48,7 +49,7 @@ impl Claim {
     /// The same, at the time `now`. The time is the storage's word, so any value is taken (no overflow).
     pub fn active_at(&self, now: i64) -> bool {
         !self.released
-            && self.session_start <= now.saturating_add(CLAIM_AHEAD)
+            && self.session_start <= now.saturating_add(CLOCK_AHEAD)
             && now.saturating_sub(self.session_start) < CLAIM_ABANDONED
     }
 }
@@ -474,6 +475,13 @@ fn piece_name(key: &str) -> String {
 const BACKUPS_KEPT: usize = 10;
 /// Spare copies kept, and earlier uploads kept whatever their age, each.
 const SUPERSEDED_KEPT: usize = 5;
+/// Spare copies and earlier uploads dated further ahead than a clock could be off (`CLOCK_AHEAD`) that History
+/// keeps, together: a computer whose clock is set wrong keeps its last few, but no number of them takes a real
+/// one's place (they'd sort first, and each future day would be a slot of its own).
+pub const AHEAD_KEPT: usize = 2;
+/// The most spare copies and earlier uploads History ever keeps, whatever their times say. The rules above keep
+/// fewer (5 earlier uploads and a day's or week's newest, 5 spare copies, 2 from ahead).
+pub const HISTORY_MAX: usize = 40;
 const DAY: i64 = 86_400;
 
 /// Where an earlier upload made at `made` falls as History thins out older uploads: its day (UTC) within the last
@@ -530,7 +538,7 @@ impl<R: Remote> Engine<R> {
 
     /// The pieces this machine syncs, as they are on disk now.
     pub fn local(&self) -> Result<BTreeMap<String, String>> {
-        pieces::recover_interrupted(&self.flavour_dir);
+        pieces::recover_interrupted(&self.flavour_dir)?;
         let cache_path = self.data_file("hashes.json");
         let mut cache = HashCache::load(&cache_path);
         let mut keys = vec![SETTINGS.to_string()];
@@ -1231,11 +1239,14 @@ impl<R: Remote> Engine<R> {
         let now = now();
         let mut superseded = self.remote.list_superseded(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        let (mut spares, mut earlier) = (0, 0);
+        let (mut spares, mut earlier, mut ahead, mut kept_in_all) = (0, 0, 0, 0);
         // The days and weeks that already have their newest earlier upload kept.
         let mut slots = BTreeSet::new();
         for (name, sync) in superseded {
-            let kept = if name.starts_with(EARLIER_PREFIX) {
+            let kept = if sync.created_at > now.saturating_add(CLOCK_AHEAD) {
+                ahead += 1;
+                ahead <= AHEAD_KEPT
+            } else if name.starts_with(EARLIER_PREFIX) {
                 // The newest few, then the newest of each day for a week and of each week after that (marking the
                 // newest few's days too, so a day they cover keeps no more).
                 earlier += 1;
@@ -1244,8 +1255,9 @@ impl<R: Remote> Engine<R> {
             } else {
                 spares += 1;
                 spares <= SUPERSEDED_KEPT
-            };
+            } && kept_in_all < HISTORY_MAX;
             if kept {
+                kept_in_all += 1;
                 keep.extend(sync.pieces.into_values());
             } else {
                 self.remote.delete_superseded(&self.flavour, &name)?;

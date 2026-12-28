@@ -3,7 +3,8 @@
 
 use hearthsync_core::pieces::{self, HashCache};
 use hearthsync_core::sync::{
-    CLAIM_ABANDONED, CLAIM_AHEAD, Claim, Engine, FolderRemote, Head, KEEP_MONTH, KEEP_WEEK, Machine, Options, Remote, SyncState,
+    AHEAD_KEPT, CLAIM_ABANDONED, CLOCK_AHEAD, Claim, Engine, FolderRemote, HISTORY_MAX, Head, KEEP_MONTH, KEEP_WEEK, Machine,
+    Options, Remote, SyncState,
 };
 use proptest::prelude::*;
 use serde_json::{Value, json};
@@ -201,7 +202,7 @@ proptest! {
         // The rule in arithmetic that can't overflow: not released, not further ahead than a clock could be off, and
         // not abandoned.
         let (s, n) = (i128::from(start), i128::from(now));
-        let playing = !released && s <= n + i128::from(CLAIM_AHEAD) && n - s < i128::from(CLAIM_ABANDONED);
+        let playing = !released && s <= n + i128::from(CLOCK_AHEAD) && n - s < i128::from(CLAIM_ABANDONED);
         prop_assert_eq!(claim.active_at(now), playing, "a claim from {} at {}", start, now);
     }
 }
@@ -487,10 +488,17 @@ proptest! {
             remote.put_superseded("_forever_", &format!("upload.Mac-{i}-{}", &latest.hash[..8]), &sync).unwrap();
             remote.put_superseded("_forever_", &format!("Mac-{i}"), &sync).unwrap();
         }
+        let now = pieces::now();
         // A cleanup, then History: answers either way, never a panic, and the latest sync keeps its pieces.
         pc.remove_backup().unwrap();
         pc.history().unwrap();
         let stored = remote.list_pieces("_forever_").unwrap();
         prop_assert!(latest.pieces.values().all(|h| stored.contains(h)), "a piece of the latest sync went");
+        // And History keeps no more than it promises, whatever the times say (a minute's grace for the clock
+        // moving on during the cleanup).
+        let left = remote.list_superseded("_forever_").unwrap();
+        prop_assert!(left.len() <= HISTORY_MAX);
+        let ahead = left.iter().filter(|(_, s)| s.created_at > now.saturating_add(CLOCK_AHEAD + 60)).count();
+        prop_assert!(ahead <= AHEAD_KEPT, "{} kept from ahead", ahead);
     }
 }

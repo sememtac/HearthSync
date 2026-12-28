@@ -4,6 +4,7 @@
 pub mod errors;
 pub mod folder;
 pub mod game;
+mod newfile;
 pub mod pieces;
 pub mod storage;
 pub mod sync;
