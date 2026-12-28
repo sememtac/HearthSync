@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
-use std::io::{Read, Write};
+use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::time::UNIX_EPOCH;
 use zip::write::SimpleFileOptions;
@@ -299,15 +299,62 @@ pub fn verify(piece: &Path, key: &str, hash: &str) -> Result<()> {
 }
 
 fn verify_within(piece: &Path, key: &str, hash: &str, limits: &Limits) -> Result<()> {
+    check(Local(fs::File::open(piece)?), key, hash, limits)
+}
+
+/// A downloaded piece's own file, its read failures marked (`LocalRead`) so they're told apart from what the zip
+/// reader makes of its bytes: this computer's disk, or another program holding the file, says nothing about the
+/// piece in the storage, which mustn't be removed for it.
+struct Local<R>(R);
+
+#[derive(Debug)]
+struct LocalRead(std::io::Error);
+
+impl std::fmt::Display for LocalRead {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        self.0.fmt(f)
+    }
+}
+
+impl std::error::Error for LocalRead {}
+
+fn marked(e: std::io::Error) -> std::io::Error {
+    std::io::Error::new(e.kind(), LocalRead(e))
+}
+
+fn local(e: &std::io::Error) -> bool {
+    e.get_ref().is_some_and(|inner| inner.is::<LocalRead>())
+}
+
+impl<R: Read> Read for Local<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.0.read(buf).map_err(marked)
+    }
+}
+
+impl<R: Seek> Seek for Local<R> {
+    fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+        self.0.seek(pos).map_err(marked)
+    }
+}
+
+fn check<R: Read + Seek>(piece: Local<R>, key: &str, hash: &str, limits: &Limits) -> Result<()> {
     let bad = |why: String| StorageError::new(ErrorKind::Damaged, format!("piece {key} {why}; not applied"));
-    let mut zip = zip::ZipArchive::new(fs::File::open(piece)?).map_err(|e| bad(format!("isn't readable ({e})")))?;
+    // What this computer couldn't read is an ordinary failure (tried again), not damage.
+    let unreadable = |e: &dyn std::fmt::Display| anyhow::anyhow!("reading piece {key} on this computer: {e}");
+    let zip_error = |e: zip::result::ZipError| match &e {
+        zip::result::ZipError::Io(io) if local(io) => unreadable(&e),
+        _ => bad(format!("isn't readable ({e})")).into(),
+    };
+    let io_error = |e: std::io::Error| if local(&e) { unreadable(&e) } else { bad(format!("isn't readable ({e})")).into() };
+    let mut zip = zip::ZipArchive::new(piece).map_err(zip_error)?;
     if zip.len() > limits.files {
         return Err(bad(format!("holds more than {} files", limits.files)).into());
     }
     let mut all = Sha256::new();
     let mut unpacked = 0u64;
     for i in 0..zip.len() {
-        let mut entry = zip.by_index(i).map_err(|e| bad(format!("isn't readable ({e})")))?;
+        let mut entry = zip.by_index(i).map_err(zip_error)?;
         if entry.is_dir() {
             continue;
         }
@@ -315,7 +362,7 @@ fn verify_within(piece: &Path, key: &str, hash: &str, limits: &Limits) -> Result
         let mut file = Sha256::new();
         let mut buf = vec![0u8; 1 << 16];
         loop {
-            let n = entry.read(&mut buf).map_err(|e| bad(format!("isn't readable ({e})")))?;
+            let n = entry.read(&mut buf).map_err(io_error)?;
             if n == 0 {
                 break;
             }
@@ -510,6 +557,64 @@ mod tests {
         let zip = tmp.path().join("big.zip");
         let hash = build(tmp.path(), "addon:Big", &zip).unwrap();
         (tmp, zip, hash)
+    }
+
+    /// Bytes that read like a file until `bad`, where they fail as a disk (or another program holding the file) would.
+    struct Failing {
+        bytes: std::io::Cursor<Vec<u8>>,
+        bad: std::ops::Range<u64>,
+    }
+
+    impl Read for Failing {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            let at = self.bytes.position();
+            if self.bad.contains(&at) || (at < self.bad.start && at + buf.len() as u64 > self.bad.start) {
+                return Err(std::io::Error::other("the disk failed"));
+            }
+            self.bytes.read(buf)
+        }
+    }
+
+    impl Seek for Failing {
+        fn seek(&mut self, pos: SeekFrom) -> std::io::Result<u64> {
+            self.bytes.seek(pos)
+        }
+    }
+
+    #[test]
+    fn a_piece_this_computer_cant_read_isnt_taken_for_damaged() {
+        // Files of noise, so the archive is mostly their bytes.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dir = tmp.path().join("Interface").join("AddOns").join("Big");
+        fs::create_dir_all(&dir).unwrap();
+        let mut seed = 1u32;
+        for i in 0..3 {
+            let noise: Vec<u8> = (0..5000)
+                .map(|_| {
+                    seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                    (seed >> 16) as u8
+                })
+                .collect();
+            fs::write(dir.join(format!("f{i}.lua")), noise).unwrap();
+        }
+        let zip = tmp.path().join("big.zip");
+        let hash = build(tmp.path(), "addon:Big", &zip).unwrap();
+        let bytes = fs::read(&zip).unwrap();
+        let end = bytes.len() as u64;
+        let limits = Limits { files: 10, bytes: 1 << 20 };
+        let kind = |r: Result<()>| crate::errors::kind_of(&r.unwrap_err());
+
+        // Failing inside the first file's bytes, or in the archive's index at its end: this computer's trouble.
+        for bad in [1000..1100, end - 30..end] {
+            let failing = Local(Failing { bytes: std::io::Cursor::new(bytes.clone()), bad: bad.clone() });
+            let err = check(failing, "addon:Big", &hash, &limits).unwrap_err();
+            assert_ne!(crate::errors::kind_of(&err), ErrorKind::Damaged, "failing at {bad:?}: {err:#}");
+        }
+        // The same bytes spoiled there: damaged.
+        let mut spoiled = bytes.clone();
+        spoiled[1050] ^= 0xff;
+        assert_eq!(kind(check(Local(std::io::Cursor::new(spoiled)), "addon:Big", &hash, &limits)), ErrorKind::Damaged);
+        check(Local(std::io::Cursor::new(bytes)), "addon:Big", &hash, &limits).unwrap();
     }
 
     #[test]

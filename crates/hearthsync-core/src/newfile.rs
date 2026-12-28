@@ -8,7 +8,7 @@ use std::time::{Duration, SystemTime};
 
 /// 32 hex digits nobody else can guess: the standard library seeds each `RandomState` from the system's random
 /// source.
-fn unguessable() -> String {
+pub(crate) fn unguessable() -> String {
     use std::hash::{BuildHasher, Hasher};
     let state = std::collections::hash_map::RandomState::new();
     let half = |n: u64| {

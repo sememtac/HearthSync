@@ -6,7 +6,7 @@ use hearthsync_core::errors::{ErrorKind, kind_of};
 use hearthsync_core::folder::FolderRemote;
 use hearthsync_core::pieces;
 use hearthsync_core::storage::{MAX_RECORD_BYTES, Storage};
-use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
+use hearthsync_core::sync::{Head, HistoryLength, PieceCopy, Remote, SyncState};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -252,6 +252,71 @@ fn only_a_plain_file_counts_as_a_piece_and_what_sits_in_its_place_is_cleared() {
     assert_eq!(remote.list_pieces(F).unwrap(), BTreeSet::from([folder.clone(), linked.clone()]));
     assert_eq!(fs::read(pieces.join(format!("{linked}.zip"))).unwrap(), b"piece bytes");
     assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep", "the link went, not what it led to");
+    let aside = moved_aside(&pieces, &folder);
+    assert_eq!(fs::read_to_string(aside.join("inside.txt")).unwrap(), "x", "the folder was moved aside, not deleted");
+}
+
+/// The one folder moved aside from under the piece `hash`'s name.
+fn moved_aside(pieces: &Path, hash: &str) -> PathBuf {
+    let aside: Vec<PathBuf> = fs::read_dir(pieces)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&format!("{hash}.zip.")))
+        .collect();
+    assert_eq!(aside.len(), 1, "{aside:?}");
+    assert!(aside[0].to_string_lossy().ends_with(".hearthsync-aside"), "{aside:?}");
+    aside[0].clone()
+}
+
+#[test]
+fn removing_a_piece_clears_what_sits_in_its_place_but_deletes_nothing_inside() {
+    let tmp = TempDir::new().unwrap();
+    let (remote, root) = storage(&tmp);
+    let pieces = root.join(F).join("pieces");
+    let (empty, full, linked) = ("a".repeat(64), "b".repeat(64), "c".repeat(64));
+    fs::create_dir_all(pieces.join(format!("{empty}.zip"))).unwrap();
+    write(&pieces.join(format!("{full}.zip")).join("deep").join("inside.txt"), "keep me");
+    let outside = tmp.path().join("outside");
+    write(&outside.join("keep.txt"), "keep");
+    link_dir(&outside, &pieces.join(format!("{linked}.zip")));
+
+    for hash in [&empty, &full, &linked] {
+        remote.delete_piece(F, hash).unwrap();
+        assert!(fs::symlink_metadata(pieces.join(format!("{hash}.zip"))).is_err(), "something still under the name");
+    }
+    // The link went, not what it led to; the empty folder went; the one holding files was moved aside, whole.
+    assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep");
+    assert_eq!(fs::read_to_string(moved_aside(&pieces, &full).join("deep").join("inside.txt")).unwrap(), "keep me");
+    assert_eq!(fs::read_dir(&pieces).unwrap().count(), 1, "only the folder moved aside is left");
+    assert!(remote.list_pieces(F).unwrap().is_empty());
+}
+
+#[test]
+fn a_damaged_copy_is_removed_only_while_it_is_the_one_read() {
+    let tmp = TempDir::new().unwrap();
+    let (remote, root) = storage(&tmp);
+    let hash = "e".repeat(64);
+    let path = root.join(F).join("pieces").join(format!("{hash}.zip"));
+    write(&path, "damaged");
+    let got = tmp.path().join("got.zip");
+    let read = remote.get_piece(F, &hash, &got, &|_, _| {}).unwrap();
+
+    // Another computer puts the piece back meanwhile, as every computer writes one (a new file): it stays.
+    let good = tmp.path().join("good.zip");
+    write(&good, "the real piece");
+    remote.put_piece(F, &hash, &good, &|_, _| {}).unwrap();
+    assert!(!remote.delete_damaged_piece(F, &hash, &read).unwrap());
+    assert_eq!(fs::read_to_string(&path).unwrap(), "the real piece");
+
+    // Still the copy read: it goes.
+    let read = remote.get_piece(F, &hash, &got, &|_, _| {}).unwrap();
+    assert!(remote.delete_damaged_piece(F, &hash, &read).unwrap());
+    assert!(!path.exists());
+    // Gone already, or a copy the storage couldn't tell apart: nothing removed.
+    assert!(!remote.delete_damaged_piece(F, &hash, &read).unwrap());
+    write(&path, "damaged");
+    assert!(!remote.delete_damaged_piece(F, &hash, &PieceCopy(None)).unwrap());
+    assert!(path.exists());
 }
 
 #[cfg(unix)]

@@ -17,10 +17,10 @@
 //! there (planted, or carried over by a sync program) is refused rather than followed, records are read through a
 //! size cap, and files are only ever written as new ones, under names nobody can guess, then renamed into place.
 
-use crate::errors::{ErrorKind, StorageError, damaged};
+use crate::errors::{ErrorKind, StorageError};
 use crate::newfile;
 use crate::storage::{self, Provider, Storage};
-use crate::sync::{Head, HistoryLength, Remote, SyncState};
+use crate::sync::{Head, HistoryLength, PieceCopy, Remote, SyncState};
 use anyhow::{Result, bail};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -33,6 +33,9 @@ pub struct FolderRemote(pub PathBuf);
 
 /// The end of a file's name while it's being written; one a day old is what a write cut short left, and is cleared.
 const TMP: &str = ".hearthsync-tmp";
+
+/// The end of the name a folder found under a piece's name is moved aside to (`clear_squatter`).
+const ASIDE: &str = ".hearthsync-aside";
 
 /// Nothing in the HearthSync folder is a link: one there could send reads and writes anywhere on this computer,
 /// so a folder or file that is one is refused as damaged. So is a check that couldn't be made: only "not there"
@@ -55,15 +58,37 @@ fn write_file(dir: &Path, name: &str, fill: impl FnOnce(&mut fs::File) -> Result
 }
 
 /// Clears a link or a folder under a piece's name: it isn't the piece (`list_pieces`), and would keep the piece from
-/// being put there.
+/// being put there. A link goes (never what it leads to). A folder goes if it's empty, else it's moved aside, in one
+/// step however much it holds, under a name nobody can guess ending in `ASIDE`: HearthSync doesn't delete what it
+/// didn't write, so that's left for the user to remove.
 fn clear_squatter(path: &Path) -> Result<()> {
     match fs::symlink_metadata(path) {
         // A link to a folder goes as a folder on Windows.
         Ok(meta) if meta.file_type().is_symlink() => fs::remove_file(path).or_else(|_| fs::remove_dir(path))?,
-        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path)?,
+        Ok(meta) if meta.is_dir() => {
+            let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+            let aside = path.with_file_name(format!("{name}.{}{ASIDE}", newfile::unguessable()));
+            fs::remove_dir(path).or_else(|_| fs::rename(path, aside))?
+        }
         _ => {}
     }
     Ok(())
+}
+
+/// What tells a file from another put under its name since: its size and times, and its inode where there's one.
+/// Pieces are only ever put in place as new files (`newfile::write`), made after the copy they replace.
+fn identity(meta: &fs::Metadata) -> String {
+    let nanos = |time: std::io::Result<std::time::SystemTime>| {
+        time.ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |d| d.as_nanos())
+    };
+    #[cfg(unix)]
+    let inode = {
+        use std::os::unix::fs::MetadataExt;
+        format!("{}:{}", meta.dev(), meta.ino())
+    };
+    #[cfg(not(unix))]
+    let inode = "";
+    format!("{}:{}:{}:{inode}", meta.len(), nanos(meta.modified()), nanos(meta.created()))
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
@@ -115,46 +140,23 @@ fn read_capped(path: &Path) -> Result<Option<Vec<u8>>> {
     Ok(Some(bytes))
 }
 
-/// The record in `bytes`, read from `path`.
-fn record<T: serde::de::DeserializeOwned>(path: &Path, bytes: &[u8]) -> Result<T> {
-    if bytes.len() as u64 > storage::MAX_RECORD_BYTES {
-        bail!(StorageError::new(ErrorKind::Damaged, format!("{} is too large to be HearthSync's", path.display())));
-    }
-    serde_json::from_slice(bytes).map_err(|e| damaged(&path.display().to_string(), e))
-}
-
 fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
-    read_capped(path)?.map(|bytes| record(path, &bytes)).transpose()
+    read_capped(path)?.map(|bytes| storage::parse_record(&path.display().to_string(), &bytes)).transpose()
 }
 
-/// The spare copies and earlier uploads in `dir`, a damaged one skipped. At most `most` of them and `budget` bytes
-/// in all are read: the rules keep a few dozen of a few KB, so more is damaged or hostile, and fails the listing
-/// rather than leaving records out (the cleanup would take their pieces for unused), saying what to do (`then`).
-fn list_records(dir: &Path, most: usize, budget: u64, then: &str) -> Result<Vec<(String, SyncState)>> {
-    let over = || StorageError::new(ErrorKind::Damaged, format!("{} holds more History than HearthSync keeps: {then}", dir.display()));
-    let (mut out, mut count, mut read) = (Vec::new(), 0, 0);
+/// The spare copies and earlier uploads in `dir`, within `limits` (`storage::read_records`); one that isn't a plain
+/// file (a link, say) is skipped like any damaged record.
+fn records(dir: &Path, limits: &storage::RecordLimits) -> Result<Vec<(String, SyncState)>> {
+    let mut files = Vec::new();
     for path in entries(dir)? {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         // A spare copy iCloud moved off the Mac still holds on to its pieces: stop the cleanup for now.
         if file.starts_with('.') && file.ends_with(".json.icloud") {
             bail!(StorageError::new(ErrorKind::Busy, format!("{file} is still coming down from iCloud")));
         }
-        let Some(name) = file.strip_suffix(".json") else { continue };
-        count += 1;
-        if count > most {
-            bail!(over());
-        }
-        // One that isn't a plain file (a link, say) is skipped like any damaged record.
-        let Some(bytes) = storage::skip_damaged(read_capped(&path))? else { continue };
-        read += bytes.len() as u64;
-        if read > budget {
-            bail!(over());
-        }
-        if let Some(sync) = storage::skip_damaged(record::<SyncState>(&path, &bytes).map(Some))? {
-            out.push((name.to_string(), sync));
-        }
+        files.push(file);
     }
-    Ok(out)
+    storage::read_records(&dir.display().to_string(), files, limits, |file| read_capped(&dir.join(file)))
 }
 
 /// The stub macOS (before 14) leaves in place of a file iCloud moved off the Mac: ".name.icloud".
@@ -214,7 +216,7 @@ fn entries_within(dir: &Path, most: usize) -> Result<Vec<PathBuf>> {
     let mut out = Vec::new();
     for entry in list {
         if out.len() == most {
-            bail!(StorageError::new(ErrorKind::Damaged, format!("{} holds more files than HearthSync's storage ever does", dir.display())));
+            bail!(storage::too_many(&dir.display().to_string()));
         }
         out.push(entry?.path());
     }
@@ -282,18 +284,20 @@ impl Remote for FolderRemote {
             })
             .collect())
     }
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy> {
         let src = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
         let Some(mut from) = open_file(&src)? else {
             not_evicted(&src)?;
             // The head can arrive before its pieces: wait for the sync program rather than calling it lost.
             bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the directory")));
         };
+        // The file opened is what's read, whatever is put under its name meanwhile.
+        let copy = identity(&from.metadata().map_err(|e| read_error(&src, e))?);
         let n = storage::download_bounded(dest, storage::MAX_PIECE_BYTES, |to| {
             std::io::copy(&mut from, to).map_err(|e| read_error(&src, e))
         })?;
         bytes(n, n);
-        Ok(())
+        Ok(PieceCopy(Some(copy)))
     }
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let dir = self.made_dir(flavour, "pieces")?;
@@ -311,16 +315,27 @@ impl Remote for FolderRemote {
         clear_squatter(&path)?;
         remove_if_there(&path)
     }
+    fn delete_damaged_piece(&self, flavour: &str, hash: &str, copy: &PieceCopy) -> Result<bool> {
+        let path = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
+        // Looked at just before the removal: a copy renamed into place in between is the window this leaves.
+        match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_file() && copy.0.as_deref() == Some(identity(&meta).as_str()) => {
+                remove_if_there(&path)?;
+                Ok(true)
+            }
+            Ok(_) => Ok(false),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            Err(e) => Err(read_error(&path, e)),
+        }
+    }
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
         write_atomic(&self.made_dir(flavour, "superseded")?, &format!("{name}.json"), &serde_json::to_vec(sync)?)
     }
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let then = "the next cleanup, after an upload, trims it back";
-        list_records(&self.dir(flavour, "superseded")?, storage::MAX_RECORDS, storage::MAX_RECORDS_BYTES, then)
+        records(&self.dir(flavour, "superseded")?, &storage::HISTORY_LIMITS)
     }
     fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        let (most, budget) = (storage::CLEANUP_MAX_RECORDS, storage::CLEANUP_MAX_RECORDS_BYTES);
-        list_records(&self.dir(flavour, "superseded")?, most, budget, "remove the files there you don't recognize")
+        records(&self.dir(flavour, "superseded")?, &storage::CLEANUP_LIMITS)
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         remove_if_there(&self.dir(flavour, "superseded")?.join(format!("{name}.json")))
@@ -464,10 +479,11 @@ mod tests {
             fs::write(tmp.path().join(format!("Mac-{i}.json")), a_record()).unwrap();
         }
         let size = a_record().len() as u64;
-        assert_eq!(list_records(tmp.path(), 3, 3 * size, "").unwrap().len(), 3);
+        let limits = |most, bytes| storage::RecordLimits { most, bytes, then: "" };
+        assert_eq!(records(tmp.path(), &limits(3, 3 * size)).unwrap().len(), 3);
         // One record too many, or one byte too many in all: refused, not listed short.
         for (most, budget) in [(2, 3 * size), (3, 3 * size - 1)] {
-            let err = list_records(tmp.path(), most, budget, "").unwrap_err();
+            let err = records(tmp.path(), &limits(most, budget)).unwrap_err();
             assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
         }
     }
@@ -478,7 +494,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         fs::write(tmp.path().join("Mac-1.json"), a_record()).unwrap();
         fs::create_dir(tmp.path().join("Mac-2.json")).unwrap();
-        let listed = list_records(tmp.path(), 10, 1 << 20, "").unwrap();
+        let listed = records(tmp.path(), &storage::HISTORY_LIMITS).unwrap();
         assert_eq!(listed.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["Mac-1"]);
     }
 

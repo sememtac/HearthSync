@@ -12,6 +12,7 @@ use crate::pieces::{self, HashCache, SETTINGS, now};
 use crate::game;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -237,6 +238,12 @@ pub struct Head {
     pub sync: Option<SyncState>,
 }
 
+/// Which copy of a piece a download read (a file's identity, a Drive file's id and checksum, a OneDrive or Dropbox
+/// version), so one found damaged is removed only while it's still that copy: never a good one put in its place
+/// since. `None` when the storage couldn't tell; such a copy is left alone.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct PieceCopy(pub Option<String>);
+
 /// Where heads and pieces live: Google Drive in the app, a folder in tests.
 pub trait Remote {
     fn head(&self, flavour: &str) -> Result<Head>;
@@ -244,14 +251,17 @@ pub trait Remote {
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>>;
     /// Each piece's size in bytes, by hash, as the storage keeps it (compressed), for showing what a sync takes up.
     fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>>;
-    /// `bytes(done, total)` is called as the transfer goes.
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
+    /// `bytes(done, total)` is called as the transfer goes. Says which copy it read, for `delete_damaged_piece`.
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy>;
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()>;
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()>;
+    /// Removes the copy of a piece `get_piece` read and found damaged, but only while it's still that copy: one put
+    /// there since (another computer's repair) stays. Whether it was removed.
+    fn delete_damaged_piece(&self, flavour: &str, hash: &str, copy: &PieceCopy) -> Result<bool>;
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
-    /// The same for the cleanup: a storage that caps how many it reads (`storage::MAX_RECORDS`) reads more here, so a
-    /// History grown too large can still be trimmed.
+    /// The same for the cleanup: a storage that caps how many it reads (`storage::HISTORY_LIMITS`) reads more here
+    /// (`storage::CLEANUP_LIMITS`), so a History grown too large can still be trimmed.
     fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
         self.list_superseded(flavour)
     }
@@ -283,7 +293,7 @@ impl<T: Remote + ?Sized> Remote for &T {
     fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
         (**self).piece_sizes(flavour)
     }
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy> {
         (**self).get_piece(flavour, hash, dest, bytes)
     }
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
@@ -291,6 +301,9 @@ impl<T: Remote + ?Sized> Remote for &T {
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         (**self).delete_piece(flavour, hash)
+    }
+    fn delete_damaged_piece(&self, flavour: &str, hash: &str, copy: &PieceCopy) -> Result<bool> {
+        (**self).delete_damaged_piece(flavour, hash, copy)
     }
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
         (**self).put_superseded(flavour, name, sync)
@@ -456,6 +469,13 @@ pub struct Engine<R: Remote> {
 
 /// The cleanup's grace period for the app: long enough for any upload to finish writing its head.
 pub const GC_GRACE: i64 = 6 * 3600;
+
+/// A spare copy's name: the computer's name (`file_part`), 8 hex digits of a hash of its id, so two computers whose
+/// names read the same there still write apart, and the time (its session's start, or now).
+fn copy_name(machine: &Machine, time: i64) -> String {
+    let id = hex::encode(Sha256::digest(machine.id.as_bytes()));
+    format!("{}-{}-{time}", file_part(&machine.name), &id[..8])
+}
 
 /// A machine name made safe for a file name on every storage ("Andy's PC: 2" becomes "Andy_s_PC__2"), and short:
 /// at most 40 characters of it, as a file name's length is limited and the name can be another computer's.
@@ -666,14 +686,23 @@ impl<R: Remote> Engine<R> {
     }
 
     /// Downloads a piece into `file` and checks it against its name. One the storage holds damaged (not what its
-    /// name says, or not a file at all) can never be used, so it's removed there, for a computer that has the real
-    /// one to put it back (`heal`); this download fails either way.
+    /// name says) can never be used, so it's removed there, for a computer that has the real one to put it back
+    /// (`heal`): only the copy read, though, never one put back meanwhile. This download fails either way, saying
+    /// whether the damaged copy went.
     fn fetch(&self, key: &str, hash: &str, file: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
-        let got = self.remote.get_piece(&self.flavour, hash, file, bytes).and_then(|()| pieces::verify(file, key, hash));
-        if got.as_ref().is_err_and(|e| kind_of(e) == ErrorKind::Damaged) {
-            let _ = self.remote.delete_piece(&self.flavour, hash);
+        let copy = self.remote.get_piece(&self.flavour, hash, file, bytes)?;
+        let checked = pieces::verify(file, key, hash);
+        if !checked.as_ref().is_err_and(|e| kind_of(e) == ErrorKind::Damaged) {
+            return checked;
         }
-        got
+        match self.remote.delete_damaged_piece(&self.flavour, hash, &copy) {
+            Ok(true) => checked,
+            Ok(false) => bail!(StorageError::new(
+                ErrorKind::Busy,
+                format!("{} was damaged, and another copy has arrived since; trying that one", piece_name(key))
+            )),
+            Err(e) => Err(e.context(format!("{} is damaged, and couldn't be removed from the storage", piece_name(key)))),
+        }
     }
 
     fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>, head: &Head) -> Result<SyncState> {
@@ -832,7 +861,7 @@ impl<R: Remote> Engine<R> {
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
-            self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), start), &sync)?;
+            self.remote.put_superseded(&self.flavour, &copy_name(&self.me, start), &sync)?;
             // Count the local files as synced so the winner's upload is pulled over them.
             marker.synced = local;
             Outcome::Superseded { by }
@@ -840,8 +869,7 @@ impl<R: Remote> Engine<R> {
             // The sync this one replaces is kept: as a spare copy when it never reached this computer, else
             // as an earlier upload, so either can be gone back to.
             if let Some(theirs) = &stale {
-                let name = format!("{}-{}", file_part(&theirs.machine.name), theirs.session_start);
-                self.remote.put_superseded(&self.flavour, &name, theirs)?;
+                self.remote.put_superseded(&self.flavour, &copy_name(&theirs.machine, theirs.session_start), theirs)?;
             } else if let Some(previous) = head.sync.as_ref().filter(|s| s.hash != sync.hash) {
                 let name = format!("{EARLIER_PREFIX}{}-{}-{}", file_part(&previous.machine.name), previous.created_at, previous.hash.get(..8).unwrap_or(&previous.hash));
                 self.remote.put_superseded(&self.flavour, &name, previous)?;
@@ -856,12 +884,13 @@ impl<R: Remote> Engine<R> {
         };
         marker.session_start = None;
         self.save_marker(&marker)?;
-        self.collect_garbage()?;
-        // The other computer's pieces kept above come down now (WoW is closed).
+        // The other computer's pieces kept above come down now (WoW is closed), before the cleanup: one that stops at
+        // its limits mustn't keep them from this computer, whose next upload would put the old ones back.
         if taken > 0 {
             let head = self.remote.head(&self.flavour)?;
             self.pull(&head, &self.local()?, &self.marker()?)?;
         }
+        self.collect_garbage()?;
         Ok(outcome)
     }
 
@@ -967,7 +996,7 @@ impl<R: Remote> Engine<R> {
                     let wanted = self.merged(&local, &marker, &head);
                     self.upload_pieces(&wanted, &local)?;
                     let sync = self.sync_state(now(), wanted, &head)?;
-                    self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), now()), &sync)?;
+                    self.remote.put_superseded(&self.flavour, &copy_name(&self.me, now()), &sync)?;
                 }
                 self.pull(&head, &local, &marker)
             }
@@ -1233,7 +1262,7 @@ impl<R: Remote> Engine<R> {
         let wanted = self.merged(&local, &marker, &head);
         self.upload_pieces(&wanted, &local)?;
         let spare = self.sync_state(start, wanted, &head)?;
-        self.remote.put_superseded(&self.flavour, &format!("{}-{}", file_part(&self.me.name), start), &spare)?;
+        self.remote.put_superseded(&self.flavour, &copy_name(&self.me, start), &spare)?;
         if let Some(claim) = head.claim.as_mut().filter(|c| c.machine.id == self.me.id && !c.released) {
             claim.released = true;
             self.remote.put_head(&self.flavour, &head)?;
@@ -1403,6 +1432,15 @@ mod tests {
     #[test]
     fn a_file_name_takes_at_most_40_characters_of_a_computer_name() {
         assert_eq!(file_part(&"x".repeat(300)).len(), 40);
+        // Two computers whose names read the same in a file name still write their copies apart; a computer's own
+        // copy of a session keeps its name.
+        let machine = |id: &str, name: &str| Machine { id: id.into(), name: name.into() };
+        let (a, b) = (machine("id-A", &format!("{}-A", "P".repeat(40))), machine("id-B", &format!("{}-B", "P".repeat(40))));
+        assert_eq!(file_part(&a.name), file_part(&b.name));
+        assert_ne!(copy_name(&a, 7), copy_name(&b, 7));
+        assert_ne!(copy_name(&machine("id-C", "安迪的电脑"), 7), copy_name(&machine("id-D", "小明的电脑"), 7));
+        assert_eq!(copy_name(&a, 7), copy_name(&a, 7));
+        assert!(copy_name(&a, 7).len() < 64 && !copy_name(&a, 7).contains('.'), "short, and never taken for an earlier upload");
         assert_eq!(file_part("Andy's PC: 2"), "Andy_s_PC__2");
     }
 

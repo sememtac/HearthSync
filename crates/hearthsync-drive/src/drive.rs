@@ -16,12 +16,12 @@
 
 use crate::auth::Tokens;
 use anyhow::{Context, Result, bail};
-use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
-use hearthsync_core::storage::{MAX_PIECE_BYTES, MAX_RECORD_BYTES, Storage, download_bounded, piece_hash, skip_damaged};
-use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
+use hearthsync_core::errors::{ErrorKind, StorageError, kind_of};
+use hearthsync_core::storage::{self, MAX_PIECE_BYTES, MAX_RECORD_BYTES, RecordLimits, Storage, download_bounded, piece_hash};
+use hearthsync_core::sync::{Head, HistoryLength, PieceCopy, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -67,6 +67,26 @@ struct FileRef {
     #[serde(default)]
     mime_type: String,
     size: Option<String>,
+    /// Drive's checksum of a file's bytes (any file the app uploads has one).
+    md5_checksum: Option<String>,
+}
+
+/// The files among what a listing found, in its order (oldest first): a folder under a file's name is never that file.
+fn files_only(found: Vec<FileRef>) -> impl Iterator<Item = FileRef> {
+    found.into_iter().filter(|f| f.mime_type != FOLDER_MIME)
+}
+
+/// The first (oldest) file of each name a listing found, in its order. Drive lets two files share a name (two
+/// computers making one at once): the oldest is the one every computer reads and writes.
+fn oldest_of_each(found: Vec<FileRef>) -> Vec<FileRef> {
+    let mut seen = HashSet::new();
+    files_only(found).filter(|f| seen.insert(f.name.clone())).collect()
+}
+
+/// The pieces a listing of a pieces folder found, by hash, with their sizes where Drive gives them.
+fn pieces_of(found: Vec<FileRef>) -> BTreeMap<String, Option<u64>> {
+    let size = |f: &FileRef| f.size.as_deref().and_then(|s| s.parse().ok());
+    oldest_of_each(found).iter().filter_map(|f| Some((piece_hash(&f.name)?.to_string(), size(f)))).collect()
 }
 
 pub struct DriveRemote {
@@ -143,17 +163,16 @@ impl DriveRemote {
         }
     }
 
+    /// What a search finds, oldest first, a page at a time and never past `storage::MAX_LISTED`.
     fn query(&self, query: &str) -> Result<Vec<FileRef>> {
-        let mut out = Vec::new();
-        let mut page: Option<String> = None;
-        loop {
+        storage::list_pages("a folder on Google Drive", storage::MAX_LISTED, |page| {
             let list: FileList = self
                 .send("listing files", |agent, auth| {
                     let mut request = agent
                         .get(API)
                         .header("Authorization", auth)
                         .query("q", query)
-                        .query("fields", "nextPageToken,files(id,name,mimeType,size)")
+                        .query("fields", "nextPageToken,files(id,name,mimeType,size,md5Checksum)")
                         .query("orderBy", "createdTime")
                         .query("pageSize", "1000");
                     if let Some(token) = &page {
@@ -163,12 +182,8 @@ impl DriveRemote {
                 })?
                 .body_mut()
                 .read_json()?;
-            out.extend(list.files);
-            match list.next_page_token {
-                Some(token) => page = Some(token),
-                None => return Ok(out),
-            }
-        }
+            Ok((list.files, list.next_page_token))
+        })
     }
 
     /// The app's folder, found by a hidden tag rather than its name, so the user can rename it or move it
@@ -259,9 +274,23 @@ impl DriveRemote {
         self.query(&format!("{} in parents and trashed = false", quoted(parent)))
     }
 
-    fn file_in(&self, parent: &str, name: &str) -> Result<Option<String>> {
+    /// The files named `name` in `parent`, oldest first (`oldest_of_each`): a folder of that name isn't one.
+    fn files_named(&self, parent: &str, name: &str) -> Result<Vec<FileRef>> {
         let query = format!("name = {} and {} in parents and trashed = false", quoted(name), quoted(parent));
-        Ok(self.query(&query)?.into_iter().next().map(|f| f.id))
+        Ok(files_only(self.query(&query)?).collect())
+    }
+
+    /// The file named `name` in `parent` that's read and written: the oldest of that name.
+    fn file_in(&self, parent: &str, name: &str) -> Result<Option<String>> {
+        Ok(self.files_named(parent, name)?.into_iter().next().map(|f| f.id))
+    }
+
+    /// Deletes every file named `name` in `parent`, a second of that name included; fine when there's none.
+    fn delete_named(&self, parent: &str, name: &str) -> Result<()> {
+        for file in self.files_named(parent, name)? {
+            self.delete_id(&file.id)?;
+        }
+        Ok(())
     }
 
     /// The folder at `path` ("_forever_/1.60.1/superseded") under the app's folder; created when `create`.
@@ -300,22 +329,42 @@ impl DriveRemote {
         Ok(Some(parent))
     }
 
-    fn download_in(&self, parent: &str, name: &str) -> Result<Option<ureq::Body>> {
-        let Some(id) = self.file_in(parent, name)? else { return Ok(None) };
+    fn download_id(&self, id: &str) -> Result<ureq::Body> {
         let response = self.send("downloading", |agent, auth| {
             agent.get(format!("{API}/{id}")).header("Authorization", auth).query("alt", "media").call()
         })?;
-        Ok(Some(response.into_body()))
+        Ok(response.into_body())
+    }
+
+    /// A record's bytes by its file's id (`name` for errors), `None` when it went meanwhile; one past
+    /// `MAX_RECORD_BYTES` is refused as damaged.
+    fn read_bytes_id(&self, id: &str, name: &str) -> Result<Option<Vec<u8>>> {
+        let body = match self.download_id(id) {
+            Err(e) if kind_of(&e) == ErrorKind::NotFound => return Ok(None),
+            body => body?,
+        };
+        let bytes = body.into_with_config().limit(MAX_RECORD_BYTES).read_to_vec().map_err(|e| match e {
+            ureq::Error::BodyExceedsLimit(_) => StorageError::new(ErrorKind::Damaged, format!("{name} is too large to be HearthSync's")),
+            e => StorageError::new(ErrorKind::Offline, format!("downloading {name}: {e}")),
+        })?;
+        Ok(Some(bytes))
     }
 
     /// A small JSON file in `parent`, parsed; None when it isn't there.
     fn read_json_in<T: serde::de::DeserializeOwned>(&self, parent: &str, name: &str) -> Result<Option<T>> {
-        let Some(body) = self.download_in(parent, name)? else { return Ok(None) };
-        let text = body.into_with_config().limit(MAX_RECORD_BYTES).read_to_string().map_err(|e| match e {
-            ureq::Error::BodyExceedsLimit(_) => StorageError::new(ErrorKind::Damaged, format!("{name} is too large to be HearthSync's")),
-            e => StorageError::new(ErrorKind::Offline, format!("downloading {name}: {e}")),
-        })?;
-        Ok(Some(serde_json::from_str(&text).map_err(|e| damaged(name, e))?))
+        let Some(id) = self.file_in(parent, name)? else { return Ok(None) };
+        self.read_bytes_id(&id, name)?.map(|bytes| storage::parse_record(name, &bytes)).transpose()
+    }
+
+    /// The spare copies and earlier uploads, within `limits` (`storage::read_records`), each read by its file's id.
+    fn records(&self, flavour: &str, limits: &RecordLimits) -> Result<Vec<(String, SyncState)>> {
+        self.again(|| {
+            let place = format!("{flavour}/superseded");
+            let Some(dir) = self.path(&place, false)? else { return Ok(Vec::new()) };
+            let found = oldest_of_each(self.children(&dir)?);
+            let ids: HashMap<&str, &str> = found.iter().map(|f| (f.name.as_str(), f.id.as_str())).collect();
+            storage::read_records(&place, found.iter().map(|f| f.name.clone()), limits, |file| self.read_bytes_id(ids[file], file))
+        })
     }
 
     fn upload_in(&self, parent: &str, name: &str, mime: &str, data: &[u8]) -> Result<()> {
@@ -533,26 +582,28 @@ impl Remote for DriveRemote {
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         self.again(|| {
             let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeSet::new()) };
-            Ok(self.children(&dir)?.into_iter().filter_map(|f| piece_hash(&f.name).map(str::to_string)).collect())
+            Ok(pieces_of(self.children(&dir)?).into_keys().collect())
         })
     }
 
     fn piece_sizes(&self, flavour: &str) -> Result<BTreeMap<String, u64>> {
         self.again(|| {
             let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? else { return Ok(BTreeMap::new()) };
-            let sized = |f: FileRef| Some((piece_hash(&f.name)?.to_string(), f.size?.parse().ok()?));
-            Ok(self.children(&dir)?.into_iter().filter_map(sized).collect())
+            Ok(pieces_of(self.children(&dir)?).into_iter().filter_map(|(hash, size)| Some((hash, size?))).collect())
         })
     }
 
-    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+    fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy> {
         // A download cut off midway starts again, up to four times.
         http::retry(&[ErrorKind::Offline], || {
-            let once = || -> Result<()> {
+            let once = || -> Result<PieceCopy> {
                 let dir = self.path(&format!("{flavour}/pieces"), false)?.context("no pieces on Drive")?;
-                let body = self
-                    .download_in(&dir, &format!("{hash}.zip"))?
+                let file = self
+                    .files_named(&dir, &format!("{hash}.zip"))?
+                    .into_iter()
+                    .next()
                     .ok_or_else(|| StorageError::new(ErrorKind::NotFound, format!("piece {hash} is missing on Drive")))?;
+                let body = self.download_id(&file.id)?;
                 let total = body.content_length().unwrap_or(0);
                 if total > MAX_PIECE_BYTES {
                     bail!(StorageError::new(ErrorKind::Damaged, format!("piece {hash} is larger than {MAX_PIECE_BYTES} bytes; not downloaded")));
@@ -563,7 +614,8 @@ impl Remote for DriveRemote {
                     std::io::copy(&mut counting, file)
                         .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading a piece: {e}")).into())
                 })?;
-                Ok(())
+                // That file, with those bytes: a copy put back since is another file, or other bytes in this one.
+                Ok(PieceCopy(file.md5_checksum.map(|md5| format!("{} {md5}", file.id))))
             };
             self.again(once)
         })
@@ -579,12 +631,34 @@ impl Remote for DriveRemote {
     }
 
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
-        if let Some(dir) = self.path(&format!("{flavour}/pieces"), false)? {
-            if let Some(id) = self.file_in(&dir, &format!("{hash}.zip"))? {
-                self.delete_id(&id)?;
-            }
+        match self.path(&format!("{flavour}/pieces"), false)? {
+            Some(dir) => self.delete_named(&dir, &format!("{hash}.zip")),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    fn delete_damaged_piece(&self, _flavour: &str, _hash: &str, copy: &PieceCopy) -> Result<bool> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Now {
+            md5_checksum: Option<String>,
+            #[serde(default)]
+            trashed: bool,
+        }
+        let Some((id, md5)) = copy.0.as_deref().and_then(|c| c.split_once(' ')) else { return Ok(false) };
+        let read = self.send("reading a file", |agent, auth| {
+            agent.get(format!("{API}/{id}")).header("Authorization", auth).query("fields", "md5Checksum,trashed").call()
+        });
+        let now: Now = match read {
+            Err(e) if kind_of(&e) == ErrorKind::NotFound => return Ok(false),
+            read => read?.body_mut().read_json()?,
+        };
+        // Looked at just before the removal: bytes put in this file in between are the window this leaves.
+        if now.trashed || now.md5_checksum.as_deref() != Some(md5) {
+            return Ok(false);
+        }
+        self.delete_id(id)?;
+        Ok(true)
     }
 
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
@@ -596,26 +670,18 @@ impl Remote for DriveRemote {
     }
 
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        self.again(|| {
-            let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? else { return Ok(Vec::new()) };
-            let mut out = Vec::new();
-            for file in self.children(&dir)? {
-                let Some(name) = file.name.strip_suffix(".json") else { continue };
-                if let Some(sync) = skip_damaged(self.read_json_in::<SyncState>(&dir, &file.name))? {
-                    out.push((name.to_string(), sync));
-                }
-            }
-            Ok(out)
-        })
+        self.records(flavour, &storage::HISTORY_LIMITS)
+    }
+
+    fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        self.records(flavour, &storage::CLEANUP_LIMITS)
     }
 
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
-        if let Some(dir) = self.path(&format!("{flavour}/superseded"), false)? {
-            if let Some(id) = self.file_in(&dir, &format!("{name}.json"))? {
-                self.delete_id(&id)?;
-            }
+        match self.path(&format!("{flavour}/superseded"), false)? {
+            Some(dir) => self.delete_named(&dir, &format!("{name}.json")),
+            None => Ok(()),
         }
-        Ok(())
     }
 
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
@@ -636,10 +702,7 @@ impl Remote for DriveRemote {
     fn delete_backup(&self, flavour: &str) -> Result<()> {
         self.again(|| {
             let Some(dir) = self.path(&format!("{flavour}/backup"), false)? else { return Ok(()) };
-            match self.file_in(&dir, "backup.json")? {
-                Some(id) => self.delete_id(&id),
-                None => Ok(()),
-            }
+            self.delete_named(&dir, "backup.json")
         })
     }
 
@@ -678,5 +741,33 @@ impl Storage for DriveRemote {
 
     fn delete_flavour(&self, flavour: &str) -> Result<()> {
         self.forget(flavour).map(|_| ())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn found(id: &str, name: &str, mime: &str, size: u64) -> FileRef {
+        FileRef { id: id.into(), name: name.into(), mime_type: mime.into(), size: Some(size.to_string()), md5_checksum: None }
+    }
+
+    #[test]
+    fn a_folder_under_a_piece_name_is_never_the_piece() {
+        let hash = "a".repeat(64);
+        let listed = vec![found("1", &format!("{hash}.zip"), FOLDER_MIME, 0)];
+        assert!(pieces_of(listed).is_empty());
+        let named = vec![found("1", "head.json", FOLDER_MIME, 0), found("2", "head.json", "application/json", 9)];
+        assert_eq!(files_only(named).map(|f| f.id).collect::<Vec<_>>(), ["2"], "a folder named like a record isn't it");
+    }
+
+    #[test]
+    fn of_two_files_under_one_name_the_oldest_counts() {
+        let hash = "b".repeat(64);
+        // Listed oldest first, as every query asks Drive to.
+        let listed = vec![found("old", &format!("{hash}.zip"), "application/zip", 3), found("new", &format!("{hash}.zip"), "application/zip", 5)];
+        assert_eq!(pieces_of(listed), BTreeMap::from([(hash.clone(), Some(3))]));
+        let records = vec![found("1", "PC-1.json", "application/json", 9), found("2", "PC-1.json", "application/json", 9)];
+        assert_eq!(oldest_of_each(records).iter().map(|f| f.id.as_str()).collect::<Vec<_>>(), ["1"]);
     }
 }

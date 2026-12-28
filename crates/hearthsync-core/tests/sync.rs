@@ -1,5 +1,9 @@
+use anyhow::Result;
 use hearthsync_core::pieces;
-use hearthsync_core::sync::{Action, Engine, FolderRemote, Machine, Options, Outcome, Remote};
+use hearthsync_core::sync::{
+    Action, Engine, FolderRemote, Head, HistoryLength, Machine, Options, Outcome, PieceCopy, Remote, SyncState,
+};
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
@@ -1296,4 +1300,121 @@ fn links_above_the_synced_folders_are_followed() {
     assert_eq!(read(&shared, "WTF/Account/ME/SavedVariables/MyAddon.lua").as_deref(), Some("x = mac"));
     assert_eq!(read(&shared, "AddOns/MyAddon/MyAddon.toc").as_deref(), Some("## Title: Mine, v2"));
     assert!(is_link(&pc.flavour_dir.join("WTF")) && is_link(&pc.flavour_dir.join("Interface").join("AddOns")));
+}
+
+/// The storage folder as one computer meets it while another acts: `after_get` runs once a piece has been read (another
+/// computer acting just then), and removing a damaged copy fails when `removal_fails`.
+struct Meddled<'a> {
+    inner: FolderRemote,
+    after_get: &'a dyn Fn(),
+    removal_fails: bool,
+}
+
+impl Remote for Meddled<'_> {
+    fn head(&self, f: &str) -> Result<Head> {
+        self.inner.head(f)
+    }
+    fn put_head(&self, f: &str, head: &Head) -> Result<()> {
+        self.inner.put_head(f, head)
+    }
+    fn list_pieces(&self, f: &str) -> Result<BTreeSet<String>> {
+        self.inner.list_pieces(f)
+    }
+    fn piece_sizes(&self, f: &str) -> Result<BTreeMap<String, u64>> {
+        self.inner.piece_sizes(f)
+    }
+    fn get_piece(&self, f: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy> {
+        let copy = self.inner.get_piece(f, hash, dest, bytes)?;
+        (self.after_get)();
+        Ok(copy)
+    }
+    fn put_piece(&self, f: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        self.inner.put_piece(f, hash, src, bytes)
+    }
+    fn delete_piece(&self, f: &str, hash: &str) -> Result<()> {
+        self.inner.delete_piece(f, hash)
+    }
+    fn delete_damaged_piece(&self, f: &str, hash: &str, copy: &PieceCopy) -> Result<bool> {
+        anyhow::ensure!(!self.removal_fails, "access denied");
+        self.inner.delete_damaged_piece(f, hash, copy)
+    }
+    fn put_superseded(&self, f: &str, name: &str, sync: &SyncState) -> Result<()> {
+        self.inner.put_superseded(f, name, sync)
+    }
+    fn list_superseded(&self, f: &str) -> Result<Vec<(String, SyncState)>> {
+        self.inner.list_superseded(f)
+    }
+    fn delete_superseded(&self, f: &str, name: &str) -> Result<()> {
+        self.inner.delete_superseded(f, name)
+    }
+    fn get_backup(&self, f: &str) -> Result<Option<SyncState>> {
+        self.inner.get_backup(f)
+    }
+    fn put_backup(&self, f: &str, backup: &SyncState) -> Result<()> {
+        self.inner.put_backup(f, backup)
+    }
+    fn delete_backup(&self, f: &str) -> Result<()> {
+        self.inner.delete_backup(f)
+    }
+    fn get_history_length(&self, f: &str) -> Result<Option<HistoryLength>> {
+        self.inner.get_history_length(f)
+    }
+    fn put_history_length(&self, f: &str, length: &HistoryLength) -> Result<()> {
+        self.inner.put_history_length(f, length)
+    }
+}
+
+/// `name`'s engine, on the storage as `Meddled` has it.
+fn meddled<'a>(w: &World, name: &str, after_get: &'a dyn Fn(), removal_fails: bool) -> Engine<Meddled<'a>> {
+    let e = w.machine(name);
+    Engine {
+        remote: Meddled { inner: e.remote, after_get, removal_fails },
+        flavour: e.flavour,
+        flavour_dir: e.flavour_dir,
+        data_dir: e.data_dir,
+        me: e.me,
+        options: e.options,
+        progress: e.progress,
+        gc_grace: e.gc_grace,
+    }
+}
+
+/// The PC's latest settings piece, swapped for other bytes in the storage; its path, and the real piece kept aside.
+fn damaged_settings(w: &World, pc: &Engine<FolderRemote>) -> (String, PathBuf, PathBuf) {
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    let settings = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone();
+    let piece = w.remote().join("_forever_").join("pieces").join(format!("{settings}.zip"));
+    let good = w.tmp.path().join("good.zip");
+    fs::copy(&piece, &good).unwrap();
+    fs::remove_file(&piece).unwrap();
+    fs::write(&piece, "not the piece").unwrap();
+    (settings, piece, good)
+}
+
+#[test]
+fn a_good_copy_put_back_while_a_damaged_one_was_read_stays() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let (settings, piece, good) = damaged_settings(&w, &pc);
+    // The Mac reads the damaged copy; just then the PC puts the real piece back.
+    let put_back = || FolderRemote(w.remote()).put_piece("_forever_", &settings, &good, &|_, _| {}).unwrap();
+    let err = meddled(&w, "Mac", &put_back, false).idle().unwrap_err();
+    assert!(format!("{err:#}").contains("another copy has arrived"), "{err:#}");
+    // The good copy stayed, and the Mac gets it next time.
+    assert_eq!(fs::read(&piece).unwrap(), fs::read(&good).unwrap());
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
+}
+
+#[test]
+fn a_damaged_copy_that_cant_be_removed_says_so() {
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let (settings, piece, _good) = damaged_settings(&w, &pc);
+    let err = meddled(&w, "Mac", &|| {}, true).idle().unwrap_err();
+    let shown = format!("{err:#}");
+    assert!(shown.contains("couldn't be removed") && shown.contains("access denied"), "{shown}");
+    assert!(FolderRemote(w.remote()).list_pieces("_forever_").unwrap().contains(&settings));
+    assert_eq!(fs::read_to_string(&piece).unwrap(), "not the piece");
 }

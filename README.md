@@ -131,7 +131,8 @@ needed, or the app is running for a settings change); 3 not set up (no settings,
 **Your storage.** What's in it is what your computers download, so whoever can write to it can change your addons
 and settings on all of them: someone signed in to your account, or, for a shared directory, everyone with write
 access to it. HearthSync checks that each download arrived whole, against its fingerprint, but a fingerprint can't
-tell who made a file.
+tell who made a file. A file found damaged is removed from the storage, for a computer that has the real one to put
+back, but only while it's still the copy that was read.
 
 **What that's limited to.** On your computers, HearthSync only ever writes inside a client's `WTF/Account` and
 `Interface/AddOns`, and, for a shared directory, inside its `HearthSync` folder there: a download that names any
@@ -144,9 +145,10 @@ computer as if unticked: it isn't uploaded, a download never replaces it, and yo
 copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
 `AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
 addons, or settings moved to another drive, say). In a shared directory, a link anywhere in the `HearthSync` folder
-is refused as damage, and HearthSync writes there only new files, under names nobody can guess. These checks cover
-what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a folder
-swapped for a link, say) can slip past them. Keep a shared directory to your own computers.
+is refused as damage, and HearthSync writes there only new files, under names nobody can guess. A folder found where
+HearthSync keeps a file is moved aside (its name ends in `.hearthsync-aside`) for you to remove, not deleted. These
+checks cover what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a
+folder swapped for a link, say) can slip past them. Keep a shared directory to your own computers.
 
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
 Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your

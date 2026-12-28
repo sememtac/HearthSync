@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError};
-use hearthsync_core::storage::{Provider, Storage};
+use hearthsync_core::storage::{self, Provider, Storage};
 use hearthsync_net::credentials::Credential;
 use hearthsync_net::files::{FileStore, Layout, Open};
 use hearthsync_net::http::{self, Api, Counting};
@@ -69,6 +69,28 @@ fn arg(value: serde_json::Value) -> String {
 
 fn full(path: &str) -> String {
     format!("/{}", path.trim_start_matches('/'))
+}
+
+/// A page of a folder's listing.
+#[derive(Deserialize)]
+struct Page {
+    entries: Vec<Entry>,
+    cursor: String,
+    has_more: bool,
+}
+
+/// An entry of a listing: a file, a folder (or a deleted one).
+#[derive(Deserialize)]
+struct Entry {
+    #[serde(rename = ".tag")]
+    tag: String,
+    name: String,
+    size: Option<u64>,
+}
+
+/// The files of a listing, with their sizes: a folder under a file's name is never that file.
+fn files(entries: Vec<Entry>) -> Vec<(String, Option<u64>)> {
+    entries.into_iter().filter(|e| e.tag == "file").map(|e| (e.name, e.size)).collect()
 }
 
 pub struct DropboxFiles {
@@ -165,42 +187,61 @@ impl FileStore for DropboxFiles {
     }
 
     fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>> {
-        #[derive(Deserialize)]
-        struct Page {
-            entries: Vec<Entry>,
-            cursor: String,
-            has_more: bool,
-        }
-        #[derive(Deserialize)]
-        struct Entry {
-            name: String,
-            size: Option<u64>,
-        }
-        let Some(response) = self.api.send_opt("listing files", |agent, auth| {
-            agent.post(format!("{API}/files/list_folder")).header("Authorization", auth).send_json(serde_json::json!({ "path": full(dir) }))
-        })?
-        else {
-            return Ok(Vec::new());
-        };
-        let mut page: Page = response.into_body().read_json()?;
-        let mut out: Vec<(String, Option<u64>)> = page.entries.drain(..).map(|e| (e.name, e.size)).collect();
-        while page.has_more {
-            let cursor = page.cursor.clone();
-            page = self
-                .api
-                .send("listing files", |agent, auth| {
-                    agent.post(format!("{API}/files/list_folder/continue")).header("Authorization", auth).send_json(serde_json::json!({ "cursor": cursor }))
-                })?
-                .body_mut()
-                .read_json()?;
-            out.extend(page.entries.drain(..).map(|e| (e.name, e.size)));
-        }
-        Ok(out)
+        let entries = storage::list_pages(dir, storage::MAX_LISTED, |cursor| {
+            let page: Page = match cursor {
+                None => {
+                    let Some(response) = self.api.send_opt("listing files", |agent, auth| {
+                        agent.post(format!("{API}/files/list_folder")).header("Authorization", auth).send_json(serde_json::json!({ "path": full(dir) }))
+                    })?
+                    else {
+                        return Ok((Vec::new(), None));
+                    };
+                    response.into_body().read_json()?
+                }
+                Some(cursor) => self
+                    .api
+                    .send("listing files", |agent, auth| {
+                        agent.post(format!("{API}/files/list_folder/continue")).header("Authorization", auth).send_json(serde_json::json!({ "cursor": cursor }))
+                    })?
+                    .body_mut()
+                    .read_json()?,
+            };
+            Ok((page.entries, page.has_more.then_some(page.cursor)))
+        })?;
+        Ok(files(entries))
     }
 
     fn delete(&self, path: &str) -> Result<()> {
         self.api.send_opt("deleting", |agent, auth| {
             agent.post(format!("{API}/files/delete_v2")).header("Authorization", auth).send_json(serde_json::json!({ "path": full(path) }))
+        })?;
+        Ok(())
+    }
+
+    fn version(&self, path: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        struct Metadata {
+            #[serde(rename = ".tag")]
+            tag: String,
+            rev: Option<String>,
+        }
+        let Some(response) = self.api.send_opt("reading a file's version", |agent, auth| {
+            agent.post(format!("{API}/files/get_metadata")).header("Authorization", auth).send_json(serde_json::json!({ "path": full(path) }))
+        })?
+        else {
+            return Ok(None);
+        };
+        let metadata: Metadata = response.into_body().read_json()?;
+        Ok(metadata.rev.filter(|_| metadata.tag == "file"))
+    }
+
+    fn delete_version(&self, path: &str, version: &str) -> Result<()> {
+        // Dropbox deletes only while the file's latest rev is this one.
+        self.api.send("deleting", |agent, auth| {
+            agent
+                .post(format!("{API}/files/delete_v2"))
+                .header("Authorization", auth)
+                .send_json(serde_json::json!({ "path": full(path), "parent_rev": version }))
         })?;
         Ok(())
     }
@@ -258,5 +299,23 @@ impl Provider for Dropbox {
         let mut storage = self.storage.lock().unwrap();
         let files = storage.get_or_insert_with(|| Arc::new(Layout(DropboxFiles { api: Api::new(&OAUTH, dropbox_errors) })));
         Ok(files.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_in_a_listing_is_never_a_file() {
+        let page: Page = serde_json::from_str(
+            r#"{"entries": [
+                {".tag": "file", "name": "a.zip", "id": "id:1", "size": 3, "rev": "015f0"},
+                {".tag": "folder", "name": "b.zip", "id": "id:2"}
+            ], "cursor": "AAE", "has_more": true}"#,
+        )
+        .unwrap();
+        assert!(page.has_more);
+        assert_eq!(files(page.entries), [("a.zip".to_string(), Some(3))]);
     }
 }

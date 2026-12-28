@@ -3,7 +3,7 @@
 
 use anyhow::{Context, Result};
 use hearthsync_core::errors::{ErrorKind, StorageError};
-use hearthsync_core::storage::{Provider, Storage};
+use hearthsync_core::storage::{self, Provider, Storage};
 use hearthsync_net::credentials::Credential;
 use hearthsync_net::files::{FileStore, Layout, Open};
 use hearthsync_net::http::{self, Api, Counting, classify, encode_segment};
@@ -36,6 +36,27 @@ const CHUNK: u64 = 32 * 320 * 1024;
 /// OneDrive's own error statuses: 507 means the OneDrive is full.
 fn graph_errors(status: u16, _body: &str) -> Option<(bool, StorageError)> {
     (status == 507).then(|| (false, StorageError::new(ErrorKind::Full, "OneDrive is full")))
+}
+
+/// A page of a folder's listing.
+#[derive(Deserialize)]
+struct Page {
+    value: Vec<Item>,
+    #[serde(rename = "@odata.nextLink")]
+    next: Option<String>,
+}
+
+/// An entry of a listing: a file has a `file` facet, a folder a `folder` one.
+#[derive(Deserialize)]
+struct Item {
+    name: String,
+    size: Option<u64>,
+    file: Option<serde::de::IgnoredAny>,
+}
+
+/// The files of a listing, with their sizes: a folder under a file's name is never that file.
+fn files(items: Vec<Item>) -> Vec<(String, Option<u64>)> {
+    items.into_iter().filter(|i| i.file.is_some()).map(|i| (i.name, i.size)).collect()
 }
 
 pub struct OneDriveFiles {
@@ -137,34 +158,43 @@ impl FileStore for OneDriveFiles {
     }
 
     fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>> {
-        #[derive(Deserialize)]
-        struct Page {
-            value: Vec<Named>,
-            #[serde(rename = "@odata.nextLink")]
-            next: Option<String>,
-        }
-        #[derive(Deserialize)]
-        struct Named {
-            name: String,
-            size: Option<u64>,
-        }
-        let mut out = Vec::new();
-        let mut url = format!("{}/children?$select=name,size&$top=999", item(dir));
-        loop {
+        let first = format!("{}/children?$select=name,size,file&$top=999", item(dir));
+        let items = storage::list_pages(dir, storage::MAX_LISTED, |next| {
+            let url = next.unwrap_or_else(|| first.clone());
             let Some(response) = self.api.send_opt("listing files", |agent, auth| agent.get(&url).header("Authorization", auth).call())? else {
-                return Ok(out);
+                return Ok((Vec::new(), None));
             };
             let page: Page = response.into_body().read_json()?;
-            out.extend(page.value.into_iter().map(|n| (n.name, n.size)));
-            match page.next {
-                Some(next) => url = next,
-                None => return Ok(out),
-            }
-        }
+            Ok((page.value, page.next))
+        })?;
+        Ok(files(items))
     }
 
     fn delete(&self, path: &str) -> Result<()> {
         self.api.send_opt("deleting", |agent, auth| agent.delete(item(path)).header("Authorization", auth).call())?;
+        Ok(())
+    }
+
+    fn version(&self, path: &str) -> Result<Option<String>> {
+        #[derive(Deserialize)]
+        #[serde(rename_all = "camelCase")]
+        struct Tagged {
+            e_tag: Option<String>,
+            file: Option<serde::de::IgnoredAny>,
+        }
+        let Some(response) = self.api.send_opt("reading a file's version", |agent, auth| {
+            agent.get(format!("{}?$select=eTag,file", item(path))).header("Authorization", auth).call()
+        })?
+        else {
+            return Ok(None);
+        };
+        let tagged: Tagged = response.into_body().read_json()?;
+        Ok(tagged.file.and(tagged.e_tag))
+    }
+
+    fn delete_version(&self, path: &str, version: &str) -> Result<()> {
+        // OneDrive refuses (412) once the file's eTag isn't this one.
+        self.api.send("deleting", |agent, auth| agent.delete(item(path)).header("Authorization", auth).header("If-Match", version).call())?;
         Ok(())
     }
 
@@ -233,5 +263,23 @@ impl Provider for OneDrive {
             Arc::new(Layout(OneDriveFiles { api: Api::new(&OAUTH, graph_errors), folders: Mutex::new(HashSet::new()) }))
         });
         Ok(files.clone())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_in_a_listing_is_never_a_file() {
+        let page: Page = serde_json::from_str(
+            r#"{"value": [
+                {"name": "a.zip", "size": 3, "file": {"mimeType": "application/zip"}},
+                {"name": "b.zip", "size": 0, "folder": {"childCount": 2}}
+            ], "@odata.nextLink": "https://graph.microsoft.com/next"}"#,
+        )
+        .unwrap();
+        assert_eq!(page.next.as_deref(), Some("https://graph.microsoft.com/next"));
+        assert_eq!(files(page.value), [("a.zip".to_string(), Some(3))]);
     }
 }
