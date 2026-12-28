@@ -257,7 +257,7 @@ fn set_game_root(shared: &Shared, path: &str) -> Result<(), String> {
 /// stays on.
 fn set_direction(app: &AppHandle, shared: &Shared, flavour: &str, upload: bool, download: bool) -> Result<(), String> {
     if !upload && !download {
-        return Err("Uploads or downloads must stay enabled. Uncheck the client to stop syncing it.".into());
+        return Err("Uploads or downloads must remain enabled. Uncheck the client to stop syncing it.".into());
     }
     edit_config(shared, |config| {
         if let Some(f) = config.flavours.get_mut(flavour) {

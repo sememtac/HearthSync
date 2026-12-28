@@ -178,7 +178,7 @@ impl App {
             Err(e) => return Err(anyhow::Error::from(e).context(format!("reading {}", path.display())).into()),
         };
         let config: Config =
-            serde_json::from_str(&text).with_context(|| format!("can't read the settings in {}", path.display()))?;
+            serde_json::from_str(&text).with_context(|| format!("cannot read the settings in {}", path.display()))?;
         let provider = make_provider(&config);
         Ok(App { data_dir, config, provider, json })
     }
@@ -186,7 +186,7 @@ impl App {
     /// The storage, signed in and usable, or why not.
     fn storage(&self) -> Res<Arc<dyn hearthsync_core::storage::Storage>> {
         if let Some(reason) = self.provider.unavailable() {
-            return Err(Stop::NotSetUp(format!("can't use {}: {reason}", self.provider.name())));
+            return Err(Stop::NotSetUp(format!("cannot use {}: {reason}", self.provider.name())));
         }
         if self.provider.needs_sign_in() && !self.provider.signed_in() {
             return Err(Stop::NotSetUp(format!("not signed in to {}: run `hearthsync-cli sign-in`", self.provider.name())));
@@ -385,7 +385,7 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
         Outcome::Uploaded { pieces } => (format!("{label}: uploaded ({pieces} changed)"), json!({ "result": "uploaded", "pieces": pieces }), false),
         Outcome::Pulled { from, pieces } => (format!("{label}: downloaded from {from} ({pieces} changed)"), json!({ "result": "downloaded", "from": from, "pieces": pieces }), false),
         Outcome::Claimed { .. } => (format!("{label}: playing here; uploads when WoW quits"), json!({ "result": "claimed" }), false),
-        Outcome::Superseded { by } => (format!("{label}: {by} logged in; this session was kept as a spare copy"), json!({ "result": "superseded", "by": by }), false),
+        Outcome::Superseded { by } => (format!("{label}: {by} logged in. A copy of current session's data was made."), json!({ "result": "superseded", "by": by }), false),
         Outcome::Waiting { reason } => (format!("{label}: waiting: {reason}"), json!({ "result": "waiting", "reason": reason }), true),
         Outcome::Pending { action: Action::UploadSmaller { files, previous }, .. } => (
             format!(
@@ -512,7 +512,7 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
     if what != "backup" && !yes {
         let why = match what {
             "restore" => "overwrites this computer's files (the version it replaces is kept)",
-            "download-instead" => "overwrites this computer's files (its session is kept as a spare copy)",
+            "download-instead" => "overwrites this computer's files (a copy of current session's data is made)",
             _ => "deletes files and cannot be undone",
         };
         return Err(Stop::NotYet(format!("{what} {why}: run again with --yes")));
@@ -542,7 +542,7 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
         }
         "download-instead" => {
             app.engine(&*remote, &flavour)?.keep_remote()?;
-            format!("{label}: downloaded the latest settings; this computer's session was kept as a spare copy")
+            format!("{label}: downloaded latest settings. A copy of current session's data was made.")
         }
         _ => {
             app.engine(&*remote, &flavour)?.remove_uploads()?;
@@ -617,7 +617,7 @@ fn storage(app: &mut App, change: Option<StorageChange>) -> Res<Value> {
         if provider == "folder" {
             let dir = dir.ok_or_else(|| Stop::NotSetUp("folder needs --dir <directory>".into()))?;
             if !dir.is_dir() {
-                return Err(Stop::NotSetUp(format!("{} isn't a directory", dir.display())));
+                return Err(Stop::NotSetUp(format!("{} is not a directory", dir.display())));
             }
             app.config.folder_path = Some(dir);
         }

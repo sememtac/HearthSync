@@ -705,7 +705,7 @@ impl App {
                             self.storage_error = Some(if cfg!(target_os = "macos") {
                                 "iCloud Drive is off on this Mac. Turn it on in System Settings, under your name, iCloud, then choose it again."
                             } else {
-                                "iCloud Drive isn't on this computer. Install iCloud for Windows from the Microsoft Store, sign in and turn on iCloud Drive, then choose it again."
+                                "iCloud Drive is not on this computer. Install iCloud for Windows from the Microsoft Store, sign in and turn on iCloud Drive, then choose it again."
                             }
                             .into());
                             Task::none()

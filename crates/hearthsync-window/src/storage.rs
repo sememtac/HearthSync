@@ -118,7 +118,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
     let account = if state.provider_id == "folder" && state.folder_path.is_none() {
         String::new()
     } else if let Some(why) = &state.unavailable {
-        format!("Can't use {provider}: {why}.")
+        format!("Cannot use {provider}: {why}.")
     } else if !state.needs_sign_in {
         if chosen == "icloud" { "iCloud carries your settings to your other computers.".into() } else { "Your other computers use this same directory.".into() }
     } else if state.signed_in {

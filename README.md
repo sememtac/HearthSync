@@ -88,14 +88,14 @@ notification's button shows when you point at it, or always with HearthSync's no
 
 **Direction.** Each computer chooses which way each client's changes go, with two boxes under the client:
 
-- both ticked (the default): it uploads its changes and downloads the other computers';
-- "Upload changes made on this computer" unticked: it only downloads. Changes made there aren't uploaded (and it
+- both checked (the default): it uploads its changes and downloads the other computers';
+- "Upload changes made on this computer" unchecked: it only downloads. Changes made there aren't uploaded (and it
   doesn't count as playing), and each download replaces them, keeping copies of the replaced files on that
   computer;
-- "Download changes from other computers" unticked: it only uploads. Changes from the other computers aren't
+- "Download changes from other computers" unchecked: it only uploads. Changes from the other computers aren't
   downloaded there; its uploads replace them, and the changes it didn't take are kept as spare copies.
 
-One box always stays ticked.
+One box always stays checked.
 
 ## Command line
 
@@ -141,7 +141,7 @@ refused. Addons run inside WoW's addon sandbox, which has no access to your file
 
 **Linked folders.** HearthSync never follows a link (a symlink, or a junction on Windows) inside what it syncs. An
 addon folder that is a link or holds one, like a developer's working copy linked into AddOns, is left alone on that
-computer as if unticked: it isn't uploaded, a download never replaces it, and your other computers keep their own
+computer as if unchecked: it isn't uploaded, a download never replaces it, and your other computers keep their own
 copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
 `AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
 addons, or settings moved to another drive, say). In a shared directory, a link anywhere in the `HearthSync` folder

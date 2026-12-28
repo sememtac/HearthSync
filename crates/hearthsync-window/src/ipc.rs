@@ -55,10 +55,10 @@ pub async fn request(cmd: &'static str, args: Value) -> Result<Value, String> {
         let mut out = std::io::stdout().lock();
         if writeln!(out, "{line}").and_then(|_| out.flush()).is_err() {
             WAITING.lock().unwrap().remove(&id);
-            return Err("HearthSync isn't running".into());
+            return Err("HearthSync is not running".into());
         }
     }
-    rx.await.unwrap_or_else(|_| Err("HearthSync isn't running".into()))
+    rx.await.unwrap_or_else(|_| Err("HearthSync is not running".into()))
 }
 
 fn replay(dir: &std::path::Path, cmd: &str, args: &Value) -> Result<Value, String> {

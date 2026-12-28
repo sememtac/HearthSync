@@ -34,7 +34,7 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
         Some(sizes) => {
             let size = ticked_size(sizes, f, edit);
             let hint = format!(
-                "About what the ticked settings and addons send, zipped: what a first upload or a backup sends and your storage keeps. On this computer they take up {}.",
+                "About what the checked settings and addons send, zipped: what a first upload or a backup sends and your storage keeps. On this computer they take up {}.",
                 size_text(size.disk)
             );
             row![title, space().width(Length::Fill), tip(text(format!("about {}", size_text(size.packed)), Look::new(13.0, faded(MUTED, !edit.enabled))), hint)]
@@ -64,7 +64,7 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
     let direction = |on: bool, label: &'a str, field: FlavourField, locked: bool| -> Element<'a, Message> {
         let off = dim || locked;
         let check = theme::check(on, text(label, Look::new(14.0, faded(WHITE, off))), (!off).then(|| Message::FlavourToggle(name.to_string(), field)), off);
-        if locked && !dim { tip(check, "One way stays on. To stop syncing this client here, untick it above.") } else { check }
+        if locked && !dim { tip(check, "Uploads or downloads must remain enabled. Uncheck the client above to stop syncing it.") } else { check }
     };
     body = body
         .push(direction(edit.upload, "Upload changes made on this computer", FlavourField::Upload, !edit.download))
@@ -122,8 +122,8 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
     let search = stack![search, container(svg(svg::Handle::from_memory(SEARCH)).width(12).height(12)).padding(Padding { left: 10.0, ..Padding::ZERO }).center_y(Length::Fill)];
     let tools = row![
         container(search).width(Length::Fill),
-        tip(wow_button("Select all", Size::Small, false, Some(Message::AddonsAll(name.to_string(), true))), "Ticks every addon shown: all, or those matching Search"),
-        tip(wow_button("Select none", Size::Small, false, Some(Message::AddonsAll(name.to_string(), false))), "Unticks every addon shown: all, or those matching Search"),
+        tip(wow_button("Select all", Size::Small, false, Some(Message::AddonsAll(name.to_string(), true))), "Checks every addon shown: all, or those matching Search"),
+        tip(wow_button("Select none", Size::Small, false, Some(Message::AddonsAll(name.to_string(), false))), "Unchecks every addon shown: all, or those matching Search"),
     ]
     .spacing(6)
     .align_y(Alignment::Center);

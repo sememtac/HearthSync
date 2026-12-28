@@ -123,7 +123,7 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
     if (s.source.is_some() || has_backup) && !busy {
         detail = detail.push(tip(
             wow_button("Remove", Size::Small, true, Some(Message::AskRemove(name.to_string(), true))),
-            "Delete what's uploaded for this client; its backup stays",
+            "Delete what is uploaded for this client; its backup stays",
         ));
     }
     // A job waiting its turn can be called off too.
@@ -132,7 +132,7 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
     }
 
     let uploaded = rows(&last_upload, Look::new(14.0, WHITE));
-    let uploaded = if s.latest_size.is_some() { tip(uploaded, "The size is what the latest sync takes up in your storage, zipped") } else { uploaded };
+    let uploaded = if s.latest_size.is_some() { tip(uploaded, "Size of zipped latest sync data in your storage") } else { uploaded };
     let mut body = column![head, space().height(2), uploaded, detail];
     if let Some(p) = &s.progress {
         body = body.push(space().height(5)).push(row![container(progress(p)).width(Length::Fill), stop(app, name, s)].spacing(8).align_y(Alignment::Start));

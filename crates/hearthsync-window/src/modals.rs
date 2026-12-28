@@ -131,7 +131,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
         body = body.push(container(scrollable(list).direction(theme::scroll_direction()).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
         if let Some(v) = history.pick.and_then(|i| versions.get(i)) {
             let question = format!(
-                "Load the {} from {} ({})? It replaces this computer's {} settings and addons (they're saved first), and your other computers get it next.",
+                "Load {} from {} ({})? It replaces this computer's {} settings and addons (they are saved first). Changes will be propagated.",
                 kind_name(v.kind).to_lowercase(),
                 v.computer,
                 when::long_date(v.time),
@@ -178,9 +178,9 @@ fn direction<'a>(app: &'a App, flavour: &str, field: crate::FlavourField) -> Ele
         (
             "Stop uploading from this computer?",
             format!(
-                "Changes made on this computer to {label} won't be uploaded. It only downloads what your other computers \
-                 upload, and each download replaces the changes made here (copies of the replaced files stay on this \
-                 computer)."
+                "Changes made on this computer to {label} will not be uploaded. It only downloads what your other \
+                 computers upload, and each download replaces the changes made here (copies of the replaced files \
+                 stay on this computer)."
             ),
             "Download only",
         )
@@ -188,8 +188,8 @@ fn direction<'a>(app: &'a App, flavour: &str, field: crate::FlavourField) -> Ele
         (
             "Stop downloading to this computer?",
             format!(
-                "Changes from your other computers to {label} won't be downloaded here. This computer only uploads: its \
-                 uploads replace them, and the changes it didn't take are kept as spare copies in History."
+                "Changes from your other computers to {label} will not be downloaded here. This computer only \
+                 uploads: its uploads replace them, and a copy of the changes it did not take is kept in History."
             ),
             "Upload only",
         )
@@ -213,12 +213,12 @@ fn remove<'a>(app: &'a App, removing: &'a crate::Removing) -> Element<'a, Messag
             "Remove uploaded files?",
             "Remove",
             format!(
-                "This deletes the latest sync and History of {} from {storage}; the backup stays. Files on your computers stay, and the next sync uploads them again. HearthSync can't undo this.",
+                "This deletes the latest sync and History of {} from {storage}; the backup stays. Files on your computers stay, and the next sync uploads them again. HearthSync cannot undo this.",
                 removing.label
             ),
         )
     } else {
-        ("Remove backup?", "Remove backup", format!("This deletes the {} backup from {storage}. Synced files stay. HearthSync can't undo this.", removing.label))
+        ("Remove backup?", "Remove backup", format!("This deletes the {} backup from {storage}. Synced files stay. HearthSync cannot undo this.", removing.label))
     };
     let body = column![
         theme::modal_title(title),

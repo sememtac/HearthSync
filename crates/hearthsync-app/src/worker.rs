@@ -310,7 +310,7 @@ fn ready(config: &Config, provider: &dyn Provider) -> Result<Arc<dyn Storage>, S
     if provider.needs_sign_in() && !provider.signed_in() {
         return Err(format!("Sign in to {} to sync", provider.name()));
     }
-    provider.storage().map_err(|e| format!("Can't use {}: {e:#}", provider.name()))
+    provider.storage().map_err(|e| format!("Cannot use {}: {e:#}", provider.name()))
 }
 
 /// Starts and ends a worker per synced client (`client`), so each syncs on its own: one client's long upload or backup
