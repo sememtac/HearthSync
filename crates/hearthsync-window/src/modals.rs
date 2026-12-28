@@ -99,7 +99,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
         None => "Loading…".to_string(),
         Some(Err(e)) => e.clone(),
         Some(Ok(h)) if h.versions.is_empty() => "Nothing to go back to yet.".into(),
-        Some(Ok(_)) => "Load an earlier version and sync it with your other computers. This can be undone.".into(),
+        Some(Ok(_)) => "Load an earlier version and sync it everywhere. This can be undone.".into(),
     };
     let mut body = column![theme::modal_title(&format!("{} history", history.label)), space().height(8), text(explain, Look::new(14.0, MUTED)), space().height(12)];
     if let Some(Ok(loaded)) = &history.loaded {
