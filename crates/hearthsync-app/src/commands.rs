@@ -49,8 +49,8 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
             let folder = args.get("folder").and_then(Value::as_str).map(PathBuf::from);
             set_storage(app, shared, &text("provider")?, folder).map(done)
         }
-        "make_backup" => Ok(done(send_msg(app, Msg::Job(Job::Backup, flavour()?)))),
-        "load_backup" => Ok(done(send_msg(app, Msg::Job(Job::Restore, flavour()?)))),
+        "make_backup" => Ok(done(queue(app, shared, Job::Backup, flavour()?))),
+        "load_backup" => Ok(done(queue(app, shared, Job::Restore, flavour()?))),
         "skip_backup_suggestion" => skip_backup_suggestion(app, shared, &flavour()?).map(done),
         "set_folded_sections" => {
             let sections: Vec<String> = serde_json::from_value(args.get("sections").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
@@ -58,14 +58,14 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         }
         "open_page" => open_page(&text("page")?).map(done),
         "remove_uploads" => remove_uploads(app, shared, &flavour()?).map(done),
-        "remove_backup" => Ok(done(send_msg(app, Msg::Job(Job::RemoveBackup, flavour()?)))),
-        "keep_remote" => Ok(done(send_msg(app, Msg::Job(Job::KeepRemote, flavour()?)))),
+        "remove_backup" => Ok(done(queue(app, shared, Job::RemoveBackup, flavour()?))),
+        "keep_remote" => Ok(done(queue(app, shared, Job::KeepRemote, flavour()?))),
         "history" => history(shared, flavour()?),
         "set_history_keep" => {
             let days = args.get("days").and_then(Value::as_u64).ok_or_else(|| format!("{cmd}: no days"))?;
             set_history_keep(shared, flavour()?, u32::try_from(days).unwrap_or(0)).map(done)
         }
-        "restore_version" => Ok(done(send_msg(app, Msg::Job(Job::RestoreVersion(text("id")?), flavour()?)))),
+        "restore_version" => Ok(done(queue(app, shared, Job::RestoreVersion(text("id")?), flavour()?))),
         _ => Err(format!("Unknown command {cmd}")),
     }
 }
@@ -88,6 +88,14 @@ pub fn send_msg(app: &AppHandle, msg: Msg) {
 
 pub fn sync_now(app: &AppHandle) {
     send_msg(app, Msg::SyncNow);
+}
+
+/// Hands a job to the sync worker, shown on the client's card as waiting until it starts: the worker runs one job at
+/// a time, after the sync it may be in the middle of.
+fn queue(app: &AppHandle, shared: &Shared, job: Job, flavour: String) {
+    shared.flavours.lock().unwrap().entry(flavour.clone()).or_default().queued = Some(job.waiting().into());
+    window::push(Push::State);
+    send_msg(app, Msg::Job(job, flavour));
 }
 
 fn get_state(app: &AppHandle, shared: &Shared) -> WindowState {
@@ -286,7 +294,7 @@ fn remove_uploads(app: &AppHandle, shared: &Shared, flavour: &str) -> Result<(),
             f.skip_backup_suggestion = false;
         }
     })?;
-    send_msg(app, Msg::Job(Job::Remove, flavour.to_string()));
+    queue(app, shared, Job::Remove, flavour.to_string());
     Ok(())
 }
 

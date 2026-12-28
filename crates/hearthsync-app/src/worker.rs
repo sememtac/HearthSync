@@ -42,6 +42,20 @@ pub enum Job {
     RestoreVersion(String),
 }
 
+impl Job {
+    /// What the client's card says while the job waits its turn.
+    pub fn waiting(&self) -> &'static str {
+        match self {
+            Job::Backup => "Waiting to back up",
+            Job::Restore => "Waiting to load the backup",
+            Job::Remove => "Waiting to remove the uploaded files",
+            Job::RemoveBackup => "Waiting to remove the backup",
+            Job::KeepRemote => "Waiting to download the latest",
+            Job::RestoreVersion(_) => "Waiting to load that version",
+        }
+    }
+}
+
 impl Shared {
     pub fn provider(&self) -> Arc<dyn Provider> {
         self.provider.read().unwrap().clone()
@@ -235,8 +249,8 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     let mut seen_claims: HashMap<String, i64> = HashMap::new();
     // Clients whose backup suggestion has already opened the window this run.
     let mut suggested: HashSet<String> = HashSet::new();
-    // A job the user asked for, by flavour.
-    let mut job: Option<(Job, String)> = None;
+    // The jobs the user asked for, one per flavour.
+    let mut jobs: BTreeMap<String, Job> = BTreeMap::new();
     // When the storage's location (its directory name, which can change on the web) was last read.
     let mut location_read: Option<Instant> = None;
     // Per client: the failure already announced (so it's announced once), and how long to wait between
@@ -253,19 +267,25 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
     };
 
     loop {
-        let force = match rx.recv_timeout(TICK) {
-            Ok(Msg::SyncNow) => true,
-            Ok(Msg::Approve(flavour)) => {
-                approved.insert(flavour);
-                true
-            }
-            Ok(Msg::Job(kind, flavour)) => {
-                job = Some((kind, flavour));
-                true
-            }
-            Err(RecvTimeoutError::Timeout) => false,
+        let first = match rx.recv_timeout(TICK) {
+            Ok(msg) => Some(msg),
+            Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => return,
         };
+        // Everything asked for during the last pass is taken in this one: a job for each client, say.
+        let mut force = false;
+        for msg in first.into_iter().chain(std::iter::from_fn(|| rx.try_recv().ok())) {
+            force = true;
+            match msg {
+                Msg::SyncNow => {}
+                Msg::Approve(flavour) => {
+                    approved.insert(flavour);
+                }
+                Msg::Job(kind, flavour) => {
+                    jobs.insert(flavour, kind);
+                }
+            }
+        }
         let config = shared.config.lock().unwrap().clone();
         let provider = shared.provider();
         let flavours = config.enabled();
@@ -292,7 +312,7 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             Ok(remote) => remote,
             Err(reason) => {
                 set_status(reason);
-                cancel_job(&mut job, &*ui);
+                cancel_jobs(&mut jobs, &shared, &*ui);
                 continue;
             }
         };
@@ -334,7 +354,12 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                 Action::Download { .. } => ok || !config.ask_before_download,
             };
 
-            if let Some((kind, _)) = job.take_if(|(_, f)| *f == name) {
+            if let Some(kind) = jobs.remove(&name) {
+                // Its turn: the card shows it running rather than waiting.
+                if let Some(status) = shared.flavours.lock().unwrap().get_mut(&name) {
+                    status.queued = None;
+                }
+                ui.changed();
                 shared.busy.store(true, Ordering::SeqCst);
                 let (what, done) = match kind {
                     Job::Backup => ("Couldn't back up", guarded(|| engine.backup()).map(|_| {
@@ -620,19 +645,25 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             ui.changed();
         }
         // A job for a client that isn't synced here (turned off, game directory gone) can't run.
-        cancel_job(&mut job, &*ui);
+        cancel_jobs(&mut jobs, &shared, &*ui);
     }
 }
 
-/// Drops a job the user asked for that can't run now (paused, signed out, client turned off) and says so,
-/// rather than running it later, perhaps against other storage.
-fn cancel_job<U: Ui>(job: &mut Option<(Job, String)>, ui: &U) {
-    if let Some((_, flavour)) = job.take() {
+/// Drops the jobs the user asked for that can't run now (paused, signed out, client turned off) and says so, rather
+/// than running them later, perhaps against other storage.
+fn cancel_jobs<U: Ui>(jobs: &mut BTreeMap<String, Job>, shared: &Shared, ui: &U) {
+    if jobs.is_empty() {
+        return;
+    }
+    for flavour in std::mem::take(jobs).into_keys() {
+        if let Some(status) = shared.flavours.lock().unwrap().get_mut(&flavour) {
+            status.queued = None;
+        }
         ui.notify(
             &format!("HearthSync: {}", flavour_label(&flavour)),
             "Couldn't do that now: syncing is paused, signed out or off for this client.",
         );
-        // The window lets its buttons be pressed again.
-        ui.changed();
     }
+    // The window lets its buttons be pressed again.
+    ui.changed();
 }

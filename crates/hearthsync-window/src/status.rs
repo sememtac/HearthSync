@@ -31,6 +31,12 @@ pub fn portrait(_app: &App) -> Element<'_, Message> {
     container(tip(area, "HearthSync website")).padding(Padding { top: cy - r, left: cx - r, ..Padding::ZERO }).into()
 }
 
+/// A client running a check, upload, download or job, or with a job waiting its turn: nothing more is started on it
+/// meanwhile.
+pub fn busy(s: &FlavourStatus) -> bool {
+    s.progress.is_some() || s.queued.is_some()
+}
+
 /// The clients being synced, with what the worker last saw.
 fn cards(app: &App) -> Vec<(&FlavourView, &FlavourStatus)> {
     let Some(state) = &app.state else { return Vec::new() };
@@ -82,14 +88,15 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         (None, _) => vec!["Nothing uploaded".to_string()],
     };
 
-    let busy = s.progress.is_some();
+    let busy = busy(s);
     let has_backup = s.backup_time.is_some();
     let mut detail = row![].align_y(Alignment::Center).spacing(8);
-    detail = detail.push(if busy {
+    detail = detail.push(if s.progress.is_some() {
         Element::from(space().width(Length::Fill))
     } else {
-        let color = if s.text.starts_with("Couldn't") { theme::ERROR } else { MUTED };
-        container(text(&s.text, Look::new(14.0, color))).padding(Padding { top: 2.0, ..Padding::ZERO }).width(Length::Fill).into()
+        let line = s.queued.as_deref().unwrap_or(&s.text);
+        let color = if line.starts_with("Couldn't") { theme::ERROR } else { MUTED };
+        container(text(line, Look::new(14.0, color))).padding(Padding { top: 2.0, ..Padding::ZERO }).width(Length::Fill).into()
     });
     if !busy {
         detail = detail.push(tip(
@@ -193,7 +200,7 @@ fn approval<'a>(app: &App, name: &str, s: &FlavourStatus) -> Option<Element<'a, 
 /// The backup line at the bottom of a card, or its inline confirmation.
 fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'a, Message> {
     let name = f.name.as_str();
-    let busy = s.progress.is_some();
+    let busy = busy(s);
     let has = s.backup_time.is_some();
     let machine = s.backup_machine.as_deref().unwrap_or("");
     let playing = s.playing_here || s.playing_on.is_some();

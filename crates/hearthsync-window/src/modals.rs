@@ -52,7 +52,7 @@ fn backup(app: &App) -> Option<Element<'_, Message>> {
     let list: Vec<_> = state
         .flavours
         .iter()
-        .filter(|f| f.enabled && f.status.as_ref().is_some_and(|s| s.suggest_backup && s.progress.is_none()))
+        .filter(|f| f.enabled && f.status.as_ref().is_some_and(|s| s.suggest_backup && !crate::status::busy(s)))
         .collect();
     if list.is_empty() {
         return None;

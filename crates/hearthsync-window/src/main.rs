@@ -527,6 +527,8 @@ impl App {
                     for f in &mut state.flavours {
                         if let Some(g) = fresh.flavours.iter().find(|g| g.name == f.name) {
                             f.status = g.status.clone();
+                            // As saved: a client turned on with Save gets its card (unsaved ticks are the edits').
+                            f.enabled = g.enabled;
                         }
                     }
                     state.status = fresh.status;
@@ -841,7 +843,9 @@ impl App {
                 self.saved = true;
                 self.saved_count += 1;
                 let count = self.saved_count;
-                return Task::perform(sleep(Duration::from_secs(2)), move |_| Message::HideSaved(count));
+                // The cards follow what was saved: a client just turned on shows, one turned off goes.
+                let refresh = Task::perform(ipc::call::<WindowState>("get_state", Value::Null), Message::Refreshed);
+                return Task::batch([refresh, Task::perform(sleep(Duration::from_secs(2)), move |_| Message::HideSaved(count))]);
             }
             Message::Saved(Err(_)) => {}
             Message::HideSaved(count) => {

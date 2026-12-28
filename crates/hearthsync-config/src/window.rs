@@ -143,6 +143,9 @@ pub struct FlavourStatus {
     pub backup_size: Option<u64>,
     /// Nothing is on Drive for this client yet: the window suggests a backup before the first upload.
     pub suggest_backup: bool,
+    /// A job asked for in the window, waiting its turn (the worker runs one at a time): what the card says meanwhile.
+    #[serde(default)]
+    pub queued: Option<String>,
 }
 
 /// The window's Save: what `save_settings` takes.
