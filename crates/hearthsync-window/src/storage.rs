@@ -163,9 +163,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
                         .spacing(8)
                         .align_y(Alignment::Center),
                     )
-                    .push(space().height(2))
-                    .push(text("Rename only once every computer runs HearthSync 0.3.3 or later.", Look::new(13.0, MUTED)))
-                    .push(space().height(8));
+                    .push(space().height(6));
             }
         }
         if let Some(e) = &app.folder_error {

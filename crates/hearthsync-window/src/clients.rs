@@ -29,15 +29,15 @@ fn flavour<'a>(app: &'a App, f: &'a FlavourView) -> Element<'a, Message> {
     }
     title = title.push(text(label, Look::new(15.0, GOLD)));
     let title = theme::check(edit.enabled, title, Some(Message::FlavourToggle(name.to_string(), FlavourField::Enabled)), false);
-    // About what it sends, as ticked below (it follows the ticks).
+    // About what it sends ("~"), as ticked below (it follows the ticks).
     let title: Element<'a, Message> = match app.client_sizes.get(name) {
         Some(sizes) => {
             let size = ticked_size(sizes, f, edit);
             let hint = format!(
-                "About what the checked settings and addons send, zipped: what a first upload or a backup sends and your storage keeps. On this computer they take up {}.",
+                "Estimated zipped size of the checked settings and addons: what a first upload or a backup sends and your storage keeps. On this computer they take up {}.",
                 size_text(size.disk)
             );
-            row![title, space().width(Length::Fill), tip(text(format!("about {}", size_text(size.packed)), Look::new(13.0, faded(MUTED, !edit.enabled))), hint)]
+            row![title, space().width(Length::Fill), tip(text(format!("~{}", size_text(size.packed)), Look::new(13.0, faded(MUTED, !edit.enabled))), hint)]
                 .align_y(Alignment::Center)
                 .into()
         }
@@ -89,7 +89,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
     let name = f.name.as_str();
     let synced = f.addons.iter().filter(|a| !edit.excluded.contains(*a) && !f.linked.contains(*a)).count();
     let sizes = app.client_sizes.get(name);
-    let size = sizes.map(|s| format!(", about {}", size_text(ticked_addons_size(s, f, edit).packed))).unwrap_or_default();
+    let size = sizes.map(|s| format!(", ~{}", size_text(ticked_addons_size(s, f, edit).packed))).unwrap_or_default();
     let summary = row![
         text(format!("Choose addons ({synced} of {} synced{size})", f.addons.len()), Look::inherit(14.0)),
         space().width(Length::Fill),
@@ -153,7 +153,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
         };
         let hint = match sizes.and_then(|s| s.addons.get(addon)) {
             _ if linked => format!("{addon}: a linked folder. HearthSync leaves it alone on this computer."),
-            Some(size) => format!("{addon} · about {} zipped, {} on this computer", size_text(size.packed), size_text(size.disk)),
+            Some(size) => format!("{addon} · ~{} zipped, {} on this computer", size_text(size.packed), size_text(size.disk)),
             None => addon.clone(),
         };
         tip(container(check).padding(Padding { top: 2.0, bottom: 2.0, ..Padding::ZERO }), hint)
