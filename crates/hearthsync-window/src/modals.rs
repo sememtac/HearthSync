@@ -99,7 +99,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
         None => "Loading…".to_string(),
         Some(Err(e)) => e.clone(),
         Some(Ok(h)) if h.versions.is_empty() => "Nothing to go back to yet.".into(),
-        Some(Ok(_)) => "Load any of these onto this computer; your other computers follow. The version it replaces is kept, so this can be undone.".into(),
+        Some(Ok(_)) => "Load an earlier version and sync it with your other computers. This can be undone.".into(),
     };
     let mut body = column![theme::modal_title(&format!("{} history", history.label)), space().height(8), text(explain, Look::new(14.0, MUTED)), space().height(12)];
     if let Some(Ok(loaded)) = &history.loaded {
@@ -158,7 +158,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
             let length = row![text("Keep History for", Look::new(14.0, WHITE)), keep(KEEP_WEEK, "1 week"), keep(KEEP_MONTH, "1 month")]
                 .spacing(16)
                 .align_y(Alignment::Center);
-            let mut notes = vec!["Same on all your computers. Versions older than this go after the next upload.".to_string()];
+            let mut notes = vec!["History is shared by all your computers. Versions older than this are removed after the next upload.".to_string()];
             if let Some(total) = loaded.total {
                 notes.push(format!("{} takes up {} in your storage.", history.label, size_text(total)));
             }
