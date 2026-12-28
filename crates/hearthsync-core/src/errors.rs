@@ -19,6 +19,8 @@ pub enum ErrorKind {
     NotFound,
     /// A file the app wrote can't be read back (damaged or from an unknown version).
     Damaged,
+    /// The user stopped it (`cancel`).
+    Cancelled,
     Other,
 }
 
@@ -43,6 +45,7 @@ impl fmt::Display for StorageError {
             ErrorKind::Busy => "The storage is busy",
             ErrorKind::NotFound => "Not found",
             ErrorKind::Damaged => "A sync file is damaged",
+            ErrorKind::Cancelled => "Cancelled",
             ErrorKind::Other => "Storage error",
         };
         if self.detail.is_empty() { write!(f, "{what}") } else { write!(f, "{what}: {}", self.detail) }

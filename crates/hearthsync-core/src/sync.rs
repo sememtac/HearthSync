@@ -6,8 +6,9 @@
 //! Each machine chooses what it syncs (settings, addons, addons left out). What a machine doesn't sync it
 //! neither downloads nor drops from the head, so the other machines keep getting it.
 
+use crate::cancel;
 use crate::errors::{ErrorKind, StorageError, kind_of};
-use crate::storage;
+use crate::storage::{self, Storage};
 use crate::pieces::{self, HashCache, SETTINGS, now};
 use crate::game;
 use anyhow::{Context, Result, bail};
@@ -617,11 +618,10 @@ impl<R: Remote> Engine<R> {
         pieces::recover_interrupted(&self.flavour_dir)?;
         let cache_path = self.data_file("hashes.json");
         let mut cache = HashCache::load(&cache_path);
-        let mut keys = vec![SETTINGS.to_string()];
-        keys.extend(game::addon_folders(&self.flavour_dir)?.iter().map(|n| pieces::addon_key(n)));
-        let keys: Vec<String> = keys.into_iter().filter(|k| self.syncs(k)).collect();
+        let keys = self.synced_keys()?;
         let mut out = BTreeMap::new();
         for (i, key) in keys.iter().enumerate() {
+            cancel::check()?;
             self.report(Step::Checking, i + 1, keys.len(), key, 0, 0);
             if let Some(hash) = cache.piece_hash(&self.flavour_dir, key)? {
                 out.insert(key.clone(), hash);
@@ -629,6 +629,38 @@ impl<R: Remote> Engine<R> {
         }
         cache.save(&cache_path)?;
         Ok(out)
+    }
+
+    /// The pieces this computer syncs: the settings and each ticked addon.
+    fn synced_keys(&self) -> Result<Vec<String>> {
+        let mut keys = vec![SETTINGS.to_string()];
+        keys.extend(game::addon_folders(&self.flavour_dir)?.iter().map(|n| pieces::addon_key(n)));
+        Ok(keys.into_iter().filter(|k| self.syncs(k)).collect())
+    }
+
+    /// What this computer's files take up unpacked: those of `names` (pieces as `Outcome::Pending` names them:
+    /// "settings", an addon's folder), or all it syncs. An upload or backup packs them smaller: it sends at most this.
+    pub fn files_size(&self, names: Option<&[String]>) -> Result<u64> {
+        let keys = match names {
+            Some(names) => names.iter().map(|n| if n == SETTINGS { n.clone() } else { pieces::addon_key(n) }).collect(),
+            None => self.synced_keys()?,
+        };
+        let mut total = 0;
+        for key in keys {
+            cancel::check()?;
+            for (_, path) in pieces::files(&self.flavour_dir, &key)? {
+                total += fs::symlink_metadata(&path).map_or(0, |m| m.len());
+            }
+        }
+        Ok(total)
+    }
+
+    /// What downloading the latest sync's pieces of `names` takes: their packed sizes in the storage, where known.
+    pub fn download_size(&self, names: &[String]) -> Result<Option<u64>> {
+        let Some(latest) = self.remote.head(&self.flavour)?.sync else { return Ok(None) };
+        let sizes = self.remote.piece_sizes(&self.flavour)?;
+        let keys = names.iter().map(|n| if n == SETTINGS { n.clone() } else { pieces::addon_key(n) });
+        Ok(keys.filter_map(|key| latest.pieces.get(&key)).map(|hash| sizes.get(hash).copied()).sum())
     }
 
     /// The sync this machine would upload: its own pieces, minus ones deleted here since the last sync, plus
@@ -651,6 +683,7 @@ impl<R: Remote> Engine<R> {
         let todo: Vec<(&String, &String)> =
             wanted.iter().filter(|(key, hash)| !have.contains(*hash) && local.get(*key) == Some(*hash)).collect();
         for (i, (key, hash)) in todo.iter().enumerate() {
+            cancel::check()?;
             self.report(Step::Uploading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("piece.zip")?;
             // What goes out is what was packed: a file that changed since the scan (an addon updating meanwhile)
@@ -691,6 +724,7 @@ impl<R: Remote> Engine<R> {
     /// (`heal`): only the copy read, though, never one put back meanwhile. This download fails either way, saying
     /// whether the damaged copy went.
     fn fetch(&self, key: &str, hash: &str, file: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        cancel::check()?;
         let copy = self.remote.get_piece(&self.flavour, hash, file, bytes)?;
         let checked = pieces::verify(file, key, hash);
         if !checked.as_ref().is_err_and(|e| kind_of(e) == ErrorKind::Damaged) {
@@ -1391,6 +1425,29 @@ impl<R: Remote> Engine<R> {
         }
         fs::create_dir_all(&self.data_dir)?;
         fs::write(&record, serde_json::to_vec(&still_unused)?)?;
+        Ok(())
+    }
+}
+
+impl<S: Storage + ?Sized> Engine<&S> {
+    /// Deletes what's uploaded for the client: the latest sync, its earlier uploads and spare copies, and the pieces only
+    /// they use. The backup stays, with its pieces; with no backup the client's whole folder goes, in one step. Files on
+    /// computers stay (an upload from any of them starts the client again).
+    pub fn remove_uploads(&self) -> Result<()> {
+        let Some(backup) = self.remote.get_backup(&self.flavour)? else {
+            return self.remote.delete_flavour(&self.flavour);
+        };
+        // The head first: no computer then reaches for the pieces going below.
+        self.remote.put_head(&self.flavour, &Head::default())?;
+        for (name, _) in self.remote.list_superseded_for_cleanup(&self.flavour)? {
+            self.remote.delete_superseded(&self.flavour, &name)?;
+        }
+        let kept: BTreeSet<&String> = backup.pieces.values().collect();
+        for hash in self.remote.list_pieces(&self.flavour)? {
+            if !kept.contains(&hash) {
+                self.remote.delete_piece(&self.flavour, &hash)?;
+            }
+        }
         Ok(())
     }
 }

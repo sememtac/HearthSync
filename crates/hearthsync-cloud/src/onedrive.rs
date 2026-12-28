@@ -99,6 +99,7 @@ impl OneDriveFiles {
         let mut offset = 0u64;
         let mut buf = vec![0u8; CHUNK as usize];
         while offset < len {
+            hearthsync_core::cancel::check()?;
             let size = CHUNK.min(len - offset) as usize;
             reader.read_exact(&mut buf[..size])?;
             let end = offset + size as u64 - 1;

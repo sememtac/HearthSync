@@ -4,8 +4,9 @@
 //! tray: which computer has the latest settings, who is playing, and what is waiting for the user's OK.
 
 use crate::asking::Ask;
-use hearthsync_config::window::{FlavourStatus, changes_summary, progress_line, status_line};
+use hearthsync_config::window::{FlavourStatus, changes_summary, progress_line, size_text, status_line};
 use hearthsync_config::{Config, flavour_label};
+use hearthsync_core::cancel;
 use hearthsync_core::errors::{self, ErrorKind};
 use hearthsync_core::game;
 use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, Outcome, Progress, ProgressFn, Remote, Step, SyncState};
@@ -55,6 +56,18 @@ impl Job {
             Job::RestoreVersion(_) => "Waiting to load that version",
         }
     }
+
+    /// What the client's card says once the job was cancelled.
+    pub fn cancelled(&self) -> &'static str {
+        match self {
+            Job::Backup => "Backup cancelled",
+            Job::Restore => "Loading the backup cancelled",
+            Job::Remove => "Removing the uploaded files cancelled",
+            Job::RemoveBackup => "Removing the backup cancelled",
+            Job::KeepRemote => "Download cancelled",
+            Job::RestoreVersion(_) => "Loading that version cancelled",
+        }
+    }
 }
 
 impl Shared {
@@ -77,6 +90,8 @@ pub struct Shared {
     pub sync_lock: SyncLock,
     /// Why nothing syncs (paused, signed out...), when that's so: every client's status.
     pub blocked: Mutex<Option<String>>,
+    /// Each client's cancel request (the window's Cancel), seen by its worker's syncs (`cancel::scope`).
+    pub cancels: Mutex<HashMap<String, Arc<AtomicBool>>>,
     /// Where the storage keeps the files, as the user knows it (the Drive folder's current name).
     pub location: Mutex<Option<String>>,
     /// Each client's linked addon folders, with when they were worked out (`commands::linked_addons`).
@@ -158,6 +173,11 @@ fn guarded<T>(call: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
     })
 }
 
+/// Runs an engine call as `guarded` does, stoppable by the client's Cancel (`request`).
+fn cancellable<T>(request: &Arc<AtomicBool>, call: impl FnOnce() -> anyhow::Result<T>) -> anyhow::Result<T> {
+    cancel::scope(request, || guarded(call))
+}
+
 fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
     let name = provider.name();
     match errors::kind_of(e) {
@@ -181,6 +201,7 @@ fn describe(e: &anyhow::Error, what: &str, provider: &dyn Provider) -> Failure {
             notify: Some(format!("{what}: a sync file on {name} is damaged. {e:#}")),
             back_off: true,
         },
+        ErrorKind::Cancelled => Failure { text: "Cancelled".into(), notify: None, back_off: false },
         ErrorKind::NotFound | ErrorKind::Other => {
             Failure { text: format!("{what}: {e:#}"), notify: Some(format!("{what}: {e:#}")), back_off: false }
         }
@@ -407,6 +428,12 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     let mut last_scan: Option<Instant> = None;
     // Since when syncs have failed as busy (waiting for files to arrive, say).
     let mut busy_since: Option<Instant> = None;
+    // The user's Cancel for what this worker runs, and whether one stopped a sync: then nothing syncs by itself until
+    // Sync now, a job, or WoW starting or quitting.
+    let request = shared.cancels.lock().unwrap().entry(name.clone()).or_default().clone();
+    let mut held = false;
+    // What this computer's synced files take up, worked out again at most once a scan (or on Sync now).
+    let mut files_size: Option<(Instant, u64)> = None;
     let set_status = |text: String| {
         ui.status(&text);
         *shared.status.lock().unwrap() = text;
@@ -447,6 +474,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
         let me = config.machine.name.clone();
         let now_running = game::wow_running(&dir);
         let was_running = std::mem::replace(&mut running, now_running);
+        if force || now_running != was_running {
+            held = false;
+        }
         let due = force || last_idle.is_none_or(|t| t.elapsed() >= wait.unwrap_or(IDLE_EVERY));
         let engine = Engine {
             remote: &*remote,
@@ -473,33 +503,40 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             }
             ui.changed();
             let syncing = Syncing::start(&shared.busy);
+            let cancelled = kind.cancelled();
+            // Not cleared first: a Cancel pressed while the job waited stops it at once.
             let (what, done) = match kind {
-                Job::Backup => ("Couldn't back up", guarded(|| engine.backup()).map(|_| {
+                Job::Backup => ("Couldn't back up", cancellable(&request, || engine.backup()).map(|_| {
                     ("Backed up".to_string(), "Backed up this computer's files.".to_string())
                 })),
-                Job::Restore => ("Couldn't load the backup", guarded(|| engine.restore()).map(|b| {
+                Job::Restore => ("Couldn't load the backup", cancellable(&request, || engine.restore()).map(|b| {
                     let from = b.machine.name;
                     (format!("Loaded the backup from {from}"), format!("Loaded the backup from {from}. Your other computers get it next."))
                 })),
-                Job::Remove => ("Couldn't remove the files", remote.delete_flavour(&name).map(|()| {
-                    // The storage is empty for this client again: the backup popup may come back.
+                Job::Remove => ("Couldn't remove the files", cancellable(&request, || engine.remove_uploads()).map(|()| {
+                    // The storage may be empty for this client again: the backup popup may come back.
                     suggested = false;
                     ("Uploaded files removed".to_string(), format!("Removed the uploaded files from {}.", provider.name()))
                 })),
-                Job::RestoreVersion(id) => ("Couldn't load that version", guarded(|| engine.restore_version(&id)).map(|v| {
+                Job::RestoreVersion(id) => ("Couldn't load that version", cancellable(&request, || engine.restore_version(&id)).map(|v| {
                     (format!("Loaded the version from {}", v.computer), format!("Loaded the version from {}. Your other computers get it next.", v.computer))
                 })),
-                Job::KeepRemote => ("Couldn't download the latest", guarded(|| engine.keep_remote()).map(|_| {
+                Job::KeepRemote => ("Couldn't download the latest", cancellable(&request, || engine.keep_remote()).map(|_| {
                     ("Downloaded the latest".to_string(), "Downloaded the latest settings; this computer's session was kept as a spare copy.".to_string())
                 })),
-                Job::RemoveBackup => ("Couldn't remove the backup", guarded(|| engine.remove_backup()).map(|()| {
+                Job::RemoveBackup => ("Couldn't remove the backup", cancellable(&request, || engine.remove_backup()).map(|()| {
                     ("Backup removed".to_string(), format!("Removed the backup from {}.", provider.name()))
                 })),
             };
             drop(syncing);
+            let stopped = request.swap(false, Ordering::SeqCst) && done.is_err();
             // Asked for by the user just now, so always say what happened; then show the client afresh.
             let mut status = FlavourStatus { label: label.clone(), ..Default::default() };
             status.text = match done {
+                Err(_) if stopped => {
+                    held = true;
+                    cancelled.to_string()
+                }
                 Ok((text, notice)) => {
                     ui.notify(&title, &notice);
                     text
@@ -538,9 +575,14 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 && engine.backup_info().is_ok_and(|b| b.is_none());
             if empty {
                 last_idle = Some(Instant::now());
+                if force || files_size.is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY) {
+                    files_size = cancellable(&request, || engine.files_size(None)).ok().map(|size| (Instant::now(), size));
+                }
                 let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
                 status.label = label.clone();
                 status.progress = None;
+                status.cancelling = false;
+                status.files_size = files_size.map(|(_, size)| size);
                 status.suggest_backup = true;
                 let place = provider.place();
                 status.text = format!("No files found {place}");
@@ -555,16 +597,18 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             }
         }
 
+        // A Cancel pressed when nothing ran isn't this sync's.
+        request.store(false, Ordering::SeqCst);
         let syncing = Syncing::start(&shared.busy);
         let result = if now_running && !was_running {
-            Some(guarded(|| engine.launch()))
+            Some(cancellable(&request, || engine.launch()))
         } else if now_running && force {
             // Uploads turned off or on while WoW runs (or Sync now): the session follows, and so does the status.
-            match guarded(|| engine.while_playing()).transpose() {
+            match cancellable(&request, || engine.while_playing()).transpose() {
                 Some(result) => Some(result),
                 None => continue,
             }
-        } else if !now_running && (was_running || due) {
+        } else if !now_running && (was_running || due) && !held {
             last_idle = Some(Instant::now());
             let scan_due =
                 force || was_running || announced_error.is_some() || wait.is_some() || last_scan.is_none_or(|t| t.elapsed() >= SCAN_EVERY);
@@ -573,20 +617,26 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 None
             } else {
                 last_scan = Some(Instant::now());
-                Some(guarded(|| engine.idle_with(allow)))
+                Some(cancellable(&request, || engine.idle_with(allow)))
             }
         } else {
             continue;
         };
         drop(syncing);
+        let stopped = request.swap(false, Ordering::SeqCst) && matches!(result, Some(Err(_)));
 
         let mut status = shared.flavours.lock().unwrap().get(&name).cloned().unwrap_or_default();
         status.label = label.clone();
         status.progress = None;
+        status.cancelling = false;
         status.suggest_backup = false;
         let checked = result.is_some();
         match result {
             None => {}
+            Some(Err(_)) if stopped => {
+                held = true;
+                status.text = "Sync cancelled. Sync now starts it again".into();
+            }
             Some(Ok(outcome)) => {
                 announced_error = None;
                 busy_since = None;
@@ -602,6 +652,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                     status.pending_download = None;
                     status.pending_smaller = None;
                     status.pending_changes = Vec::new();
+                    status.pending_size = None;
                 }
                 status.text = match outcome {
                     Outcome::UpToDate => "Up to date".into(),
@@ -631,8 +682,18 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                         format!("Downloaded from {from}")
                     }
                     Outcome::Pending { action, changes } => {
+                        status.pending_size = match &action {
+                            Action::Upload => cancellable(&request, || engine.files_size(Some(&changes))).ok(),
+                            Action::Download { .. } => guarded(|| engine.download_size(&changes)).ok().flatten(),
+                            Action::UploadSmaller { .. } => None,
+                        };
+                        let size = match status.pending_size {
+                            Some(bytes) if action == Action::Upload => format!(", up to {}", size_text(bytes)),
+                            Some(bytes) => format!(", {}", size_text(bytes)),
+                            None => String::new(),
+                        };
                         let summary = changes_summary(&changes);
-                        let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
+                        let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}{size}.") };
                         status.pending_changes = changes;
                         let (key, body, text, what) = match &action {
                             Action::Upload => (
@@ -701,6 +762,12 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
         let head = if checked { engine.remote.head(&name).ok() } else { head };
         // The backup changes only by request (here or on another computer): refreshed with each full check, with what it
         // and the latest sync take up in the storage.
+        if force || checked {
+            if force || files_size.is_none_or(|(at, _)| at.elapsed() >= SCAN_EVERY) {
+                files_size = cancellable(&request, || engine.files_size(None)).ok().map(|size| (Instant::now(), size));
+            }
+            status.files_size = files_size.map(|(_, size)| size);
+        }
         if (force || checked)
             && let Ok(backup) = engine.backup_info()
         {
@@ -787,6 +854,88 @@ mod tests {
     }
 
     #[test]
+    fn a_cancelled_backup_stops_and_the_client_waits_for_sync_now() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (shared, storage) = one_client(&tmp);
+        let (notices_tx, _notices) = channel();
+        let (release, release_rx) = channel();
+        let held = Arc::new(AtomicBool::new(false));
+        let ui = Watch { notices: Mutex::new(notices_tx), hold: "Classic: uploading", held: held.clone(), release: Mutex::new(release_rx) };
+        let (tx, rx) = channel();
+        let worker_shared = shared.clone();
+        std::thread::spawn(move || run(worker_shared, rx, ui));
+        tx.send(Msg::Job(Job::Backup, "_classic_".into())).unwrap();
+
+        // Cancel pressed while the backup uploads.
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !held.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "the backup never started uploading");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shared.cancels.lock().unwrap()["_classic_"].store(true, Ordering::SeqCst);
+        release.send(()).unwrap();
+        let text = || shared.flavours.lock().unwrap().get("_classic_").map(|s| s.text.clone()).unwrap_or_default();
+        while text() != "Backup cancelled" {
+            assert!(Instant::now() < deadline, "the backup wasn't cancelled: {}", text());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let remote = hearthsync_core::folder::FolderRemote(storage.join("HearthSync"));
+        assert!(remote.get_backup("_classic_").unwrap().is_none());
+
+        // Left alone: no upload starts by itself (the next pass is due within a tick)...
+        std::thread::sleep(TICK + Duration::from_secs(2));
+        assert!(remote.head("_classic_").unwrap().sync.is_none(), "a sync started after the Cancel");
+        // ...until Sync now.
+        tx.send(Msg::SyncNow).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while remote.head("_classic_").unwrap().sync.is_none() {
+            assert!(Instant::now() < deadline, "Sync now didn't sync");
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+
+    /// A storage folder and one synced client (Classic) with a few files, as the workers see them.
+    fn one_client(tmp: &tempfile::TempDir) -> (Arc<Shared>, PathBuf) {
+        let game = tmp.path().join("game");
+        for (rel, text) in [
+            ("WTF/Account/ME/SavedVariables/A.lua", "a = 1"),
+            ("Interface/AddOns/A/A.toc", "## Title: A"),
+            ("Interface/AddOns/B/B.toc", "## Title: B"),
+        ] {
+            let path = game.join("_classic_").join(rel);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, text).unwrap();
+        }
+        let storage = tmp.path().join("storage");
+        std::fs::create_dir_all(&storage).unwrap();
+        let client = serde_json::json!({ "enabled": true, "options": Options::default(), "skip_backup_suggestion": true });
+        let config: Config = serde_json::from_value(serde_json::json!({
+            "machine": { "id": "id-PC", "name": "PC" },
+            "game_root": game,
+            "flavours": { "_classic_": client },
+            "provider": "folder",
+            "folder_path": storage,
+        }))
+        .unwrap();
+        let provider: Arc<dyn Provider> = Arc::new(SyncedFolder::new(Some(storage.clone())));
+        let shared = Arc::new(Shared {
+            provider: std::sync::RwLock::new(provider),
+            config: Mutex::new(config),
+            config_path: tmp.path().join("config.json"),
+            data_dir: tmp.path().join("data"),
+            status: Mutex::default(),
+            flavours: Mutex::default(),
+            busy: AtomicUsize::default(),
+            sync_lock: SyncLock::default(),
+            blocked: Mutex::default(),
+            cancels: Mutex::default(),
+            location: Mutex::default(),
+            linked: Mutex::default(),
+        });
+        (shared, storage)
+    }
+
+    #[test]
     fn clients_sync_at_the_same_time() {
         let tmp = tempfile::TempDir::new().unwrap();
         let game = tmp.path().join("game");
@@ -823,6 +972,7 @@ mod tests {
             busy: AtomicUsize::default(),
             sync_lock: SyncLock::default(),
             blocked: Mutex::default(),
+            cancels: Mutex::default(),
             location: Mutex::default(),
             linked: Mutex::default(),
         });

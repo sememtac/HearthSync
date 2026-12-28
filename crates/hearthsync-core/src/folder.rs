@@ -17,6 +17,7 @@
 //! there (planted, or carried over by a sync program) is refused rather than followed, records are read through a
 //! size cap, and files are only ever written as new ones, under names nobody can guess, then renamed into place.
 
+use crate::cancel;
 use crate::errors::{ErrorKind, StorageError};
 use crate::newfile;
 use crate::storage::{self, Provider, Storage};
@@ -294,7 +295,7 @@ impl Remote for FolderRemote {
         // The file opened is what's read, whatever is put under its name meanwhile.
         let copy = identity(&from.metadata().map_err(|e| read_error(&src, e))?);
         let n = storage::download_bounded(dest, storage::MAX_PIECE_BYTES, |to| {
-            std::io::copy(&mut from, to).map_err(|e| read_error(&src, e))
+            std::io::copy(&mut cancel::Reader(&mut from), to).map_err(|e| cancel::or_cancelled(read_error(&src, e)))
         })?;
         bytes(n, n);
         Ok(PieceCopy(Some(copy)))
@@ -303,8 +304,8 @@ impl Remote for FolderRemote {
         let dir = self.made_dir(flavour, "pieces")?;
         let name = format!("{hash}.zip");
         clear_squatter(&dir.join(&name))?;
-        let mut from = fs::File::open(src)?;
-        let n = write_file(&dir, &name, |to| Ok(std::io::copy(&mut from, to)?))?;
+        let mut from = cancel::Reader(fs::File::open(src)?);
+        let n = write_file(&dir, &name, |to| Ok(std::io::copy(&mut from, to)?)).map_err(cancel::or_cancelled)?;
         bytes(n, n);
         Ok(())
     }

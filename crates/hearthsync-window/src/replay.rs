@@ -8,7 +8,7 @@
 //!   `confirm <flavour> make|load`, `remove <flavour> all|backup`, `addons <flavour>`, `filter <flavour> <text>`,
 //!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`, `sync`, `backup <flavour>`, `confirm-yes`,
 //!   `approve <flavour>`, `upload <flavour>` / `download <flavour>` (its Upload / Download tick), `direction-yes`,
-//!   `select <flavour>` (click its card),
+//!   `select <flavour>` (click its card), `cancel <flavour>` (its Cancel),
 //!   `hold-frame` (no new frames: resizing shows how the last one fits).
 //! - `wait-status <text>` waits (up to a minute) for the header's status line to contain the text.
 
@@ -87,6 +87,7 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "sync" => then(app, Message::SyncNow),
         "backup" => then(app, Message::Ask(rest, Confirm::Make)),
         "select" => then(app, Message::Select(rest)),
+        "cancel" => then(app, Message::Cancel(rest)),
         "confirm-yes" => then(app, Message::ConfirmYes),
         "approve" => then(app, Message::Approve(rest)),
         "upload" => then(app, Message::FlavourToggle(rest, crate::FlavourField::Upload)),

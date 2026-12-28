@@ -1,4 +1,6 @@
 use anyhow::Result;
+use hearthsync_core::cancel;
+use hearthsync_core::errors::{ErrorKind, kind_of};
 use hearthsync_core::pieces;
 use hearthsync_core::sync::{
     Action, Engine, FolderRemote, Head, HistoryLength, Machine, Options, Outcome, PieceCopy, Remote, SyncState,
@@ -1425,4 +1427,86 @@ fn a_damaged_copy_that_cant_be_removed_says_so() {
     assert_eq!(hearthsync_core::errors::kind_of(&err), hearthsync_core::errors::ErrorKind::Damaged);
     assert!(format!("{err:#}").contains(&format!("remove _forever_/pieces/{settings}.zip by hand")), "{err:#}");
     assert_eq!(fs::read_to_string(&piece).unwrap(), "not the piece");
+}
+
+/// `e`'s client on the storage `remote` (an engine that can also delete the client's folder).
+fn on<'a>(remote: &'a FolderRemote, e: &Engine<FolderRemote>) -> Engine<&'a FolderRemote> {
+    Engine {
+        remote,
+        flavour: e.flavour.clone(),
+        flavour_dir: e.flavour_dir.clone(),
+        data_dir: e.data_dir.clone(),
+        me: e.me.clone(),
+        options: e.options.clone(),
+        progress: None,
+        gc_grace: e.gc_grace,
+    }
+}
+
+#[test]
+fn removing_the_uploads_keeps_the_backup() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let backup = pc.backup().unwrap();
+    // A newer upload: the one before is kept in History, and the new settings piece isn't the backup's.
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    assert!(!remote.list_superseded("_forever_").unwrap().is_empty());
+
+    on(&remote, &pc).remove_uploads().unwrap();
+    assert_eq!(remote.head("_forever_").unwrap(), Head::default());
+    assert!(remote.list_superseded("_forever_").unwrap().is_empty());
+    assert_eq!(remote.list_pieces("_forever_").unwrap(), backup.pieces.values().cloned().collect::<BTreeSet<_>>());
+    assert_eq!(remote.get_backup("_forever_").unwrap(), Some(backup));
+    // The backup still loads.
+    mac.restore().unwrap();
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 1"));
+
+    // With no backup, the client's folder goes whole.
+    remote.delete_backup("_forever_").unwrap();
+    on(&remote, &pc).remove_uploads().unwrap();
+    assert!(!w.remote().join("_forever_").exists());
+}
+
+#[test]
+fn a_cancelled_backup_stops_and_leaves_no_backup() {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    write(&pc.flavour_dir, "Interface/AddOns/Big/Big.toc", "## Title: Big");
+    write(&pc.flavour_dir, "Interface/AddOns/Big/Big.lua", &"x".repeat(10_000));
+    let request = Arc::new(AtomicBool::new(false));
+    let stop = request.clone();
+    // Cancel pressed as the new piece starts going up.
+    let pc = Engine { progress: Some(Arc::new(move |p: &Progress| if p.step == Step::Uploading { stop.store(true, Ordering::SeqCst) })), ..pc };
+    let pieces_before = w.piece_count();
+    let err = cancel::scope(&request, || pc.backup()).unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Cancelled);
+    let remote = FolderRemote(w.remote());
+    assert!(remote.get_backup("_forever_").unwrap().is_none(), "no backup half made");
+    assert_eq!(w.piece_count(), pieces_before, "the piece cut off isn't in the storage");
+    // Asked again, without a Cancel, it backs up.
+    request.store(false, Ordering::SeqCst);
+    let pc = Engine { progress: None, ..pc };
+    pc.backup().unwrap();
+    assert!(remote.get_backup("_forever_").unwrap().is_some());
+}
+
+#[test]
+fn the_size_shown_before_a_sync_is_what_it_would_move() {
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    // Unpacked, for an upload or a backup: all this computer syncs, or the pieces named.
+    let (settings, addon) = ("x = 1".len() as u64, "## Title: Mine".len() as u64);
+    assert_eq!(pc.files_size(None).unwrap(), settings + addon);
+    assert_eq!(pc.files_size(Some(&["settings".to_string()])).unwrap(), settings);
+    assert_eq!(pc.files_size(Some(&["MyAddon".to_string()])).unwrap(), addon);
+    // A download: the latest sync's pieces as stored.
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let stored = remote.piece_sizes("_forever_").unwrap()[&latest.pieces["settings"]];
+    assert_eq!(pc.download_size(&["settings".to_string()]).unwrap(), Some(stored));
 }

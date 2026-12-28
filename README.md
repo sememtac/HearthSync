@@ -112,7 +112,7 @@ records, so the two always agree; they take turns, never syncing at once.
     hearthsync-cli restore <client> [--version <id>] --yes  # load the backup, or a version from history
     hearthsync-cli remove-backup <client> --yes  # delete the backup
     hearthsync-cli download-instead <client> --yes  # much smaller settings held? get the latest instead
-    hearthsync-cli remove <client> --yes         # delete everything uploaded for the client
+    hearthsync-cli remove <client> --yes         # delete what's uploaded for the client; its backup stays
     hearthsync-cli clients [enable|disable|both|download-only|upload-only <client>]
     hearthsync-cli storage [set <provider> [--dir <directory>]]
     hearthsync-cli sign-in | sign-out

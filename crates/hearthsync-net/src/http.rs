@@ -3,6 +3,7 @@
 //! reader that reports transfer progress.
 
 use anyhow::Result;
+use hearthsync_core::cancel;
 use hearthsync_core::errors::{ErrorKind, StorageError, kind_of};
 use std::io::Read;
 use std::time::Duration;
@@ -31,7 +32,7 @@ pub fn agent() -> ureq::Agent {
 
 /// Sorts a request's outcome: the response when it succeeded, otherwise whether trying again may help and the
 /// error. Common rules: connection problems are Offline, 401 SignedOut (retry once with a fresh token), 404
-/// NotFound, 408/429/5xx Busy.
+/// NotFound, 408/429/5xx Busy. A request failing once the sync was cancelled is cancelled, not tried again.
 pub fn classify(
     what: &str,
     result: std::result::Result<Response, ureq::Error>,
@@ -39,6 +40,7 @@ pub fn classify(
 ) -> std::result::Result<Response, (bool, StorageError)> {
     let mut response = match result {
         Ok(response) => response,
+        Err(_) if cancel::requested() => return Err((false, cancel::cancelled())),
         Err(e) => {
             let offline = matches!(
                 e,
@@ -70,11 +72,12 @@ pub fn classify(
 }
 
 /// Runs `op` again after a pause while it fails with one of `kinds`, up to four tries in all. For whole
-/// operations that have to start over, such as a transfer cut off midway.
+/// operations that have to start over, such as a transfer cut off midway. Not once the sync is cancelled.
 pub fn retry<T>(kinds: &[ErrorKind], mut op: impl FnMut() -> Result<T>) -> Result<T> {
     let mut attempt = 0;
     loop {
         match op() {
+            Err(_) if cancel::requested() => return Err(cancel::cancelled().into()),
             Err(e) if kinds.contains(&kind_of(&e)) && attempt < BACKOFF.len() => {
                 std::thread::sleep(BACKOFF[attempt]);
                 attempt += 1;
@@ -99,7 +102,11 @@ impl<'a> Counting<'a> {
 }
 
 impl Read for Counting<'_> {
+    /// Stops the transfer at once when the sync is cancelled.
     fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        if cancel::requested() {
+            return Err(std::io::Error::other(cancel::cancelled()));
+        }
         let n = self.inner.read(buf)?;
         self.done += n as u64;
         (self.bytes)(self.done, self.total);
@@ -171,4 +178,34 @@ pub fn encode_segment(s: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[test]
+    fn a_cancelled_transfer_stops_at_once_and_isnt_tried_again() {
+        let request = Arc::new(AtomicBool::new(false));
+        let tries = std::cell::Cell::new(0);
+        let started = std::time::Instant::now();
+        let result: Result<()> = cancel::scope(&request, || {
+            retry(&[ErrorKind::Offline], || {
+                tries.set(tries.get() + 1);
+                request.store(true, Ordering::SeqCst);
+                Err(StorageError::new(ErrorKind::Offline, "cut off").into())
+            })
+        });
+        assert_eq!(kind_of(&result.unwrap_err()), ErrorKind::Cancelled);
+        assert_eq!(tries.get(), 1);
+        assert!(started.elapsed() < BACKOFF[0], "no pause before giving up");
+
+        // A transfer reading through Counting stops at its next read.
+        let mut source: &[u8] = b"bytes";
+        let quiet = |_: u64, _: u64| {};
+        let mut counting = Counting::new(&mut source, 5, &quiet);
+        assert!(cancel::scope(&request, || counting.read(&mut [0; 5])).is_err());
+    }
 }

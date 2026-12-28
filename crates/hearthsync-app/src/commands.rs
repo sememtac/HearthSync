@@ -42,6 +42,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         }
         "sign_out" => shared.provider().sign_out().map(done).map_err(|e| e.to_string()),
         "sync_now" => Ok(done(sync_now(app))),
+        "cancel" => Ok(done(cancel(shared, &flavour()?))),
         "approve" => Ok(done(send_msg(app, Msg::Approve(flavour()?)))),
         "rename_location" => rename_location(shared, &text("name")?).map(Value::String),
         "open_location" => open_location(shared).map(done),
@@ -92,6 +93,20 @@ pub fn send_msg(app: &AppHandle, msg: Msg) {
 
 pub fn sync_now(app: &AppHandle) {
     send_msg(app, Msg::SyncNow);
+}
+
+/// Stops what a client's worker is doing, or the job it waits to do: it sees the request at its next step
+/// (`hearthsync_core::cancel`). Nothing happens when the client isn't busy.
+fn cancel(shared: &Shared, flavour: &str) {
+    {
+        let mut statuses = shared.flavours.lock().unwrap();
+        let Some(status) = statuses.get_mut(flavour).filter(|s| s.progress.is_some() || s.queued.is_some()) else { return };
+        status.cancelling = true;
+    }
+    if let Some(request) = shared.cancels.lock().unwrap().get(flavour) {
+        request.store(true, std::sync::atomic::Ordering::SeqCst);
+    }
+    window::push(Push::State);
 }
 
 /// Hands a job to the sync worker, shown on the client's card as waiting until it starts: the worker runs one job at

@@ -122,6 +122,7 @@ impl DropboxFiles {
         let mut offset = first as u64;
         bytes(offset, len);
         while offset < len {
+            hearthsync_core::cancel::check()?;
             let size = CHUNK.min((len - offset) as usize);
             reader.read_exact(&mut buf[..size])?;
             let last = offset + size as u64 == len;

@@ -215,6 +215,7 @@ impl HashCache {
         }
         let mut all = Sha256::new();
         for (rel, path) in &files {
+            crate::cancel::check()?;
             all.update(rel.as_bytes());
             all.update([0]);
             all.update(self.file_hash(rel, path)?.as_bytes());
@@ -247,6 +248,7 @@ fn build_within(flavour_dir: &Path, key: &str, out: &Path, limits: &Limits, most
         let mut buf = vec![0u8; 1 << 16];
         let mut unpacked = 0u64;
         for (rel, path) in files {
+            crate::cancel::check()?;
             zip.start_file(rel.as_str(), options)?;
             let mut file = Sha256::new();
             let mut f = fs::File::open(path)?;

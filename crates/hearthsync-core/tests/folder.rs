@@ -2,6 +2,7 @@
 //! in HearthSync's folder there (a link, a device, a pipe, a huge file) may turn a read or a write into one somewhere
 //! else on this computer.
 
+use hearthsync_core::cancel;
 use hearthsync_core::errors::{ErrorKind, kind_of};
 use hearthsync_core::folder::FolderRemote;
 use hearthsync_core::pieces;
@@ -382,4 +383,24 @@ fn leftovers_of_writes_cut_short_are_cleared_once_a_day_old() {
 
     assert!(!old.exists() && !before_066.exists() && !old_piece.exists(), "day-old leftovers are cleared");
     assert!(fresh.exists(), "a write still under way (on another computer, say) is left alone");
+}
+
+#[test]
+fn a_cancelled_transfer_stops_and_leaves_nothing_in_the_storage() {
+    use std::sync::Arc;
+    use std::sync::atomic::AtomicBool;
+    let tmp = TempDir::new().unwrap();
+    let (remote, root) = storage(&tmp);
+    let hash = "f".repeat(64);
+    let src = tmp.path().join("piece.zip");
+    write(&src, "piece bytes");
+    let request = Arc::new(AtomicBool::new(true));
+    let err = cancel::scope(&request, || remote.put_piece(F, &hash, &src, &|_, _| {})).unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Cancelled);
+    let pieces = root.join(F).join("pieces");
+    assert_eq!(fs::read_dir(&pieces).unwrap().count(), 0, "no piece, and no half-written file");
+
+    write(&pieces.join(format!("{hash}.zip")), "piece bytes");
+    let err = cancel::scope(&request, || remote.get_piece(F, &hash, &tmp.path().join("got.zip"), &|_, _| {})).unwrap_err();
+    assert_eq!(kind_of(&err), ErrorKind::Cancelled);
 }

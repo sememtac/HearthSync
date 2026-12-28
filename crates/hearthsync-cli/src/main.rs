@@ -84,7 +84,8 @@ enum Command {
         #[arg(long)]
         yes: bool,
     },
-    /// Deletes everything uploaded for a client, backup included (needs --yes). Files on computers stay.
+    /// Deletes what's uploaded for a client (the latest sync and History); its backup stays (needs --yes). Files on
+    /// computers stay.
     Remove {
         client: String,
         #[arg(long)]
@@ -545,8 +546,8 @@ fn job(app: &App, client: &str, what: &str, yes: bool, version: Option<&str>) ->
             format!("{label}: downloaded the latest settings; this computer's session was kept as a spare copy")
         }
         _ => {
-            remote.delete_flavour(&flavour)?;
-            format!("{label}: removed everything uploaded from {}", app.provider.name())
+            app.engine(&*remote, &flavour)?.remove_uploads()?;
+            format!("{label}: removed the uploaded files from {}; the backup stays", app.provider.name())
         }
     };
     app.say(&text);

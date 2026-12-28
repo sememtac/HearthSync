@@ -162,6 +162,7 @@ fn main() {
                 busy: Default::default(),
                 sync_lock: Default::default(),
                 blocked: Default::default(),
+                cancels: Default::default(),
                 location: Default::default(),
                 linked: Default::default(),
             });

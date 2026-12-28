@@ -152,6 +152,16 @@ pub struct FlavourStatus {
     /// A job asked for in the window, waiting its turn (the worker runs one at a time): what the card says meanwhile.
     #[serde(default)]
     pub queued: Option<String>,
+    /// Cancel was pressed: what runs (or waits) stops at its next step.
+    #[serde(default)]
+    pub cancelling: bool,
+    /// What this computer's synced files take up unpacked: the most a backup or a first upload sends.
+    #[serde(default)]
+    pub files_size: Option<u64>,
+    /// What the held upload or download moves: an upload's files unpacked (it sends at most that), a download's pieces
+    /// as stored.
+    #[serde(default)]
+    pub pending_size: Option<u64>,
 }
 
 /// The window's Save: what `save_settings` takes.

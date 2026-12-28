@@ -66,6 +66,7 @@ pub enum Click {
     KeepRemote,
     Backup,
     Skip,
+    Cancel,
 }
 
 /// The inline confirmation open on a card.
@@ -278,6 +279,8 @@ pub enum Message {
     Loaded(Result<WindowState, String>),
     /// A client's card was clicked: the header shows its status (clicked again, nothing).
     Select(String),
+    /// Cancel on a card: what the client is doing (or waits to do) stops.
+    Cancel(String),
     Refreshed(Result<WindowState, String>),
     App(ipc::Event),
     ClientIcons(Result<BTreeMap<String, String>, String>),
@@ -868,6 +871,10 @@ impl App {
             Message::KeepRemote(name) => {
                 self.clicked.insert((name.clone(), Click::KeepRemote));
                 return send("keep_remote", flavour_arg(&name));
+            }
+            Message::Cancel(name) => {
+                self.clicked.insert((name.clone(), Click::Cancel));
+                return send("cancel", flavour_arg(&name));
             }
             Message::MakeBackup(name) => {
                 self.clicked.insert((name.clone(), Click::Backup));
