@@ -131,7 +131,9 @@ fn card<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> Element<'
         detail = detail.push(stop(app, name, s));
     }
 
-    let mut body = column![head, space().height(2), rows(&last_upload, Look::new(14.0, WHITE)), detail];
+    let uploaded = rows(&last_upload, Look::new(14.0, WHITE));
+    let uploaded = if s.latest_size.is_some() { tip(uploaded, "The size is what the latest sync takes up in your storage, zipped") } else { uploaded };
+    let mut body = column![head, space().height(2), uploaded, detail];
     if let Some(p) = &s.progress {
         body = body.push(space().height(5)).push(row![container(progress(p)).width(Length::Fill), stop(app, name, s)].spacing(8).align_y(Alignment::Start));
     }
@@ -288,7 +290,9 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
     } else {
         String::new()
     };
-    let mut line = row![container(rows(&made, Look::new(12.0, MUTED))).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
+    let made = rows(&made, Look::new(12.0, MUTED));
+    let made = if s.backup_size.is_some() { tip(made, "The size is what the backup takes up in your storage, zipped") } else { made };
+    let mut line = row![container(made).width(Length::Fill)].spacing(6).align_y(Alignment::Center);
     line = line.push(wow_button("Back up", Size::Small, false, (!busy).then(|| Message::Ask(name.to_string(), Confirm::Make))));
     line = line.push(tip(wow_button("Load backup", Size::Small, false, (!load_blocked).then(|| Message::Ask(name.to_string(), Confirm::Load))), load_hint));
     if has {

@@ -59,6 +59,9 @@ fn main() -> iced::Result {
         .run()
 }
 
+/// Two presses on the title bar this close are a double click (Windows' default double-click time).
+const DOUBLE_CLICK: Duration = Duration::from_millis(500);
+
 /// Buttons the user pressed, kept disabled until the app's next picture (it redraws the cards anew).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Click {
@@ -240,6 +243,8 @@ pub struct App {
     pub backup_later: bool,
     /// The client picked in Status, whose status the header shows.
     pub selected: Option<String>,
+    /// When the title bar was last pressed: a second press soon after is a double click.
+    title_pressed: Option<Instant>,
     pub history: Option<History>,
     pub removing: Option<Removing>,
     /// The popup asking before a client's uploads or downloads are turned off: the client, and which.
@@ -432,6 +437,7 @@ impl App {
             clicked: HashSet::new(),
             backup_later: false,
             selected: None,
+            title_pressed: None,
             history: None,
             removing: None,
             direction_ask: None,
@@ -628,8 +634,12 @@ impl App {
                 }
             }
             Message::Drag => {
+                // A second press soon after the first is a double click: maximized, or back to the size before (as a
+                // title bar does, after a maximize by Snap too), rather than another drag.
+                let double = self.title_pressed.is_some_and(|at| at.elapsed() <= DOUBLE_CLICK);
+                self.title_pressed = (!double).then(Instant::now);
                 if let Some(id) = self.window {
-                    return window::drag(id);
+                    return if double { window::toggle_maximize(id) } else { window::drag(id) };
                 }
             }
             Message::Resize(direction) => {
@@ -1021,6 +1031,12 @@ impl App {
     /// Test scripts: keep the current frame through resizes, to see how it fits another size.
     pub fn hold_frame(&mut self) {
         self.painting = true;
+    }
+
+    /// Test scripts: the title bar was just pressed (without the drag a real press starts), so the next press is a
+    /// double click.
+    pub fn title_pressed_now(&mut self) {
+        self.title_pressed = Some(Instant::now());
     }
 
     pub fn status_of(&self, name: &str) -> Option<&hearthsync_config::window::FlavourStatus> {

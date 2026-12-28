@@ -8,7 +8,7 @@
 //!   `confirm <flavour> make|load`, `remove <flavour> all|backup`, `addons <flavour>`, `filter <flavour> <text>`,
 //!   `rename`, `scroll <y>`, `hover-portrait`, `save`, `escape`, `sync`, `backup <flavour>`, `confirm-yes`,
 //!   `approve <flavour>`, `upload <flavour>` / `download <flavour>` (its Upload / Download tick), `direction-yes`,
-//!   `select <flavour>` (click its card), `cancel <flavour>` (its Cancel),
+//!   `select <flavour>` (click its card), `cancel <flavour>` (its Cancel), `title-press` (the title bar pressed), `title-double` (its second press of a double click),
 //!   `hold-frame` (no new frames: resizing shows how the last one fits).
 //! - `wait-status <text>` waits (up to a minute) for the header's status line to contain the text.
 
@@ -78,6 +78,11 @@ pub fn run(app: &mut App, step: usize) -> Task<Message> {
         "filter" => then(app, Message::AddonFilter(word(0), words.get(1..).map(|w| w.join(" ")).unwrap_or_default())),
         "rename" => then(app, Message::RenameStart),
         "hover-portrait" => then(app, Message::PortraitHover(true)),
+        "title-press" => then(app, Message::Drag),
+        "title-double" => {
+            app.title_pressed_now();
+            then(app, Message::Drag)
+        }
         "save" => then(app, Message::Save),
         "escape" => then(app, Message::Escape),
         "hold-frame" => {
