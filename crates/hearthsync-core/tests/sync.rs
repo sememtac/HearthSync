@@ -1303,11 +1303,13 @@ fn links_above_the_synced_folders_are_followed() {
 }
 
 /// The storage folder as one computer meets it while another acts: `after_get` runs once a piece has been read (another
-/// computer acting just then), and removing a damaged copy fails when `removal_fails`.
+/// computer acting just then), removing a damaged copy fails when `removal_fails`, and when `blind` the storage can't
+/// say which copy it read.
 struct Meddled<'a> {
     inner: FolderRemote,
     after_get: &'a dyn Fn(),
     removal_fails: bool,
+    blind: bool,
 }
 
 impl Remote for Meddled<'_> {
@@ -1326,7 +1328,7 @@ impl Remote for Meddled<'_> {
     fn get_piece(&self, f: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<PieceCopy> {
         let copy = self.inner.get_piece(f, hash, dest, bytes)?;
         (self.after_get)();
-        Ok(copy)
+        Ok(if self.blind { PieceCopy(None) } else { copy })
     }
     fn put_piece(&self, f: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         self.inner.put_piece(f, hash, src, bytes)
@@ -1365,10 +1367,10 @@ impl Remote for Meddled<'_> {
 }
 
 /// `name`'s engine, on the storage as `Meddled` has it.
-fn meddled<'a>(w: &World, name: &str, after_get: &'a dyn Fn(), removal_fails: bool) -> Engine<Meddled<'a>> {
+fn meddled<'a>(w: &World, name: &str, after_get: &'a dyn Fn(), removal_fails: bool, blind: bool) -> Engine<Meddled<'a>> {
     let e = w.machine(name);
     Engine {
-        remote: Meddled { inner: e.remote, after_get, removal_fails },
+        remote: Meddled { inner: e.remote, after_get, removal_fails, blind },
         flavour: e.flavour,
         flavour_dir: e.flavour_dir,
         data_dir: e.data_dir,
@@ -1399,7 +1401,7 @@ fn a_good_copy_put_back_while_a_damaged_one_was_read_stays() {
     let (settings, piece, good) = damaged_settings(&w, &pc);
     // The Mac reads the damaged copy; just then the PC puts the real piece back.
     let put_back = || FolderRemote(w.remote()).put_piece("_forever_", &settings, &good, &|_, _| {}).unwrap();
-    let err = meddled(&w, "Mac", &put_back, false).idle().unwrap_err();
+    let err = meddled(&w, "Mac", &put_back, false, false).idle().unwrap_err();
     assert!(format!("{err:#}").contains("another copy has arrived"), "{err:#}");
     // The good copy stayed, and the Mac gets it next time.
     assert_eq!(fs::read(&piece).unwrap(), fs::read(&good).unwrap());
@@ -1412,9 +1414,15 @@ fn a_damaged_copy_that_cant_be_removed_says_so() {
     let w = World::new();
     let (pc, _mac) = synced_pair(&w);
     let (settings, piece, _good) = damaged_settings(&w, &pc);
-    let err = meddled(&w, "Mac", &|| {}, true).idle().unwrap_err();
+    let err = meddled(&w, "Mac", &|| {}, true, false).idle().unwrap_err();
     let shown = format!("{err:#}");
     assert!(shown.contains("couldn't be removed") && shown.contains("access denied"), "{shown}");
     assert!(FolderRemote(w.remote()).list_pieces("_forever_").unwrap().contains(&settings));
+    assert_eq!(fs::read_to_string(&piece).unwrap(), "not the piece");
+
+    // A storage that can't say which copy it read removes nothing, and says what to remove.
+    let err = meddled(&w, "Mac", &|| {}, false, true).idle().unwrap_err();
+    assert_eq!(hearthsync_core::errors::kind_of(&err), hearthsync_core::errors::ErrorKind::Damaged);
+    assert!(format!("{err:#}").contains(&format!("remove _forever_/pieces/{settings}.zip by hand")), "{err:#}");
     assert_eq!(fs::read_to_string(&piece).unwrap(), "not the piece");
 }

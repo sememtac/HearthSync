@@ -697,6 +697,12 @@ impl<R: Remote> Engine<R> {
         }
         match self.remote.delete_damaged_piece(&self.flavour, hash, &copy) {
             Ok(true) => checked,
+            // Rare (a storage that gave no version for the copy): nothing removed, and nothing to wait for.
+            Ok(false) if copy.0.is_none() => checked.context(format!(
+                "the storage can't tell this copy of {} from another, so it's left there: remove {}/pieces/{hash}.zip by hand",
+                piece_name(key),
+                self.flavour
+            )),
             Ok(false) => bail!(StorageError::new(
                 ErrorKind::Busy,
                 format!("{} was damaged, and another copy has arrived since; trying that one", piece_name(key))
