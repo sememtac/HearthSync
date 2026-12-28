@@ -747,6 +747,70 @@ fn records_dated_far_ahead_cant_crowd_out_history() {
 }
 
 #[test]
+fn a_piece_the_storage_lost_or_holds_damaged_is_put_back() {
+    for damage in ["a folder in its place", "other bytes under its name", "gone"] {
+        let w = World::new();
+        let (pc, mac) = synced_pair(&w);
+        write(&pc.flavour_dir, SV, "x = 2");
+        pc.idle().unwrap();
+        let remote = FolderRemote(w.remote());
+        let settings = remote.head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone();
+        let piece = w.remote().join("_forever_").join("pieces").join(format!("{settings}.zip"));
+        fs::remove_file(&piece).unwrap();
+        match damage {
+            "a folder in its place" => fs::create_dir(&piece).unwrap(),
+            "other bytes under its name" => fs::write(&piece, "not the piece").unwrap(),
+            _ => {}
+        }
+        if damage == "a folder in its place" {
+            assert!(!remote.list_pieces("_forever_").unwrap().contains(&settings), "a folder isn't the piece");
+        }
+
+        // The Mac can't get it, and what can never be used is removed rather than left under the piece's name...
+        assert!(mac.idle().is_err(), "{damage}");
+        assert!(!remote.list_pieces("_forever_").unwrap().contains(&settings), "{damage}: still listed");
+        // ...the PC, up to date and holding the real piece, puts it back...
+        assert!(matches!(pc.idle().unwrap(), Outcome::UpToDate), "{damage}");
+        assert!(remote.list_pieces("_forever_").unwrap().contains(&settings), "{damage}: not put back");
+        // ...and the Mac gets it.
+        assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }), "{damage}");
+        assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"), "{damage}");
+    }
+}
+
+#[test]
+fn the_cleanup_clears_what_writes_cut_short_left() {
+    use std::time::{Duration, SystemTime};
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let left = w.remote().join("_forever_").join("pieces").join(format!("{}.zip.0123456789abcdef.hearthsync-tmp", "b".repeat(64)));
+    fs::write(&left, "half a piece").unwrap();
+    fs::File::options().write(true).open(&left).unwrap().set_modified(SystemTime::now() - Duration::from_secs(2 * 86_400)).unwrap();
+    pc.remove_backup().unwrap(); // a cleanup
+    assert!(!left.exists());
+}
+
+#[test]
+fn a_history_grown_past_the_limits_is_trimmed_by_the_cleanup() {
+    use hearthsync_core::storage::MAX_RECORDS;
+    use hearthsync_core::sync::{HISTORY_MAX, SyncState};
+    let w = World::new();
+    let (pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let now = pieces::now();
+    for i in 0..=MAX_RECORDS as i64 {
+        remote.put_superseded("_forever_", &format!("Old-{i}"), &SyncState { created_at: now - 60 - i, ..latest.clone() }).unwrap();
+    }
+    // More than History lists (it refuses rather than show part of it)...
+    assert!(pc.history().is_err());
+    // ...but the cleanup reads them all, and trims them to what History keeps.
+    pc.remove_backup().unwrap();
+    assert!(remote.list_superseded("_forever_").unwrap().len() <= HISTORY_MAX);
+    assert!(pc.history().is_ok());
+}
+
+#[test]
 fn turning_uploads_off_while_playing_lets_the_claim_go_and_on_takes_it_again() {
     let w = World::new();
     let (pc, mac) = synced_pair(&w);

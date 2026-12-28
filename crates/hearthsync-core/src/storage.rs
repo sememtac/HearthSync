@@ -28,6 +28,11 @@ pub const MAX_LISTED: usize = 100_000;
 pub const MAX_RECORDS: usize = 2_000;
 pub const MAX_RECORDS_BYTES: u64 = 64 << 20;
 
+/// The same for the cleanup: far more, still finite, so a History grown past the limits above (damaged, or from
+/// before them) can be trimmed back to what History keeps.
+pub const CLEANUP_MAX_RECORDS: usize = 50_000;
+pub const CLEANUP_MAX_RECORDS_BYTES: u64 = 512 << 20;
+
 /// Passes writes on up to a limit: past it, writes fail and `over` is set, so the failure can be told apart from a
 /// broken connection. A record collects in a `Vec`; a piece goes to its file.
 pub struct Bounded<W> {

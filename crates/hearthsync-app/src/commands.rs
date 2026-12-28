@@ -163,7 +163,7 @@ fn save_settings(app: &AppHandle, shared: &Shared, settings: SettingsChoice) -> 
         config.ask_before_upload = settings.ask_before_upload;
         config.auto_update = settings.auto_update;
         if !settings.machine_name.trim().is_empty() {
-            config.machine.name = settings.machine_name.trim().to_string();
+            config.machine.name = settings.machine_name.trim().chars().take(hearthsync_core::sync::MACHINE_NAME_MAX).collect();
         }
         for choice in settings.flavours {
             if let Some(f) = config.flavours.get_mut(&choice.name) {

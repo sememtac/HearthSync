@@ -6,7 +6,7 @@
 //! Each machine chooses what it syncs (settings, addons, addons left out). What a machine doesn't sync it
 //! neither downloads nor drops from the head, so the other machines keep getting it.
 
-use crate::errors::{ErrorKind, StorageError};
+use crate::errors::{ErrorKind, StorageError, kind_of};
 use crate::storage;
 use crate::pieces::{self, HashCache, SETTINGS, now};
 use crate::game;
@@ -21,6 +21,13 @@ pub struct Machine {
     pub id: String,
     pub name: String,
 }
+
+/// The longest computer name Settings takes.
+pub const MACHINE_NAME_MAX: usize = 64;
+
+/// The longest computer id or name a sync from the storage may give: far past any HearthSync makes (ids are 24
+/// characters, names `MACHINE_NAME_MAX`), so only a damaged or hostile record is refused.
+const MACHINE_FIELD_MAX: usize = 256;
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 pub struct Claim {
@@ -119,6 +126,9 @@ impl TryFrom<UncheckedSync> for SyncState {
         // were swapped under an old hash would otherwise look unchanged.
         if s.hash != pieces::sync_hash(&s.pieces) {
             return Err(format!("{:?} isn't the hash of its pieces", s.hash));
+        }
+        if s.machine.id.chars().count() > MACHINE_FIELD_MAX || s.machine.name.chars().count() > MACHINE_FIELD_MAX {
+            return Err("its computer's id or name is far longer than HearthSync's".into());
         }
         Ok(SyncState {
             machine: s.machine,
@@ -240,7 +250,15 @@ pub trait Remote {
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()>;
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()>;
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>>;
+    /// The same for the cleanup: a storage that caps how many it reads (`storage::MAX_RECORDS`) reads more here, so a
+    /// History grown too large can still be trimmed.
+    fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        self.list_superseded(flavour)
+    }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()>;
+    /// Clears what writes cut short left in the storage, as best it can; run with the cleanup. Most storages leave
+    /// nothing behind.
+    fn tidy(&self, _flavour: &str) {}
     /// The client's backup, made on request and loaded on request; it never syncs by itself.
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>>;
     fn put_backup(&self, flavour: &str, backup: &SyncState) -> Result<()>;
@@ -280,8 +298,14 @@ impl<T: Remote + ?Sized> Remote for &T {
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
         (**self).list_superseded(flavour)
     }
+    fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        (**self).list_superseded_for_cleanup(flavour)
+    }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         (**self).delete_superseded(flavour, name)
+    }
+    fn tidy(&self, flavour: &str) {
+        (**self).tidy(flavour)
     }
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
         (**self).get_backup(flavour)
@@ -433,9 +457,10 @@ pub struct Engine<R: Remote> {
 /// The cleanup's grace period for the app: long enough for any upload to finish writing its head.
 pub const GC_GRACE: i64 = 6 * 3600;
 
-/// A machine name made safe for a file name on every storage ("Andy's PC: 2" becomes "Andy_s_PC__2").
+/// A machine name made safe for a file name on every storage ("Andy's PC: 2" becomes "Andy_s_PC__2"), and short:
+/// at most 40 characters of it, as a file name's length is limited and the name can be another computer's.
 fn file_part(name: &str) -> String {
-    let safe: String = name.chars().map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
+    let safe: String = name.chars().take(40).map(|c| if c.is_ascii_alphanumeric() || c == '-' { c } else { '_' }).collect();
     if safe.trim_matches('_').is_empty() { "computer".into() } else { safe }
 }
 
@@ -498,6 +523,36 @@ fn spread_slot(made: i64, now: i64, keep_days: u32) -> Option<(u8, i64)> {
     } else {
         None
     }
+}
+
+/// Which spare copies and earlier uploads History keeps, given newest first: `kept[i]` for `superseded[i]`. The
+/// newest few of each kind; then the newest earlier upload of each day for a week and of each week after that,
+/// within `keep_days`; of those dated further ahead than a clock could be off, `AHEAD_KEPT`, taking no real one's
+/// place; and never more than `most` in all.
+fn keep_superseded(superseded: &[(String, SyncState)], now: i64, keep_days: u32, most: usize) -> Vec<bool> {
+    let (mut spares, mut earlier, mut ahead, mut kept_in_all) = (0, 0, 0, 0);
+    // The days and weeks that already have their newest earlier upload kept.
+    let mut slots = BTreeSet::new();
+    superseded
+        .iter()
+        .map(|(name, sync)| {
+            let kept = if sync.created_at > now.saturating_add(CLOCK_AHEAD) {
+                ahead += 1;
+                ahead <= AHEAD_KEPT
+            } else if name.starts_with(EARLIER_PREFIX) {
+                // The newest few, then the newest of each day for a week and of each week after that (marking the
+                // newest few's days too, so a day they cover keeps no more).
+                earlier += 1;
+                let newest_in_slot = spread_slot(sync.created_at, now, keep_days).is_some_and(|slot| slots.insert(slot));
+                earlier <= SUPERSEDED_KEPT || newest_in_slot
+            } else {
+                spares += 1;
+                spares <= SUPERSEDED_KEPT
+            } && kept_in_all < most;
+            kept_in_all += usize::from(kept);
+            kept
+        })
+        .collect()
 }
 
 impl<R: Remote> Engine<R> {
@@ -588,6 +643,37 @@ impl<R: Remote> Engine<R> {
             self.remote.put_piece(&self.flavour, hash, &file, &bytes)?;
         }
         Ok(todo.len())
+    }
+
+    /// Puts back the latest sync's pieces the storage lost (a file removed by hand, or one found damaged and
+    /// removed by a download, `fetch`) from this computer, where they're the same. Only a computer that uploads
+    /// does; it's run when it's up to date.
+    fn heal(&self, latest: &SyncState, local: &BTreeMap<String, String>) -> Result<usize> {
+        if !self.options.upload {
+            return Ok(0);
+        }
+        let have = self.remote.list_pieces(&self.flavour)?;
+        let lost: BTreeMap<String, String> = latest
+            .pieces
+            .iter()
+            .filter(|(key, hash)| !have.contains(*hash) && local.get(*key) == Some(*hash))
+            .map(|(key, hash)| (key.clone(), hash.clone()))
+            .collect();
+        if lost.is_empty() {
+            return Ok(0);
+        }
+        self.upload_pieces(&lost, local)
+    }
+
+    /// Downloads a piece into `file` and checks it against its name. One the storage holds damaged (not what its
+    /// name says, or not a file at all) can never be used, so it's removed there, for a computer that has the real
+    /// one to put it back (`heal`); this download fails either way.
+    fn fetch(&self, key: &str, hash: &str, file: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let got = self.remote.get_piece(&self.flavour, hash, file, bytes).and_then(|()| pieces::verify(file, key, hash));
+        if got.as_ref().is_err_and(|e| kind_of(e) == ErrorKind::Damaged) {
+            let _ = self.remote.delete_piece(&self.flavour, hash);
+        }
+        got
     }
 
     fn sync_state(&self, session_start: i64, pieces: BTreeMap<String, String>, head: &Head) -> Result<SyncState> {
@@ -848,7 +934,11 @@ impl<R: Remote> Engine<R> {
         let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
         let download = Action::Download { from: remote.machine.name.clone() };
         match (local_changed, remote_changed) {
-            (false, false) => Ok(Outcome::UpToDate),
+            // Up to date: the storage still holds what the latest sync needs, or gets it back from here.
+            (false, false) => {
+                self.heal(remote, &local)?;
+                Ok(Outcome::UpToDate)
+            }
             // This computer only downloads: its own changes stay here until a download replaces them.
             (true, false) if !self.options.upload => Ok(Outcome::DownloadOnly { playing: false }),
             (true, false) => match open_elsewhere {
@@ -1119,8 +1209,7 @@ impl<R: Remote> Engine<R> {
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
-            self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
-            pieces::verify(&file, key, hash)?;
+            self.fetch(key, hash, &file, &bytes)?;
             fs::create_dir_all(&saved)?;
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
@@ -1186,8 +1275,7 @@ impl<R: Remote> Engine<R> {
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
-            self.remote.get_piece(&self.flavour, hash, &file, &bytes)?;
-            pieces::verify(&file, key, hash)?;
+            self.fetch(key, hash, &file, &bytes)?;
             fs::create_dir_all(&backups)?;
             let backup = backups.join(format!("{}.zip", key.replace(':', "_")));
             pieces::apply(&file, &self.flavour_dir, key, &backup)?;
@@ -1237,32 +1325,17 @@ impl<R: Remote> Engine<R> {
         keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
         let keep_days = self.keep_days()?;
         let now = now();
-        let mut superseded = self.remote.list_superseded(&self.flavour)?;
+        let mut superseded = self.remote.list_superseded_for_cleanup(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        let (mut spares, mut earlier, mut ahead, mut kept_in_all) = (0, 0, 0, 0);
-        // The days and weeks that already have their newest earlier upload kept.
-        let mut slots = BTreeSet::new();
-        for (name, sync) in superseded {
-            let kept = if sync.created_at > now.saturating_add(CLOCK_AHEAD) {
-                ahead += 1;
-                ahead <= AHEAD_KEPT
-            } else if name.starts_with(EARLIER_PREFIX) {
-                // The newest few, then the newest of each day for a week and of each week after that (marking the
-                // newest few's days too, so a day they cover keeps no more).
-                earlier += 1;
-                let newest_in_slot = spread_slot(sync.created_at, now, keep_days).is_some_and(|slot| slots.insert(slot));
-                earlier <= SUPERSEDED_KEPT || newest_in_slot
-            } else {
-                spares += 1;
-                spares <= SUPERSEDED_KEPT
-            } && kept_in_all < HISTORY_MAX;
+        let kept = keep_superseded(&superseded, now, keep_days, HISTORY_MAX);
+        for ((name, sync), kept) in superseded.into_iter().zip(kept) {
             if kept {
-                kept_in_all += 1;
                 keep.extend(sync.pieces.into_values());
             } else {
                 self.remote.delete_superseded(&self.flavour, &name)?;
             }
         }
+        self.remote.tidy(&self.flavour);
         // A piece goes only once it has been unused for the grace period, as first noted in this computer's
         // record of unused pieces.
         let record = self.data_file("unused-pieces.json");
@@ -1283,5 +1356,65 @@ impl<R: Remote> Engine<R> {
         fs::create_dir_all(&self.data_dir)?;
         fs::write(&record, serde_json::to_vec(&still_unused)?)?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn record(name: &str, made: i64) -> (String, SyncState) {
+        let sync = SyncState {
+            machine: Machine { id: "id-PC".into(), name: "PC".into() },
+            session_start: made,
+            created_at: made,
+            pieces: BTreeMap::new(),
+            hash: pieces::sync_hash(&BTreeMap::new()),
+            settings_files: None,
+            parent: None,
+        };
+        (name.to_string(), sync)
+    }
+
+    #[test]
+    fn history_never_keeps_more_than_its_cap() {
+        let now = 1_800_000_000;
+        // A month of daily uploads and five spare copies: the rules alone keep more than ten of them.
+        let mut records: Vec<(String, SyncState)> = (1..=30)
+            .map(|day| record(&format!("upload.PC-{day}"), now - day * DAY))
+            .chain((1..=5).map(|hour| record(&format!("Mac-{hour}"), now - hour * 3600)))
+            .collect();
+        records.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
+        let by_rules = keep_superseded(&records, now, KEEP_MONTH, usize::MAX);
+        assert!(by_rules.iter().filter(|kept| **kept).count() > 10);
+        // With a cap of ten: the first ten the rules keep, newest first.
+        let mut left = 10;
+        let first_ten: Vec<bool> = by_rules
+            .iter()
+            .map(|kept| {
+                let keep = *kept && left > 0;
+                left -= usize::from(keep);
+                keep
+            })
+            .collect();
+        assert_eq!(keep_superseded(&records, now, KEEP_MONTH, 10), first_ten);
+    }
+
+    #[test]
+    fn a_file_name_takes_at_most_40_characters_of_a_computer_name() {
+        assert_eq!(file_part(&"x".repeat(300)).len(), 40);
+        assert_eq!(file_part("Andy's PC: 2"), "Andy_s_PC__2");
+    }
+
+    #[test]
+    fn a_sync_naming_a_computer_far_past_hearthsyncs_names_is_refused() {
+        let sync = |id: &str, name: &str| {
+            let (_, mut sync) = record("", 1);
+            sync.machine = Machine { id: id.into(), name: name.into() };
+            serde_json::from_value::<SyncState>(serde_json::to_value(&sync).unwrap())
+        };
+        assert!(sync("0123456789abcdef01234567", &"é".repeat(MACHINE_FIELD_MAX)).is_ok());
+        assert!(sync("0123456789abcdef01234567", &"x".repeat(MACHINE_FIELD_MAX + 1)).is_err());
+        assert!(sync(&"0".repeat(MACHINE_FIELD_MAX + 1), "PC").is_err());
     }
 }

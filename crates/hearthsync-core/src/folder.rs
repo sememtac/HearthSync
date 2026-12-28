@@ -49,10 +49,21 @@ fn not_a_link(path: &Path) -> Result<()> {
     }
 }
 
-/// Writes `name` in `dir` (`newfile::write`), clearing what writes cut short left there first.
+/// Writes `name` in `dir` (`newfile::write`); what writes cut short left is cleared with the cleanup (`tidy`).
 fn write_file(dir: &Path, name: &str, fill: impl FnOnce(&mut fs::File) -> Result<u64>) -> Result<u64> {
-    newfile::clear_leftovers(dir, TMP);
     newfile::write(dir, name, TMP, fill)
+}
+
+/// Clears a link or a folder under a piece's name: it isn't the piece (`list_pieces`), and would keep the piece from
+/// being put there.
+fn clear_squatter(path: &Path) -> Result<()> {
+    match fs::symlink_metadata(path) {
+        // A link to a folder goes as a folder on Windows.
+        Ok(meta) if meta.file_type().is_symlink() => fs::remove_file(path).or_else(|_| fs::remove_dir(path))?,
+        Ok(meta) if meta.is_dir() => fs::remove_dir_all(path)?,
+        _ => {}
+    }
+    Ok(())
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<()> {
@@ -118,9 +129,9 @@ fn read_json<T: serde::de::DeserializeOwned>(path: &Path) -> Result<Option<T>> {
 
 /// The spare copies and earlier uploads in `dir`, a damaged one skipped. At most `most` of them and `budget` bytes
 /// in all are read: the rules keep a few dozen of a few KB, so more is damaged or hostile, and fails the listing
-/// rather than leaving records out (the cleanup would take their pieces for unused).
-fn list_records(dir: &Path, most: usize, budget: u64) -> Result<Vec<(String, SyncState)>> {
-    let over = || StorageError::new(ErrorKind::Damaged, format!("{} holds more than HearthSync's storage ever does", dir.display()));
+/// rather than leaving records out (the cleanup would take their pieces for unused), saying what to do (`then`).
+fn list_records(dir: &Path, most: usize, budget: u64, then: &str) -> Result<Vec<(String, SyncState)>> {
+    let over = || StorageError::new(ErrorKind::Damaged, format!("{} holds more History than HearthSync keeps: {then}", dir.display()));
     let (mut out, mut count, mut read) = (Vec::new(), 0, 0);
     for path in entries(dir)? {
         let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
@@ -255,6 +266,9 @@ impl Remote for FolderRemote {
     fn list_pieces(&self, flavour: &str) -> Result<BTreeSet<String>> {
         Ok(entries(&self.dir(flavour, "pieces")?)?
             .iter()
+            // Only a plain file is a piece (iCloud's stub for one moved off the Mac included): a link or a folder under
+            // a piece's name isn't, and mustn't keep the piece from being uploaded.
+            .filter(|p| fs::symlink_metadata(p).is_ok_and(|m| m.is_file()))
             .filter_map(|p| piece_hash(&p.file_name()?.to_string_lossy()).map(str::to_string))
             .collect())
     }
@@ -282,25 +296,41 @@ impl Remote for FolderRemote {
         Ok(())
     }
     fn put_piece(&self, flavour: &str, hash: &str, src: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
+        let dir = self.made_dir(flavour, "pieces")?;
+        let name = format!("{hash}.zip");
+        clear_squatter(&dir.join(&name))?;
         let mut from = fs::File::open(src)?;
-        let n = write_file(&self.made_dir(flavour, "pieces")?, &format!("{hash}.zip"), |to| Ok(std::io::copy(&mut from, to)?))?;
+        let n = write_file(&dir, &name, |to| Ok(std::io::copy(&mut from, to)?))?;
         bytes(n, n);
         Ok(())
     }
     fn delete_piece(&self, flavour: &str, hash: &str) -> Result<()> {
         let path = self.dir(flavour, "pieces")?.join(format!("{hash}.zip"));
-        // The piece, and the stub iCloud left if it moved the piece off the Mac.
+        // The piece (or what's under its name instead), and the stub iCloud left if it moved the piece off the Mac.
         remove_if_there(&icloud_stub(&path))?;
+        clear_squatter(&path)?;
         remove_if_there(&path)
     }
     fn put_superseded(&self, flavour: &str, name: &str, sync: &SyncState) -> Result<()> {
         write_atomic(&self.made_dir(flavour, "superseded")?, &format!("{name}.json"), &serde_json::to_vec(sync)?)
     }
     fn list_superseded(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
-        list_records(&self.dir(flavour, "superseded")?, storage::MAX_RECORDS, storage::MAX_RECORDS_BYTES)
+        let then = "the next cleanup, after an upload, trims it back";
+        list_records(&self.dir(flavour, "superseded")?, storage::MAX_RECORDS, storage::MAX_RECORDS_BYTES, then)
+    }
+    fn list_superseded_for_cleanup(&self, flavour: &str) -> Result<Vec<(String, SyncState)>> {
+        let (most, budget) = (storage::CLEANUP_MAX_RECORDS, storage::CLEANUP_MAX_RECORDS_BYTES);
+        list_records(&self.dir(flavour, "superseded")?, most, budget, "remove the files there you don't recognize")
     }
     fn delete_superseded(&self, flavour: &str, name: &str) -> Result<()> {
         remove_if_there(&self.dir(flavour, "superseded")?.join(format!("{name}.json")))
+    }
+    fn tidy(&self, flavour: &str) {
+        for sub in ["", "pieces", "superseded", "backup"] {
+            if let Ok(dir) = self.dir(flavour, sub) {
+                newfile::clear_leftovers(&dir, TMP, storage::MAX_LISTED);
+            }
+        }
     }
     fn get_backup(&self, flavour: &str) -> Result<Option<SyncState>> {
         read_json(&self.dir(flavour, "backup")?.join("backup.json"))
@@ -434,10 +464,10 @@ mod tests {
             fs::write(tmp.path().join(format!("Mac-{i}.json")), a_record()).unwrap();
         }
         let size = a_record().len() as u64;
-        assert_eq!(list_records(tmp.path(), 3, 3 * size).unwrap().len(), 3);
+        assert_eq!(list_records(tmp.path(), 3, 3 * size, "").unwrap().len(), 3);
         // One record too many, or one byte too many in all: refused, not listed short.
         for (most, budget) in [(2, 3 * size), (3, 3 * size - 1)] {
-            let err = list_records(tmp.path(), most, budget).unwrap_err();
+            let err = list_records(tmp.path(), most, budget, "").unwrap_err();
             assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
         }
     }
@@ -448,7 +478,7 @@ mod tests {
         let tmp = tempfile::TempDir::new().unwrap();
         fs::write(tmp.path().join("Mac-1.json"), a_record()).unwrap();
         fs::create_dir(tmp.path().join("Mac-2.json")).unwrap();
-        let listed = list_records(tmp.path(), 10, 1 << 20).unwrap();
+        let listed = list_records(tmp.path(), 10, 1 << 20, "").unwrap();
         assert_eq!(listed.into_iter().map(|(n, _)| n).collect::<Vec<_>>(), ["Mac-1"]);
     }
 

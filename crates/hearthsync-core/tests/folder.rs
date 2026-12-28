@@ -8,7 +8,7 @@ use hearthsync_core::pieces;
 use hearthsync_core::storage::{MAX_RECORD_BYTES, Storage};
 use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use serde_json::json;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
@@ -56,15 +56,17 @@ fn link_file(target: &Path, link: &Path) -> bool {
     }
 }
 
-/// Every file under `root` with its contents, not following links.
+/// Every file under `root` with its contents, not following links. Anything it can't read fails the test, rather
+/// than going missing from a snapshot meant to show nothing changed.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
             if kind.is_dir() {
                 walk(&entry.path(), out);
             } else if kind.is_file() {
-                out.insert(entry.path(), fs::read(entry.path()).unwrap_or_default());
+                out.insert(entry.path(), fs::read(entry.path()).unwrap());
             }
         }
     }
@@ -229,6 +231,29 @@ fn a_record_or_piece_that_is_a_link_is_refused_not_read() {
     assert!(remote.piece_sizes(F).unwrap().is_empty(), "a link has no size of its own");
 }
 
+#[test]
+fn only_a_plain_file_counts_as_a_piece_and_what_sits_in_its_place_is_cleared() {
+    let tmp = TempDir::new().unwrap();
+    let (remote, root) = storage(&tmp);
+    let pieces = root.join(F).join("pieces");
+    let (folder, linked) = ("c".repeat(64), "d".repeat(64));
+    write(&pieces.join(format!("{folder}.zip")).join("inside.txt"), "x");
+    let outside = tmp.path().join("outside");
+    write(&outside.join("keep.txt"), "keep");
+    link_dir(&outside, &pieces.join(format!("{linked}.zip")));
+    assert!(remote.list_pieces(F).unwrap().is_empty(), "neither a folder nor a link is a piece");
+
+    let piece = tmp.path().join("piece.zip");
+    write(&piece, "piece bytes");
+    for hash in [&folder, &linked] {
+        remote.put_piece(F, hash, &piece, &|_, _| {}).unwrap();
+    }
+
+    assert_eq!(remote.list_pieces(F).unwrap(), BTreeSet::from([folder.clone(), linked.clone()]));
+    assert_eq!(fs::read(pieces.join(format!("{linked}.zip"))).unwrap(), b"piece bytes");
+    assert_eq!(fs::read_to_string(outside.join("keep.txt")).unwrap(), "keep", "the link went, not what it led to");
+}
+
 #[cfg(unix)]
 #[test]
 fn a_record_that_is_an_endless_device_or_a_pipe_is_refused_at_once() {
@@ -275,16 +300,21 @@ fn leftovers_of_writes_cut_short_are_cleared_once_a_day_old() {
     let old = flavour.join("head.json.0123456789abcdef.hearthsync-tmp");
     let fresh = flavour.join("head.json.fedcba9876543210.hearthsync-tmp");
     let before_066 = flavour.join("head.hearthsync-tmp");
-    for path in [&old, &fresh, &before_066] {
-        write(path, "half a head");
+    let old_piece = flavour.join("pieces").join(format!("{}.zip.0123456789abcdef.hearthsync-tmp", "b".repeat(64)));
+    for path in [&old, &fresh, &before_066, &old_piece] {
+        write(path, "half a file");
     }
     let two_days_ago = SystemTime::now() - Duration::from_secs(2 * 86_400);
-    for path in [&old, &before_066] {
+    for path in [&old, &before_066, &old_piece] {
         fs::File::options().write(true).open(path).unwrap().set_modified(two_days_ago).unwrap();
     }
 
+    // A write doesn't look through the folder (one holding very many files would make every write slow)...
     remote.put_head(F, &Head::default()).unwrap();
+    assert!(old.exists());
+    // ...the cleanup does.
+    remote.tidy(F);
 
-    assert!(!old.exists() && !before_066.exists(), "day-old leftovers are cleared");
+    assert!(!old.exists() && !before_066.exists() && !old_piece.exists(), "day-old leftovers are cleared");
     assert!(fresh.exists(), "a write still under way (on another computer, say) is left alone");
 }

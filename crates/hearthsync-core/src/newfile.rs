@@ -38,12 +38,13 @@ pub(crate) fn write(dir: &Path, name: &str, tmp: &str, fill: impl FnOnce(&mut fs
 }
 
 /// Removes the files in `dir` whose names end in `tmp` once they're a day old (plain files only, never a link):
-/// what writes cut short (a crash, a computer turned off) left.
-pub(crate) fn clear_leftovers(dir: &Path, tmp: &str) {
+/// what writes cut short (a crash, a computer turned off) left. As best it can, looking at no more than `most`
+/// entries: any left over go another time.
+pub(crate) fn clear_leftovers(dir: &Path, tmp: &str, most: usize) {
     let (Ok(list), Some(day_ago)) = (fs::read_dir(dir), SystemTime::now().checked_sub(Duration::from_secs(86_400))) else {
         return;
     };
-    for path in list.flatten().map(|e| e.path()) {
+    for path in list.take(most).flatten().map(|e| e.path()) {
         let leftover = path.file_name().is_some_and(|n| n.to_string_lossy().ends_with(tmp));
         if leftover && fs::symlink_metadata(&path).is_ok_and(|m| m.is_file() && m.modified().is_ok_and(|t| t < day_ago)) {
             let _ = fs::remove_file(&path);

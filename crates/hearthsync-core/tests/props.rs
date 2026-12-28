@@ -89,15 +89,17 @@ fn is_link(path: &Path) -> bool {
     fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink())
 }
 
-/// Every file under `root` with its contents, not following links.
+/// Every file under `root` with its contents, not following links. Anything it can't read fails the test, rather
+/// than going missing from a snapshot meant to show nothing changed.
 fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     fn walk(dir: &Path, out: &mut BTreeMap<PathBuf, Vec<u8>>) {
-        for entry in fs::read_dir(dir).into_iter().flatten().flatten() {
+        for entry in fs::read_dir(dir).unwrap() {
+            let entry = entry.unwrap();
             let kind = entry.file_type().unwrap();
             if kind.is_dir() {
                 walk(&entry.path(), out);
             } else if kind.is_file() {
-                out.insert(entry.path(), fs::read(entry.path()).unwrap_or_default());
+                out.insert(entry.path(), fs::read(entry.path()).unwrap());
             }
         }
     }

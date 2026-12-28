@@ -227,13 +227,26 @@ impl HashCache {
 /// Zips one piece into `out`, written atomically. Returns the hash of what it packed (as `HashCache::piece_hash`
 /// gives it), so a file that changed since the scan can't go out under the scan's hash.
 pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<String> {
+    build_within(flavour_dir, key, out, &LIMITS, crate::storage::MAX_PIECE_BYTES)
+}
+
+/// `build`, refusing a piece that holds more than a download takes (`limits`) or packs to more than `most` bytes:
+/// every other computer would refuse it.
+fn build_within(flavour_dir: &Path, key: &str, out: &Path, limits: &Limits, most: u64) -> Result<String> {
+    let what = addon_name(key).unwrap_or("WTF/Account");
+    let too_large = || anyhow::anyhow!("{what} is too large to sync: no other computer would take it");
     let part = out.with_extension("part");
+    let files = files(flavour_dir, key)?;
+    if files.len() > limits.files {
+        bail!(too_large());
+    }
     let mut all = Sha256::new();
-    {
+    let packed = (|| -> Result<()> {
         let mut zip = zip::ZipWriter::new(fs::File::create(&part)?);
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         let mut buf = vec![0u8; 1 << 16];
-        for (rel, path) in files(flavour_dir, key)? {
+        let mut unpacked = 0u64;
+        for (rel, path) in files {
             zip.start_file(rel.as_str(), options)?;
             let mut file = Sha256::new();
             let mut f = fs::File::open(path)?;
@@ -241,6 +254,10 @@ pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<String> {
                 let n = f.read(&mut buf)?;
                 if n == 0 {
                     break;
+                }
+                unpacked += n as u64;
+                if unpacked > limits.bytes {
+                    bail!(too_large());
                 }
                 file.update(&buf[..n]);
                 zip.write_all(&buf[..n])?;
@@ -251,6 +268,14 @@ pub fn build(flavour_dir: &Path, key: &str, out: &Path) -> Result<String> {
             all.update([b'\n']);
         }
         zip.finish()?;
+        if fs::metadata(&part)?.len() > most {
+            bail!(too_large());
+        }
+        Ok(())
+    })();
+    if let Err(e) = packed {
+        let _ = fs::remove_file(&part);
+        return Err(e);
     }
     fs::rename(&part, out)?;
     Ok(hex::encode(all.finalize()))
@@ -376,7 +401,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             let folder = dest.parent().unwrap();
             fs::create_dir_all(folder)?;
             if cleared.insert(folder.to_path_buf()) {
-                newfile::clear_leftovers(folder, PART);
+                newfile::clear_leftovers(folder, PART, crate::storage::MAX_LISTED);
             }
             let name = dest.file_name().unwrap().to_string_lossy().into_owned();
             newfile::write(folder, &name, PART, |file| unpack(&mut zip, i, file))?;
@@ -593,5 +618,23 @@ mod tests {
         // And a file a download left half-written is never synced.
         let listed: Vec<String> = files(&game, SETTINGS).unwrap().into_iter().map(|(rel, _)| rel).collect();
         assert_eq!(listed, ["WTF/Account/ME/SavedVariables/Hard.lua", "WTF/Account/ME/SavedVariables/Soft.lua"]);
+    }
+
+    #[test]
+    fn a_piece_no_other_computer_would_take_isnt_built() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let game = tmp.path().join("game");
+        let big = game.join("Interface").join("AddOns").join("Big");
+        fs::create_dir_all(&big).unwrap();
+        fs::write(big.join("a.lua"), "1234").unwrap();
+        fs::write(big.join("b.lua"), "5678").unwrap();
+        let out = tmp.path().join("piece.zip");
+        // Too many files, too much unpacked, too much packed: each as a download would refuse it.
+        for (limits, most) in [(Limits { files: 1, bytes: 100 }, 1 << 20), (Limits { files: 2, bytes: 7 }, 1 << 20), (LIMITS, 50)] {
+            let err = build_within(&game, "addon:Big", &out, &limits, most).unwrap_err();
+            assert!(format!("{err:#}").contains("Big is too large to sync"), "{err:#}");
+            assert!(!out.exists() && !out.with_extension("part").exists(), "nothing left behind");
+        }
+        assert!(build_within(&game, "addon:Big", &out, &Limits { files: 2, bytes: 8 }, 1 << 20).is_ok());
     }
 }

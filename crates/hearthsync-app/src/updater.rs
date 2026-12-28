@@ -63,7 +63,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         }
         return;
     }
-    let mut update = match newest(app) {
+    let update = match newest(app) {
         Ok(Some(update)) => update,
         Ok(None) => {
             if manual {
@@ -90,32 +90,109 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
         }
         *waiting = Some(update.version.clone());
     }
-    if !safe_to_restart(shared) {
-        if playing(shared) {
-            notify(app, &waits_for_wow(&update.version));
-            set_waiting_for_wow(Some(update.version.clone()));
-        }
-        while !safe_to_restart(shared) {
-            std::thread::sleep(Duration::from_secs(30));
-        }
-        set_waiting_for_wow(None);
-        // The wait can last days: install what's newest by then.
-        if let Ok(Some(newer)) = newest(app) {
-            update = newer;
-        }
+    if playing(shared) {
+        notify(app, &waits_for_wow(&update.version));
+        set_waiting_for_wow(Some(update.version.clone()));
     }
-    notify(app, &format!("Updating HearthSync to {}…", update.version));
-    let installed = tauri::async_runtime::block_on(update.download(|_, _| {}, || {})).and_then(|bytes| {
-        // The installer replaces the settings window's program too, which mustn't be running then.
-        crate::window::close();
-        update.install(bytes)
-    });
+    let installed = install_when_safe(&Real { app, shared });
+    set_waiting_for_wow(None);
     match installed {
-        Ok(()) => app.restart(),
+        // The sync lock is held until the restart: no sync starts in between.
+        Ok(Some(_lock)) => app.restart(),
+        Ok(None) => *WAITING.lock().unwrap() = None,
         Err(e) => {
             *WAITING.lock().unwrap() = None;
             notify(app, &format!("Update didn't install: {e}"));
         }
+    }
+}
+
+/// What installing an update takes, so the order of its steps can be tried without GitHub, a game or an installer.
+trait Installs {
+    /// A release found.
+    type Found;
+    /// The sync lock, held.
+    type Lock;
+    fn newest(&self) -> Result<Option<Self::Found>, String>;
+    fn version(found: &Self::Found) -> String;
+    fn download(&self, found: &Self::Found) -> Result<Vec<u8>, String>;
+    /// No synced WoW running and no sync in progress.
+    fn safe(&self) -> bool;
+    /// The sync lock, without which neither the app nor the command line syncs; `None` while a sync holds it.
+    fn lock(&self) -> Option<Self::Lock>;
+    fn install(&self, found: Self::Found, bytes: Vec<u8>) -> Result<(), String>;
+    /// Half a minute, between looks.
+    fn pause(&self);
+}
+
+/// Waits until it's safe, then installs the newest release: downloaded first, then installed only if it's still
+/// safe (WoW may have started while it downloaded, or a sync), holding the sync lock. A failed look for the newest
+/// is tried again, never taken to mean an earlier find is the newest. The lock, still held, once it's installed;
+/// `None` when there's nothing newer after all.
+fn install_when_safe<I: Installs>(it: &I) -> Result<Option<I::Lock>, String> {
+    let mut downloaded: Option<(String, Vec<u8>)> = None;
+    loop {
+        while !it.safe() {
+            it.pause();
+        }
+        let found = match it.newest() {
+            Ok(Some(found)) => found,
+            Ok(None) => return Ok(None),
+            Err(_) => {
+                it.pause();
+                continue;
+            }
+        };
+        let version = I::version(&found);
+        let bytes = match downloaded.take() {
+            Some((had, bytes)) if had == version => bytes,
+            _ => it.download(&found)?,
+        };
+        match it.lock() {
+            Some(lock) if it.safe() => {
+                it.install(found, bytes)?;
+                return Ok(Some(lock));
+            }
+            _ => {
+                downloaded = Some((version, bytes));
+                it.pause();
+            }
+        }
+    }
+}
+
+/// The real thing: GitHub's latest release, this computer's games and sync lock, the installer.
+struct Real<'a> {
+    app: &'a AppHandle,
+    shared: &'a Shared,
+}
+
+impl Installs for Real<'_> {
+    type Found = Update;
+    type Lock = hearthsync_config::Lock;
+    fn newest(&self) -> Result<Option<Update>, String> {
+        newest(self.app).map_err(|e| e.to_string())
+    }
+    fn version(found: &Update) -> String {
+        found.version.clone()
+    }
+    fn download(&self, found: &Update) -> Result<Vec<u8>, String> {
+        tauri::async_runtime::block_on(found.download(|_, _| {}, || {})).map_err(|e| e.to_string())
+    }
+    fn safe(&self) -> bool {
+        safe_to_restart(self.shared)
+    }
+    fn lock(&self) -> Option<hearthsync_config::Lock> {
+        hearthsync_config::try_lock(&self.shared.data_dir, hearthsync_config::SYNC_LOCK).ok().flatten()
+    }
+    fn install(&self, found: Update, bytes: Vec<u8>) -> Result<(), String> {
+        notify(self.app, &format!("Updating HearthSync to {}…", found.version));
+        // The installer replaces the settings window's program too, which mustn't be running then.
+        crate::window::close();
+        found.install(bytes).map_err(|e| e.to_string())
+    }
+    fn pause(&self) {
+        std::thread::sleep(Duration::from_secs(30));
     }
 }
 
@@ -127,4 +204,94 @@ pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
             std::thread::sleep(CHECK_EVERY);
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::cell::RefCell;
+    use std::collections::VecDeque;
+
+    /// Answers in turn (then: safe, nothing newer, the lock free), and writes down what was done.
+    struct Fake {
+        safe: RefCell<VecDeque<bool>>,
+        newest: RefCell<VecDeque<Result<Option<String>, String>>>,
+        locks: RefCell<VecDeque<bool>>,
+        log: RefCell<Vec<String>>,
+    }
+
+    impl Fake {
+        fn new(safe: &[bool], newest: &[Result<Option<&str>, &str>], locks: &[bool]) -> Fake {
+            Fake {
+                safe: RefCell::new(safe.iter().copied().collect()),
+                newest: RefCell::new(newest.iter().map(|n| (*n).map(|v| v.map(String::from)).map_err(String::from)).collect()),
+                locks: RefCell::new(locks.iter().copied().collect()),
+                log: RefCell::default(),
+            }
+        }
+
+        fn note(&self, what: String) {
+            self.log.borrow_mut().push(what);
+        }
+    }
+
+    impl Installs for Fake {
+        type Found = String;
+        type Lock = ();
+        fn newest(&self) -> Result<Option<String>, String> {
+            self.note("look".into());
+            self.newest.borrow_mut().pop_front().unwrap_or(Ok(None))
+        }
+        fn version(found: &String) -> String {
+            found.clone()
+        }
+        fn download(&self, found: &String) -> Result<Vec<u8>, String> {
+            self.note(format!("download {found}"));
+            Ok(found.clone().into_bytes())
+        }
+        fn safe(&self) -> bool {
+            self.safe.borrow_mut().pop_front().unwrap_or(true)
+        }
+        fn lock(&self) -> Option<()> {
+            self.locks.borrow_mut().pop_front().unwrap_or(true).then_some(())
+        }
+        fn install(&self, found: String, bytes: Vec<u8>) -> Result<(), String> {
+            assert_eq!(bytes, found.as_bytes(), "installs what was downloaded for it");
+            self.note(format!("install {found}"));
+            Ok(())
+        }
+        fn pause(&self) {
+            self.note("wait".into());
+        }
+    }
+
+    #[test]
+    fn wow_started_while_it_downloaded_is_waited_out_then_the_newest_installs() {
+        // Safe to start; WoW starts during the download (not safe at the last look, nor the next), then quits, and a
+        // newer release is out by then.
+        let fake = Fake::new(&[true, false, false, true], &[Ok(Some("0.6.6")), Ok(Some("0.6.7"))], &[]);
+        assert!(install_when_safe(&fake).unwrap().is_some());
+        assert_eq!(*fake.log.borrow(), ["look", "download 0.6.6", "wait", "wait", "look", "download 0.6.7", "install 0.6.7"]);
+    }
+
+    #[test]
+    fn a_sync_holding_the_lock_is_waited_out_without_downloading_again() {
+        let fake = Fake::new(&[], &[Ok(Some("0.6.6")), Ok(Some("0.6.6"))], &[false]);
+        assert!(install_when_safe(&fake).unwrap().is_some());
+        assert_eq!(*fake.log.borrow(), ["look", "download 0.6.6", "wait", "look", "install 0.6.6"]);
+    }
+
+    #[test]
+    fn a_failed_look_is_tried_again_not_taken_for_an_earlier_find() {
+        let fake = Fake::new(&[], &[Err("offline"), Ok(Some("0.6.7"))], &[]);
+        assert!(install_when_safe(&fake).unwrap().is_some());
+        assert_eq!(*fake.log.borrow(), ["look", "wait", "look", "download 0.6.7", "install 0.6.7"]);
+    }
+
+    #[test]
+    fn nothing_newer_after_all_installs_nothing() {
+        let fake = Fake::new(&[], &[Ok(None)], &[]);
+        assert!(install_when_safe(&fake).unwrap().is_none());
+        assert_eq!(*fake.log.borrow(), ["look"]);
+    }
 }
