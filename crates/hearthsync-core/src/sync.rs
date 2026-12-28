@@ -678,6 +678,21 @@ impl<R: Remote> Engine<R> {
         Ok(Outcome::Claimed { warnings })
     }
 
+    /// WoW is still running here, and uploads may have been turned off or on since it started: the session
+    /// follows. One that won't be uploaded now lets its claim go, so no other computer waits for it; one that will
+    /// claims the session, as at launch. `None` when nothing changes.
+    pub fn while_playing(&self) -> Result<Option<Outcome>> {
+        let mut marker = self.marker()?;
+        match (self.options.upload, marker.session_start.is_some()) {
+            (true, false) => self.launch().map(Some),
+            (false, true) => {
+                self.drop_session(&mut marker)?;
+                Ok(Some(Outcome::DownloadOnly { playing: true }))
+            }
+            _ => Ok(None),
+        }
+    }
+
     /// WoW exited here: upload the session, as the head if this machine still holds the claim.
     pub fn exit(&self) -> Result<Outcome> {
         self.exit_with(&|_| true)

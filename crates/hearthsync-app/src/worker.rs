@@ -421,6 +421,15 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
             shared.busy.store(true, Ordering::SeqCst);
             let result = if now_running && !was_running {
                 Some(guarded(|| engine.launch()))
+            } else if now_running && force {
+                // Uploads turned off or on while WoW runs (or Sync now): the session follows, and so does the status.
+                match guarded(|| engine.while_playing()).transpose() {
+                    Some(result) => Some(result),
+                    None => {
+                        shared.busy.store(false, Ordering::SeqCst);
+                        continue;
+                    }
+                }
             } else if !now_running && (was_running || due) {
                 last_idle.insert(name.clone(), Instant::now());
                 let scan_due = force

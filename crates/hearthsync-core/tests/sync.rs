@@ -714,6 +714,30 @@ fn a_claim_from_the_future_or_a_time_no_clock_gives_doesnt_hold_the_others() {
     }
 }
 
+#[test]
+fn turning_uploads_off_while_playing_lets_the_claim_go_and_on_takes_it_again() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let claim_held = || remote.head("_forever_").unwrap().claim.is_some_and(|c| c.machine.id == "id-PC" && c.active());
+    assert!(matches!(pc.launch().unwrap(), Outcome::Claimed { .. }));
+    assert!(pc.while_playing().unwrap().is_none(), "nothing changed");
+    write(&mac.flavour_dir, SV, "x = mac");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Waiting { .. }), "the Mac waits while the PC plays");
+
+    // Uploads turned off on the PC mid-session: this session won't go up, so nobody waits for it.
+    let pc = Engine { options: Options { upload: false, ..Options::default() }, ..pc };
+    assert!(matches!(pc.while_playing().unwrap(), Some(Outcome::DownloadOnly { playing: true })));
+    assert!(!claim_held(), "the claim is let go");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }), "the Mac no longer waits");
+    assert!(pc.while_playing().unwrap().is_none());
+
+    // And back on: the session is claimed, to go up when WoW quits.
+    let pc = Engine { options: Options::default(), ..pc };
+    assert!(matches!(pc.while_playing().unwrap(), Some(Outcome::Claimed { .. })));
+    assert!(claim_held());
+}
+
 /// The settings piece's hash in the latest sync.
 fn latest_settings(w: &World) -> String {
     FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone()
