@@ -52,12 +52,15 @@ fn skipped(name: &str) -> bool {
 /// Whether every computer can hold a file or folder name as it is. Windows drops a trailing dot or space from the
 /// last name in a path (an addon named "..." would be AddOns itself, a file "a." is written as "a"), keeps device
 /// names (CON, PRN, COM1...) and refuses some characters: a name like that is never synced, and a downloaded piece
-/// or a record that holds one is refused. No name ends in a dot, so "." and ".." are out too.
+/// or a record that holds one is refused. "." and ".." are refused on their own too: on every computer they stay
+/// in place or step up, whatever becomes of the Windows rules.
 pub(crate) fn portable(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
     let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered;
     !name.is_empty()
+        && name != "."
+        && name != ".."
         && !name.ends_with(['.', ' '])
         && !device
         && !name.chars().any(|c| c.is_control() || "<>:\"/\\|?*".contains(c))
