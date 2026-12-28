@@ -15,7 +15,7 @@ directory a sync program keeps in step).
 - **You choose the direction.** By default every computer uploads its changes and downloads the others'. For
   any game client, a computer can instead only download or only upload.
 - **Nothing lost.** History keeps earlier versions and spare copies, and backups are a click away.
-- **Ask first, if you like.** Approve uploads and downloads in the window, or right from the notification.
+- **Ask first, if you like.** Approve uploads and downloads in the app, or right from the notification.
 - **Light.** A native settings window; while it's closed, only the tray icon runs. HearthSync updates itself.
 
 <p align="center"><img src="docs/img/app.jpg" alt="HearthSync's settings window" width="360"></p>
@@ -144,7 +144,9 @@ computer as if unticked: it isn't uploaded, a download never replaces it, and yo
 copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
 `AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
 addons, or settings moved to another drive, say). In a shared directory, a link anywhere in the `HearthSync` folder
-is refused as damage, and HearthSync writes there only new files, under names nobody can guess.
+is refused as damage, and HearthSync writes there only new files, under names nobody can guess. These checks cover
+what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a folder
+swapped for a link, say) can slip past them. Keep a shared directory to your own computers.
 
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
 Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your
