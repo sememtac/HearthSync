@@ -1,6 +1,6 @@
 # HearthSync
 
-Keeps World of Warcraft settings and addons in step between your computers, Windows and macOS, through your own
+Keeps World of Warcraft settings and addons in step between your computers, Windows and macOS, via your own
 storage: Google Drive, OneDrive, Dropbox, iCloud Drive, or a shared directory (a network share, a NAS, or a
 directory a sync program keeps in step).
 
@@ -9,13 +9,13 @@ directory a sync program keeps in step).
 
 - **Whoever plays wins.** The computer where WoW starts uploads when you quit; your other computers download
   while their game is closed.
-- **Your choice of what syncs.** Settings (`WTF/Account`) and addons, for each game client and each computer.
+- **Your choice of what syncs.** Settings (`WTF/Account`) and addons, for each game client and computer.
   What a computer leaves out it neither downloads nor removes from the storage. `Config.wtf` (graphics and
   sound) never syncs.
 - **You choose the direction.** By default every computer uploads its changes and downloads the others'. For
   any game client, a computer can instead only download or only upload.
 - **Nothing lost.** History keeps earlier versions and spare copies, and backups are a click away.
-- **Ask first, if you like.** Approve uploads and downloads in the app, or right from the notification.
+- **Ask first, if you like.** Approve uploads and downloads in app or right from notification.
 - **Light.** A native settings window; while it's closed, only the tray icon runs. HearthSync updates itself.
 
 <p align="center"><img src="docs/img/app.jpg" alt="HearthSync's settings window" width="360"></p>
