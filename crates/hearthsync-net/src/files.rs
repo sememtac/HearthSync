@@ -10,7 +10,7 @@
 use anyhow::Result;
 use crate::http;
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged};
-use hearthsync_core::storage::{Capped, MAX_RECORD_BYTES, Storage, piece_hash, skip_damaged};
+use hearthsync_core::storage::{Bounded, MAX_PIECE_BYTES, MAX_RECORD_BYTES, Storage, download_bounded, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -48,10 +48,10 @@ fn quiet(_: u64, _: u64) {}
 impl<F: FileStore> Layout<F> {
     fn read_json<T: serde::de::DeserializeOwned>(&self, path: &str) -> Result<Option<T>> {
         let data = http::retry(&[ErrorKind::Offline], || {
-            let mut data = Capped::new(MAX_RECORD_BYTES);
+            let mut data = Bounded::new(Vec::new(), MAX_RECORD_BYTES);
             match self.0.read(path, &mut data, &quiet) {
                 Err(_) if data.over => Err(StorageError::new(ErrorKind::Damaged, format!("{path} is too large to be HearthSync's")).into()),
-                found => Ok(found?.then_some(data.bytes)),
+                found => Ok(found?.then_some(data.inner)),
             }
         })?;
         let Some(data) = data else { return Ok(None) };
@@ -83,8 +83,7 @@ impl<F: FileStore> Remote for Layout<F> {
     fn get_piece(&self, flavour: &str, hash: &str, dest: &Path, bytes: &dyn Fn(u64, u64)) -> Result<()> {
         let path = format!("{flavour}/pieces/{hash}.zip");
         let found = http::retry(&[ErrorKind::Offline], || {
-            let mut file = fs::File::create(dest)?;
-            self.0.read(&path, &mut file, bytes)
+            download_bounded(dest, MAX_PIECE_BYTES, |file| self.0.read(&path, file, bytes))
         })?;
         if !found {
             anyhow::bail!(hearthsync_core::errors::StorageError::new(
@@ -144,5 +143,90 @@ impl<F: FileStore> Storage for Layout<F> {
     }
     fn delete_flavour(&self, flavour: &str) -> Result<()> {
         self.0.delete(flavour)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearthsync_core::errors::kind_of;
+    use hearthsync_core::pieces::sync_hash;
+    use hearthsync_core::sync::Machine;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    /// A storage in memory: what a provider would keep, by path.
+    #[derive(Default)]
+    struct Memory(Mutex<HashMap<String, Vec<u8>>>);
+
+    impl FileStore for Memory {
+        fn read(&self, path: &str, dest: &mut dyn Write, _: &dyn Fn(u64, u64)) -> Result<bool> {
+            let Some(data) = self.0.lock().unwrap().get(path).cloned() else { return Ok(false) };
+            dest.write_all(&data)?;
+            Ok(true)
+        }
+        fn write(&self, path: &str, _: u64, open: &Open<'_>, _: &dyn Fn(u64, u64)) -> Result<()> {
+            let mut data = Vec::new();
+            open()?.read_to_end(&mut data)?;
+            self.0.lock().unwrap().insert(path.to_string(), data);
+            Ok(())
+        }
+        fn list_sized(&self, dir: &str) -> Result<Vec<(String, Option<u64>)>> {
+            let prefix = format!("{dir}/");
+            let files = self.0.lock().unwrap();
+            let names = files.iter().filter_map(|(path, data)| Some((path.strip_prefix(&prefix)?, data.len() as u64)));
+            Ok(names.filter(|(name, _)| !name.contains('/')).map(|(name, len)| (name.to_string(), Some(len))).collect())
+        }
+        fn delete(&self, path: &str) -> Result<()> {
+            let inside = format!("{path}/");
+            self.0.lock().unwrap().retain(|p, _| p != path && !p.starts_with(&inside));
+            Ok(())
+        }
+        fn location(&self) -> Result<String> {
+            Ok("memory".into())
+        }
+        fn location_url(&self) -> Result<Option<String>> {
+            Ok(None)
+        }
+    }
+
+    fn put(store: &Layout<Memory>, path: &str, data: Vec<u8>) {
+        store.0 .0.lock().unwrap().insert(path.to_string(), data);
+    }
+
+    #[test]
+    fn records_round_trip_and_one_too_large_is_damaged() {
+        let store = Layout(Memory::default());
+        assert_eq!(store.head("_retail_").unwrap(), Head::default(), "nothing there yet");
+        let pieces: BTreeMap<String, String> = [("settings".to_string(), "a".repeat(64))].into();
+        let sync = SyncState {
+            machine: Machine { id: "id-PC".into(), name: "PC".into() },
+            session_start: 1,
+            created_at: 2,
+            hash: sync_hash(&pieces),
+            pieces,
+            settings_files: None,
+            parent: None,
+        };
+        let head = Head { claim: None, sync: Some(sync) };
+        store.put_head("_retail_", &head).unwrap();
+        assert_eq!(store.head("_retail_").unwrap(), head);
+
+        put(&store, "_retail_/head.json", vec![b' '; MAX_RECORD_BYTES as usize + 1]);
+        assert_eq!(kind_of(&store.head("_retail_").unwrap_err()), ErrorKind::Damaged);
+    }
+
+    #[test]
+    fn a_piece_comes_down_whole_and_a_missing_one_is_not_found() {
+        let store = Layout(Memory::default());
+        let hash = "b".repeat(64);
+        put(&store, &format!("_retail_/pieces/{hash}.zip"), b"zipped".to_vec());
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dest = tmp.path().join("incoming.zip");
+        store.get_piece("_retail_", &hash, &dest, &quiet).unwrap();
+        assert_eq!(fs::read(&dest).unwrap(), b"zipped");
+        assert_eq!(store.piece_sizes("_retail_").unwrap()[&hash], 6);
+        let err = store.get_piece("_retail_", &"c".repeat(64), &dest, &quiet).unwrap_err();
+        assert_eq!(kind_of(&err), ErrorKind::NotFound);
     }
 }

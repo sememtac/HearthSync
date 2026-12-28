@@ -141,7 +141,10 @@ impl Remote for FolderRemote {
             // The head can arrive before its pieces: wait for the sync program rather than calling it lost.
             bail!(StorageError::new(ErrorKind::Busy, format!("waiting for piece {hash} to sync into the directory")));
         }
-        let n = fs::copy(&src, dest).map_err(|e| read_error(&src, e))?;
+        let n = storage::download_bounded(dest, storage::MAX_PIECE_BYTES, |to| {
+            let mut from = fs::File::open(&src).map_err(|e| read_error(&src, e))?;
+            std::io::copy(&mut from, to).map_err(|e| read_error(&src, e))
+        })?;
         bytes(n, n);
         Ok(())
     }

@@ -46,8 +46,8 @@ impl Claim {
 /// years of settings on every computer.
 const SHRINK_GUARD_MIN: usize = 20;
 
-/// One sync: which piece (by hash) each part of the install is at. Its hashes and piece names are checked as
-/// it's read (`UncheckedSync`), so a damaged or hostile record is refused as damaged rather than acted on.
+/// One sync: which piece (by hash) each part of the install is at. Its hashes, piece names and sync hash are
+/// checked as it's read (`UncheckedSync`), so a damaged or hostile record is refused as damaged rather than acted on.
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
 #[serde(try_from = "UncheckedSync")]
 pub struct SyncState {
@@ -101,6 +101,11 @@ impl TryFrom<UncheckedSync> for SyncState {
         }
         if let Some((key, hash)) = s.pieces.iter().find(|(key, hash)| !pieces::is_key(key) || !is_hash(hash)) {
             return Err(format!("{key:?} at {hash:?} isn't a piece"));
+        }
+        // Changes are noticed by the sync's hash, so it has to be the hash of these pieces: a record whose pieces
+        // were swapped under an old hash would otherwise look unchanged.
+        if s.hash != pieces::sync_hash(&s.pieces) {
+            return Err(format!("{:?} isn't the hash of its pieces", s.hash));
         }
         Ok(SyncState {
             machine: s.machine,

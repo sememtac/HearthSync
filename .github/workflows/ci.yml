@@ -19,8 +19,8 @@ jobs:
         with:
           toolchain: stable
       - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      # The engine's tests first, for a quick answer; every crate's tests run below, once the app can build.
       - run: cargo test -p hearthsync-core
-      - run: cargo test -p hearthsync-config -p hearthsync-window
       - run: cargo build -p hearthsync-cli -p hearthsync-window
       # The app's build script wants the programs it ships (externalBin) on disk. `cargo tauri build` makes the
       # real ones (scripts/build-sidecars.mjs); for a plain build the debug ones will do.
@@ -32,4 +32,4 @@ jobs:
           for program in hearthsync-cli hearthsync-window; do
             cp "target/debug/$program$ext" "crates/hearthsync-app/binaries/$program-$triple$ext"
           done
-      - run: cargo build -p hearthsync-app
+      - run: cargo test --workspace

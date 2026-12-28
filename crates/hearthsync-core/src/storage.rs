@@ -3,46 +3,63 @@
 //! works with plus the folder actions the window offers. Failures carry an `errors::ErrorKind`, so the app
 //! reacts the same way whichever provider it is.
 
-use crate::errors::{ErrorKind, kind_of};
+use crate::errors::{ErrorKind, StorageError, kind_of};
 use crate::sync::Remote;
 use anyhow::{Result, bail};
+use std::fs;
 use std::io::Write;
+use std::path::Path;
 use std::sync::Arc;
 
 /// The most a record (a head, a spare copy, the backup, History's length) may take. They're a few KB: a bigger
 /// one is damaged or hostile, and isn't read into memory.
 pub const MAX_RECORD_BYTES: u64 = 16 << 20;
 
-/// The most a piece may take in the storage, far above any real addon: a bigger one is refused before it's
-/// downloaded, so it can't fill the disk.
+/// The most a piece may take in the storage, far above any real addon. Enforced on the bytes as they arrive
+/// (`download_bounded`), whatever the storage says a piece's size is.
 pub const MAX_PIECE_BYTES: u64 = 4 << 30;
 
-/// A record downloaded into memory, up to a limit: past it, writes fail and `over` is set, so the failure can be
-/// told apart from a broken connection.
-pub struct Capped {
-    pub bytes: Vec<u8>,
+/// Passes writes on up to a limit: past it, writes fail and `over` is set, so the failure can be told apart from a
+/// broken connection. A record collects in a `Vec`; a piece goes to its file.
+pub struct Bounded<W> {
+    pub inner: W,
     pub over: bool,
-    limit: u64,
+    left: u64,
 }
 
-impl Capped {
-    pub fn new(limit: u64) -> Capped {
-        Capped { bytes: Vec::new(), over: false, limit }
+impl<W: Write> Bounded<W> {
+    pub fn new(inner: W, limit: u64) -> Bounded<W> {
+        Bounded { inner, over: false, left: limit }
     }
 }
 
-impl Write for Capped {
+impl<W: Write> Write for Bounded<W> {
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if (self.bytes.len() + buf.len()) as u64 > self.limit {
+        if buf.len() as u64 > self.left {
             self.over = true;
             return Err(std::io::Error::other("more than the limit"));
         }
-        self.bytes.extend_from_slice(buf);
-        Ok(buf.len())
+        let n = self.inner.write(buf)?;
+        self.left -= n as u64;
+        Ok(n)
     }
     fn flush(&mut self) -> std::io::Result<()> {
-        Ok(())
+        self.inner.flush()
     }
+}
+
+/// Downloads into `dest` through `write`, at most `limit` bytes: past it the partial file is deleted and the piece
+/// refused as damaged, so a broken or hostile storage can't fill the disk whatever it reports. Every storage's
+/// `get_piece` goes through here; other failures pass through for it to classify.
+pub fn download_bounded<T>(dest: &Path, limit: u64, write: impl FnOnce(&mut dyn Write) -> Result<T>) -> Result<T> {
+    let mut file = Bounded::new(fs::File::create(dest)?, limit);
+    let result = write(&mut file);
+    if file.over {
+        drop(file);
+        let _ = fs::remove_file(dest);
+        bail!(StorageError::new(ErrorKind::Damaged, format!("a piece is larger than {limit} bytes; not downloaded")));
+    }
+    result
 }
 
 /// A piece's file name is its 64-character hash plus ".zip"; anything else among the pieces is someone else's.

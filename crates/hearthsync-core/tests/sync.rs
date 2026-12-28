@@ -1066,11 +1066,22 @@ fn a_bad_record_is_refused_as_damaged_not_a_crash() {
     let err = pc.idle().unwrap_err();
     assert_eq!(kind_of(&err), ErrorKind::Damaged, "{err:#}");
 
-    // A piece named to land outside AddOns.
+    // A piece named to land outside AddOns (in a record otherwise in order: its sync hash matches its pieces).
     let mut head = good.clone();
-    head["sync"]["pieces"]["addon:../../evil"] = "0".repeat(64).into();
+    let mut map: std::collections::BTreeMap<String, String> = serde_json::from_value(good["sync"]["pieces"].clone()).unwrap();
+    map.insert("addon:../../evil".into(), "0".repeat(64));
+    head["sync"]["hash"] = pieces::sync_hash(&map).into();
+    head["sync"]["pieces"] = serde_json::to_value(&map).unwrap();
     fs::write(&path, head.to_string()).unwrap();
     assert_eq!(kind_of(&pc.idle().unwrap_err()), ErrorKind::Damaged);
+
+    // Pieces swapped under the sync hash this computer already knows: it would look unchanged.
+    let mut swapped = good.clone();
+    let other = good["sync"]["pieces"]["addon:MyAddon"].clone();
+    swapped["sync"]["pieces"]["settings"] = other;
+    fs::write(&path, swapped.to_string()).unwrap();
+    let err = pc.idle().unwrap_err();
+    assert!(kind_of(&err) == ErrorKind::Damaged && format!("{err:#}").contains("isn't the hash of its pieces"), "{err:#}");
 
     // A spare copy like that is passed over rather than stopping History or the cleanup.
     fs::write(&path, good.to_string()).unwrap();
@@ -1106,4 +1117,42 @@ fn a_piece_that_doesnt_match_its_scan_isnt_published() {
     let after = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
     assert_eq!((after.hash, after.pieces), (before.hash, before.pieces));
     assert!(FolderRemote(w.remote()).list_superseded("_forever_").unwrap().is_empty());
+}
+
+#[test]
+fn links_above_the_synced_folders_are_followed() {
+    // A client's WTF or Interface\AddOns can be a link (a test client sharing another's, a folder on another drive),
+    // and so can the whole client folder: those are the user's own set-up, so HearthSync reads and writes where they
+    // point. Only links inside the synced folders are left alone. (Junctions on Windows, symlinks elsewhere.)
+    let w = World::new();
+    let shared = w.tmp.path().join("shared");
+    write(&shared, "WTF/Account/ME/SavedVariables/MyAddon.lua", "x = 1");
+    write(&shared, "AddOns/MyAddon/MyAddon.toc", "## Title: Mine");
+    let pc = w.machine("PC");
+    fs::remove_dir_all(pc.flavour_dir.join("WTF")).unwrap();
+    link_dir(&shared.join("WTF"), &pc.flavour_dir.join("WTF"));
+    fs::create_dir_all(pc.flavour_dir.join("Interface")).unwrap();
+    link_dir(&shared.join("AddOns"), &pc.flavour_dir.join("Interface").join("AddOns"));
+    pc.idle().unwrap();
+    let head = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    assert!(head.pieces.contains_key("settings") && head.pieces.contains_key("addon:MyAddon"), "{:?}", head.pieces.keys());
+
+    // The Mac's whole client folder is a link: it downloads through it...
+    let real = w.machine("Mac").flavour_dir;
+    let linked = w.tmp.path().join("MacClient");
+    link_dir(&real, &linked);
+    let mac = Engine { flavour_dir: linked, ..w.machine("Mac") };
+    mac.idle().unwrap();
+    assert_eq!(read(&real, SV).as_deref(), Some("x = 1"));
+    assert_eq!(read(&real, TOC).as_deref(), Some("## Title: Mine"));
+
+    // ...and its next session comes back to the PC, written where the PC's links point, which stay links.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = mac");
+    write(&mac.flavour_dir, TOC, "## Title: Mine, v2");
+    mac.exit().unwrap();
+    pc.idle().unwrap();
+    assert_eq!(read(&shared, "WTF/Account/ME/SavedVariables/MyAddon.lua").as_deref(), Some("x = mac"));
+    assert_eq!(read(&shared, "AddOns/MyAddon/MyAddon.toc").as_deref(), Some("## Title: Mine, v2"));
+    assert!(is_link(&pc.flavour_dir.join("WTF")) && is_link(&pc.flavour_dir.join("Interface").join("AddOns")));
 }

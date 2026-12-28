@@ -15,9 +15,9 @@
 //! `<flavour>.superseded.<name>.json`); the first look at a flavour moves those into this layout.
 
 use crate::auth::Tokens;
-use anyhow::{Context, Result};
+use anyhow::{Context, Result, bail};
 use hearthsync_core::errors::{ErrorKind, StorageError, damaged, kind_of};
-use hearthsync_core::storage::{MAX_RECORD_BYTES, Storage, piece_hash, skip_damaged};
+use hearthsync_core::storage::{MAX_PIECE_BYTES, MAX_RECORD_BYTES, Storage, download_bounded, piece_hash, skip_damaged};
 use hearthsync_core::sync::{Head, HistoryLength, Remote, SyncState};
 use hearthsync_net::http::{self, BACKOFF, Counting, Response, classify};
 use serde::Deserialize;
@@ -554,10 +554,15 @@ impl Remote for DriveRemote {
                     .download_in(&dir, &format!("{hash}.zip"))?
                     .ok_or_else(|| StorageError::new(ErrorKind::NotFound, format!("piece {hash} is missing on Drive")))?;
                 let total = body.content_length().unwrap_or(0);
+                if total > MAX_PIECE_BYTES {
+                    bail!(StorageError::new(ErrorKind::Damaged, format!("piece {hash} is larger than {MAX_PIECE_BYTES} bytes; not downloaded")));
+                }
                 let mut reader = body.into_reader();
                 let mut counting = Counting::new(&mut reader, total, bytes);
-                std::io::copy(&mut counting, &mut fs::File::create(dest)?)
-                    .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading a piece: {e}")))?;
+                download_bounded(dest, MAX_PIECE_BYTES, |file| {
+                    std::io::copy(&mut counting, file)
+                        .map_err(|e| StorageError::new(ErrorKind::Offline, format!("downloading a piece: {e}")).into())
+                })?;
                 Ok(())
             };
             self.again(once)

@@ -472,10 +472,19 @@ mod tests {
     }
 
     #[test]
-    fn a_record_past_its_limit_is_told_apart() {
-        let mut capped = crate::storage::Capped::new(4);
-        assert!(capped.write_all(b"abcd").is_ok() && !capped.over);
-        assert!(capped.write_all(b"e").is_err() && capped.over);
+    fn a_download_past_its_limit_is_told_apart_and_removed() {
+        let mut record = crate::storage::Bounded::new(Vec::new(), 4);
+        assert!(record.write_all(b"abcd").is_ok() && !record.over);
+        assert!(record.write_all(b"e").is_err() && record.over);
+
+        let tmp = tempfile::TempDir::new().unwrap();
+        let dest = tmp.path().join("incoming.zip");
+        let fill = |n: usize| move |to: &mut dyn Write| -> Result<()> { Ok(to.write_all(&vec![b'x'; n])?) };
+        crate::storage::download_bounded(&dest, 4, fill(4)).unwrap();
+        assert_eq!(fs::read(&dest).unwrap().len(), 4);
+        let err = crate::storage::download_bounded(&dest, 4, fill(5)).unwrap_err();
+        assert_eq!(crate::errors::kind_of(&err), ErrorKind::Damaged);
+        assert!(!dest.exists(), "the partial download is deleted");
     }
 
     #[test]
