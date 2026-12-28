@@ -1,6 +1,6 @@
 [package]
 name = "hearthsync-cli"
-version = "0.6.4"
+version = "0.6.5"
 edition = "2024"
 license = "MIT"
 description = "HearthSync from the command line"
@@ -13,7 +13,7 @@ path = "src/main.rs"
 anyhow = "1.0.105"
 clap = { version = "4.6.10", features = ["derive"] }
 hearthsync-cloud = { version = "0.1.0", path = "../hearthsync-cloud" }
-hearthsync-config = { version = "0.6.4", path = "../hearthsync-config" }
+hearthsync-config = { version = "0.6.5", path = "../hearthsync-config" }
 hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
 hearthsync-drive = { version = "0.1.0", path = "../hearthsync-drive" }
 hearthsync-net = { version = "0.1.0", path = "../hearthsync-net" }

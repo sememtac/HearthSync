@@ -2308,7 +2308,7 @@ checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 
 [[package]]
 name = "hearthsync-app"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "base64 0.22.1",
@@ -2336,7 +2336,7 @@ dependencies = [
 
 [[package]]
 name = "hearthsync-cli"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "clap",
@@ -2362,7 +2362,7 @@ dependencies = [
 
 [[package]]
 name = "hearthsync-config"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -2429,7 +2429,7 @@ dependencies = [
 
 [[package]]
 name = "hearthsync-window"
-version = "0.6.4"
+version = "0.6.5"
 dependencies = [
  "base64 0.23.1",
  "hearthsync-config",
