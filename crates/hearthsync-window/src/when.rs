@@ -16,7 +16,8 @@ fn local(t: i64) -> Option<OffsetDateTime> {
 
 /// "just now", "5 min ago", "3 h ago", or, a day on, the date.
 pub fn ago(t: i64, now: i64) -> String {
-    let s = (now - t).max(0);
+    // The time is the storage's word, so any value is taken (no overflow).
+    let s = now.saturating_sub(t).max(0);
     match s {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", s / 60),
@@ -54,5 +55,13 @@ mod tests {
         assert_eq!(ago(now - 3 * 3600, now), "3 h ago");
         assert_eq!(ago(now - 2 * 86400, now), date(now - 2 * 86400));
         assert!(long_date(now).contains(", 2027, "), "{}", long_date(now));
+    }
+
+    #[test]
+    fn any_time_from_the_storage_is_taken() {
+        let now = 1_800_000_000;
+        assert_eq!(ago(i64::MAX, now), "just now");
+        assert_eq!(ago(i64::MIN, now), date(i64::MIN));
+        assert_eq!(long_date(i64::MIN), "");
     }
 }

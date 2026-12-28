@@ -2,7 +2,9 @@
 //! that has to hold for every one of them (proptest; hand-written cases are in sync.rs).
 
 use hearthsync_core::pieces::{self, HashCache};
-use hearthsync_core::sync::{Engine, FolderRemote, Head, KEEP_MONTH, KEEP_WEEK, Machine, Options, Remote, SyncState};
+use hearthsync_core::sync::{
+    CLAIM_ABANDONED, CLAIM_AHEAD, Claim, Engine, FolderRemote, Head, KEEP_MONTH, KEEP_WEEK, Machine, Options, Remote, SyncState,
+};
 use proptest::prelude::*;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
@@ -56,8 +58,19 @@ fn valid_sync(s: &SyncState) -> bool {
 /// A name Windows keeps for a device, which no file can have there: never generated, so no test writes to a printer.
 fn device_name(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
+    let digit = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"));
+    let numbered = digit.is_some_and(|d| d.chars().count() == 1 && d.chars().all(|c| c.is_ascii_digit() || "¹²³".contains(c)));
     matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered
+}
+
+/// A time as the storage could hold one: anything at all, the extremes, or around now.
+fn any_time() -> impl Strategy<Value = i64> {
+    let now = pieces::now();
+    prop_oneof![
+        2 => any::<i64>(),
+        1 => prop::sample::select(vec![i64::MIN, i64::MIN + 1, -1, 0, i64::MAX - 1, i64::MAX]),
+        3 => (now - 3 * DAY)..(now + 3 * DAY),
+    ]
 }
 
 /// Makes `link` a link to the directory `target`: a symlink on Unix, a junction on Windows (no special rights needed).
@@ -139,16 +152,23 @@ fn any_json() -> impl Strategy<Value = Value> {
 }
 
 /// A head that's valid, or broken the way a damaged or hostile one could be (a bad piece name or hash, a sync hash
-/// that isn't its pieces'), with whether it's valid.
+/// that isn't its pieces'), with whether it's valid. Its times, and its claim's when it has one, can be anything:
+/// they're the storage's word.
 fn near_valid_head() -> impl Strategy<Value = (Value, bool)> {
     let hash = prop_oneof![4 => "[0-9a-f]{64}", 1 => "[0-9a-fA-F]{0,70}"];
     let map = prop::collection::btree_map(piece_key(), hash, 0..5);
-    (map, any::<bool>(), "[0-9a-f]{64}", any::<i64>(), any::<i64>(), "\\PC{0,12}").prop_map(
-        |(map, right, other, start, created, name)| {
+    let claim = prop_oneof![
+        Just(Value::Null),
+        (any_time(), any::<bool>()).prop_map(|(start, released)| {
+            json!({"machine": {"id": "id-Mac", "name": "Mac"}, "session_start": start, "released": released})
+        }),
+    ];
+    (map, any::<bool>(), "[0-9a-f]{64}", any_time(), any_time(), "\\PC{0,12}", claim).prop_map(
+        |(map, right, other, start, created, name, claim)| {
             let hash = if right { pieces::sync_hash(&map) } else { other };
             let valid = map.iter().all(|(k, h)| pieces::is_key(k) && is_hash(h)) && hash == pieces::sync_hash(&map);
             let sync = json!({"machine": {"id": "id-X", "name": name}, "session_start": start, "created_at": created, "pieces": map, "hash": hash});
-            (json!({"claim": null, "sync": sync}), valid)
+            (json!({"claim": claim, "sync": sync}), valid)
         },
     )
 }
@@ -169,6 +189,20 @@ proptest! {
         if let Ok(sync) = serde_json::from_value::<SyncState>(value.clone()) {
             prop_assert!(valid_sync(&sync), "{}", value);
         }
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    #[test]
+    fn a_claim_counts_as_playing_exactly_within_its_window(start in any_time(), now in any_time(), released in any::<bool>()) {
+        let claim = Claim { machine: Machine { id: "id-Mac".into(), name: "Mac".into() }, session_start: start, released };
+        // The rule in arithmetic that can't overflow: not released, not further ahead than a clock could be off, and
+        // not abandoned.
+        let (s, n) = (i128::from(start), i128::from(now));
+        let playing = !released && s <= n + i128::from(CLAIM_AHEAD) && n - s < i128::from(CLAIM_ABANDONED);
+        prop_assert_eq!(claim.active_at(now), playing, "a claim from {} at {}", start, now);
     }
 }
 
@@ -382,7 +416,7 @@ fn expected_earlier(uploads: &[(String, i64)], now: i64, keep_days: u32) -> BTre
     let mut slots = BTreeSet::new();
     let mut kept = BTreeSet::new();
     for (rank, (name, made)) in newest_first.iter().enumerate() {
-        let age = (now - made).max(0);
+        let age = now.saturating_sub(*made).max(0);
         let slot = if age < 7 * DAY {
             Some((0, made.div_euclid(DAY)))
         } else if age < i64::from(keep_days) * DAY {
@@ -434,6 +468,28 @@ proptest! {
         let expected_spares: BTreeSet<String> = newest_spares.into_iter().take(5).map(|(n, _)| n).collect();
         let spares_left: BTreeSet<String> = left.iter().filter(|n| !n.starts_with("upload.")).cloned().collect();
         prop_assert_eq!(spares_left, expected_spares);
+        let stored = remote.list_pieces("_forever_").unwrap();
+        prop_assert!(latest.pieces.values().all(|h| stored.contains(h)), "a piece of the latest sync went");
+    }
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(24))]
+
+    #[test]
+    fn cleanup_takes_whatever_time_a_record_holds(times in prop::collection::vec(any_time(), 1..8)) {
+        let tmp = TempDir::new().unwrap();
+        let pc = uploaded(tmp.path());
+        let remote = FolderRemote(tmp.path().join("remote"));
+        let latest = remote.head("_forever_").unwrap().sync.unwrap();
+        for (i, made) in times.iter().enumerate() {
+            let sync = SyncState { created_at: *made, session_start: *made, ..latest.clone() };
+            remote.put_superseded("_forever_", &format!("upload.Mac-{i}-{}", &latest.hash[..8]), &sync).unwrap();
+            remote.put_superseded("_forever_", &format!("Mac-{i}"), &sync).unwrap();
+        }
+        // A cleanup, then History: answers either way, never a panic, and the latest sync keeps its pieces.
+        pc.remove_backup().unwrap();
+        pc.history().unwrap();
         let stored = remote.list_pieces("_forever_").unwrap();
         prop_assert!(latest.pieces.values().all(|h| stored.contains(h)), "a piece of the latest sync went");
     }

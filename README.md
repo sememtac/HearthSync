@@ -133,16 +133,18 @@ and settings on all of them: someone signed in to your account, or, for a shared
 access to it. HearthSync checks that each download arrived whole, against its fingerprint, but a fingerprint can't
 tell who made a file.
 
-**What that's limited to.** HearthSync only ever writes inside a client's `WTF/Account` and `Interface/AddOns`: a
-download that names any other place is refused, links are never followed (see below), and files far larger than
-any HearthSync makes are refused. Addons run inside WoW's addon sandbox, which has no access to your files or the
-network.
+**What that's limited to.** On your computers, HearthSync only ever writes inside a client's `WTF/Account` and
+`Interface/AddOns`, and, for a shared directory, inside its `HearthSync` folder there: a download that names any
+other place is refused, links are never followed (see below), and files far larger than any HearthSync makes are
+refused. Addons run inside WoW's addon sandbox, which has no access to your files or the network.
 
-**Linked folders.** HearthSync never follows a link (a symlink, or a junction on Windows). An addon folder that is
-a link or holds one, like a developer's working copy linked into AddOns, is left alone on that computer as if
-unticked: it isn't uploaded, a download never replaces it, and your other computers keep their own copy. Its
-settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's `AddOns` or
-`WTF` directory may itself be a link (a test client sharing another's addons, say).
+**Linked folders.** HearthSync never follows a link (a symlink, or a junction on Windows) inside what it syncs. An
+addon folder that is a link or holds one, like a developer's working copy linked into AddOns, is left alone on that
+computer as if unticked: it isn't uploaded, a download never replaces it, and your other computers keep their own
+copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
+`AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
+addons, or settings moved to another drive, say). In a shared directory, a link anywhere in the `HearthSync` folder
+is refused as damage, and HearthSync writes there only new files, under names nobody can guess.
 
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
 Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your

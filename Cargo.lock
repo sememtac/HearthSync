@@ -2382,6 +2382,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "hex",
+ "libc",
  "proptest",
  "serde",
  "serde_json",

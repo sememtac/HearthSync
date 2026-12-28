@@ -436,7 +436,8 @@ fn preview(app: &App, client: Option<&str>) -> Res<Value> {
 
 /// "just now", "5 min ago", "3 h ago", "2 days ago".
 fn ago(time: i64) -> String {
-    let s = (hearthsync_core::pieces::now() - time).max(0);
+    // The time is the storage's word, so any value is taken (no overflow).
+    let s = hearthsync_core::pieces::now().saturating_sub(time).max(0);
     match s {
         0..60 => "just now".into(),
         60..3600 => format!("{} min ago", s / 60),
@@ -704,4 +705,17 @@ fn main() -> ExitCode {
         eprintln!("hearthsync-cli: {error}");
     }
     ExitCode::from(code)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn any_time_from_the_storage_is_taken() {
+        let now = hearthsync_core::pieces::now();
+        assert_eq!(ago(now - 600), "10 min ago");
+        assert_eq!(ago(i64::MAX), "just now");
+        assert!(ago(i64::MIN).ends_with("days ago"));
+    }
 }

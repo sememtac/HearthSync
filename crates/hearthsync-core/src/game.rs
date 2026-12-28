@@ -58,8 +58,10 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
     if !dir.is_dir() {
         return Ok(Vec::new());
     }
+    // A listing cut short fails, rather than dropping addons that would then count as uninstalled.
     let mut out: Vec<String> = fs::read_dir(dir)?
-        .filter_map(|e| e.ok())
+        .collect::<std::io::Result<Vec<_>>>()?
+        .into_iter()
         .filter(|e| e.path().is_dir() && !e.file_name().to_string_lossy().starts_with('.'))
         .map(|e| e.file_name().to_string_lossy().into_owned())
         // A folder another computer couldn't hold as it's named isn't an addon HearthSync can sync.

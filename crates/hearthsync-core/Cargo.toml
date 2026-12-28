@@ -21,3 +21,6 @@ zip = "9.10.1"
 
 [target."cfg(windows)".dependencies]
 winreg = "0.56.0"
+
+[target."cfg(unix)".dependencies]
+libc = "0.2.192"

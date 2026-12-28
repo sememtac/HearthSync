@@ -209,7 +209,7 @@ fn backup_part<'a>(app: &'a App, f: &'a FlavourView, s: &'a FlavourStatus) -> El
         let text_lines = match what {
             Confirm::Make => {
                 // "PC 3 min ago", or "PC on 12/23/2026" once it's a date.
-                let old = app.now - time >= 86400;
+                let old = app.now.saturating_sub(time) >= 86400;
                 vec![format!("A backup already exists, made on {machine} {}{}. Replace it with this computer's files?", if old { "on " } else { "" }, when::ago(time, app.now))]
             }
             Confirm::Load => vec![

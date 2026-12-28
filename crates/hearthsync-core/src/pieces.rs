@@ -51,12 +51,16 @@ fn skipped(name: &str) -> bool {
 
 /// Whether every computer can hold a file or folder name as it is. Windows drops a trailing dot or space from the
 /// last name in a path (an addon named "..." would be AddOns itself, a file "a." is written as "a"), keeps device
-/// names (CON, PRN, COM1...) and refuses some characters: a name like that is never synced, and a downloaded piece
-/// or a record that holds one is refused. "." and ".." are refused on their own too: on every computer they stay
-/// in place or step up, whatever becomes of the Windows rules.
+/// names (CON, PRN, COM1, COM¹...) and refuses some characters: a name like that is never synced, and a downloaded
+/// piece or a record that holds one is refused. "." and ".." are refused on their own too: on every computer they
+/// stay in place or step up, whatever becomes of the Windows rules.
 pub(crate) fn portable(name: &str) -> bool {
     let stem = name.split('.').next().unwrap_or("").to_ascii_uppercase();
-    let numbered = stem.len() == 4 && (stem.starts_with("COM") || stem.starts_with("LPT")) && stem.as_bytes()[3].is_ascii_digit();
+    // COM and LPT with one digit, which for Windows includes the superscripts ¹ ² ³.
+    let numbered = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")).is_some_and(|digit| {
+        let mut chars = digit.chars();
+        matches!((chars.next(), chars.next()), (Some(c), None) if c.is_ascii_digit() || "¹²³".contains(c))
+    });
     let device = matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL") || numbered;
     !name.is_empty()
         && name != "."
@@ -72,9 +76,11 @@ fn is_link(path: &Path) -> bool {
 }
 
 /// Links inside a piece are never followed: what they point to isn't the game's, and a link back up the tree
-/// would never end. A name another computer couldn't hold (`portable`) is left out too.
+/// would never end. A name another computer couldn't hold (`portable`) is left out too. A folder that can't be
+/// listed in full fails the scan (it's tried again), rather than leaving files out: an addon uploaded without them
+/// would lose them on every other computer, as a download replaces the whole folder.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
-    let mut entries: Vec<_> = fs::read_dir(dir)?.filter_map(|e| e.ok()).collect();
+    let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -513,7 +519,13 @@ mod tests {
         for bad in ["addon:...", "addon:.. ", "addon:Big.", "addon:Big ", "addon:CON", "addon:com1.lua", "addon:a?b", "addon:a|b"] {
             assert!(!is_key(bad), "{bad}");
         }
+        // Windows counts the superscript digits as digits too.
+        for bad in ["addon:COM¹", "addon:lpt².txt", "addon:Com³.lua", "addon:LPT0"] {
+            assert!(!is_key(bad), "{bad}");
+        }
         assert!(is_key("settings") && is_key("addon:WeakAuras") && is_key("addon:!KalielsTracker") && is_key("addon:Big Wigs"));
+        // Names that only start like a device are anyone's.
+        assert!(is_key("addon:CompactRaid") && is_key("addon:COM10") && is_key("addon:LPT") && is_key("addon:Console"));
     }
 
     #[test]

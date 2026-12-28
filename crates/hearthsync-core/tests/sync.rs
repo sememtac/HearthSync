@@ -693,6 +693,27 @@ fn a_claim_left_for_a_day_no_longer_holds_the_others() {
     assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 2"));
 }
 
+#[test]
+fn a_claim_from_the_future_or_a_time_no_clock_gives_doesnt_hold_the_others() {
+    use hearthsync_core::sync::{CLAIM_AHEAD, Claim};
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let now = pieces::now();
+    // A clock an hour fast still counts as playing; one further ahead than a clock could be off, or a time the
+    // storage made up, holds nobody back.
+    for (start, holds) in [(now + 3600, true), (now + CLAIM_AHEAD + 3600, false), (i64::MAX, false), (i64::MIN, false)] {
+        let mut head = remote.head("_forever_").unwrap();
+        head.claim = Some(Claim { machine: pc.me.clone(), session_start: start, released: false });
+        remote.put_head("_forever_", &head).unwrap();
+        // The Mac has changes of its own to upload, which waits while the PC plays (taking the PC's last upload
+        // never does).
+        write(&mac.flavour_dir, SV, &format!("x = {start}"));
+        let outcome = mac.idle().unwrap();
+        assert_eq!(matches!(outcome, Outcome::Waiting { .. }), holds, "a claim from {start}: {outcome:?}");
+    }
+}
+
 /// The settings piece's hash in the latest sync.
 fn latest_settings(w: &World) -> String {
     FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone()

@@ -34,10 +34,22 @@ pub struct Claim {
 /// that computer comes back, its session is still uploaded (or kept as a spare copy if another took over).
 pub const CLAIM_ABANDONED: i64 = 24 * 3600;
 
+/// How far past this computer's clock a claim may start and still count: clocks drift or are set wrong, but a
+/// claim from further ahead is damage, not a computer playing, and would hold the others back until that date.
+pub const CLAIM_AHEAD: i64 = 24 * 3600;
+
 impl Claim {
-    /// Whether this claim still means a computer is playing: not released, and not abandoned.
+    /// Whether this claim still means a computer is playing: not released, not abandoned, and not from further
+    /// ahead than a clock could be off.
     pub fn active(&self) -> bool {
-        !self.released && now() - self.session_start < CLAIM_ABANDONED
+        self.active_at(now())
+    }
+
+    /// The same, at the time `now`. The time is the storage's word, so any value is taken (no overflow).
+    pub fn active_at(&self, now: i64) -> bool {
+        !self.released
+            && self.session_start <= now.saturating_add(CLAIM_AHEAD)
+            && now.saturating_sub(self.session_start) < CLAIM_ABANDONED
     }
 }
 
@@ -469,7 +481,8 @@ const DAY: i64 = 86_400;
 /// weeks are fixed, not counted back from now, so a kept upload stays kept until it's too old, and every computer
 /// picks the same ones.
 fn spread_slot(made: i64, now: i64, keep_days: u32) -> Option<(u8, i64)> {
-    let age = (now - made).max(0);
+    // The time is the storage's word, so any value is taken (no overflow).
+    let age = now.saturating_sub(made).max(0);
     if age < 7 * DAY {
         Some((0, made.div_euclid(DAY)))
     } else if age < i64::from(keep_days) * DAY {
@@ -1234,7 +1247,7 @@ impl<R: Remote> Engine<R> {
                 continue;
             }
             let since = seen.get(&hash).copied().unwrap_or(now);
-            if now - since >= self.gc_grace {
+            if now.saturating_sub(since) >= self.gc_grace {
                 self.remote.delete_piece(&self.flavour, &hash)?;
             } else {
                 still_unused.insert(hash, since);
