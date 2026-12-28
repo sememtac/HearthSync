@@ -136,9 +136,103 @@ pub fn files(flavour_dir: &Path, key: &str) -> Result<Vec<(String, PathBuf)>> {
     Ok(out)
 }
 
-/// What a piece's files take up on this computer, as they are (unpacked): what Available Clients shows.
-pub fn disk_size(flavour_dir: &Path, key: &str) -> Result<u64> {
-    Ok(files(flavour_dir, key)?.iter().map(|(_, path)| fs::symlink_metadata(path).map_or(0, |m| m.len())).sum())
+/// What a piece takes up: its files on this computer, and packed as `build` zips them (what it's sent and stored as).
+#[derive(Serialize, Deserialize, Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PieceSize {
+    pub disk: u64,
+    pub packed: u64,
+}
+
+impl std::ops::Add for PieceSize {
+    type Output = PieceSize;
+    fn add(self, other: PieceSize) -> PieceSize {
+        PieceSize { disk: self.disk + other.disk, packed: self.packed + other.packed }
+    }
+}
+
+impl std::iter::Sum for PieceSize {
+    fn sum<I: Iterator<Item = PieceSize>>(sizes: I) -> PieceSize {
+        sizes.fold(PieceSize::default(), |a, b| a + b)
+    }
+}
+
+/// Remembers what each file packs to by its size and modification time, so working out a client's sizes deflates only
+/// the files that changed: packing a client's few GB takes a while.
+#[derive(Serialize, Deserialize, Default)]
+pub struct PackedCache {
+    files: HashMap<String, (u64, u128, u64)>,
+    /// Files looked at this time; the others are gone and drop out on save.
+    #[serde(skip)]
+    seen: HashSet<String>,
+    #[serde(skip)]
+    changed: bool,
+}
+
+impl PackedCache {
+    pub fn load(path: &Path) -> PackedCache {
+        fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+    }
+
+    /// Writes what it learned; files not looked at since loading are gone and drop out.
+    pub fn save(&mut self, path: &Path) -> Result<()> {
+        let before = self.files.len();
+        let seen = &self.seen;
+        self.files.retain(|rel, _| seen.contains(rel));
+        if !self.changed && self.files.len() == before && path.exists() {
+            return Ok(());
+        }
+        if let Some(dir) = path.parent() {
+            fs::create_dir_all(dir)?;
+        }
+        fs::write(path, serde_json::to_vec(self)?)?;
+        self.changed = false;
+        Ok(())
+    }
+
+    /// What a piece's files take up on this computer and packed: each file deflated as `build` does (the zip crate's
+    /// default level), with its zip headers, and the archive's end.
+    pub fn piece_size(&mut self, flavour_dir: &Path, key: &str) -> Result<PieceSize> {
+        let mut size = PieceSize::default();
+        for (rel, path) in files(flavour_dir, key)? {
+            crate::cancel::check()?;
+            let meta = fs::symlink_metadata(&path)?;
+            let mtime = meta.modified()?.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+            let packed = match self.files.get(&rel) {
+                Some(&(len, time, packed)) if len == meta.len() && time == mtime => packed,
+                _ => {
+                    let packed = deflated_size(&path)?;
+                    self.files.insert(rel.clone(), (meta.len(), mtime, packed));
+                    self.changed = true;
+                    packed
+                }
+            };
+            // The local header and the central directory's entry, each with the file's name.
+            size.disk += meta.len();
+            size.packed += packed + 30 + 46 + 2 * rel.len() as u64;
+            self.seen.insert(rel);
+        }
+        if size.disk > 0 {
+            size.packed += 22;
+        }
+        Ok(size)
+    }
+}
+
+/// How many bytes a file deflates to, as the zip crate packs it.
+fn deflated_size(path: &Path) -> Result<u64> {
+    struct Counted(u64);
+    impl Write for Counted {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            self.0 += buf.len() as u64;
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+    let mut deflate = flate2::write::DeflateEncoder::new(Counted(0), flate2::Compression::default());
+    std::io::copy(&mut fs::File::open(path)?, &mut deflate)?;
+    Ok(deflate.finish()?.0)
 }
 
 /// Remembers each file's hash by size and modification time, so checking 500 MB of addons for changes

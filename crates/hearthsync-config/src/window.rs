@@ -3,6 +3,7 @@
 //! (`Reply`, same id); the app also tells the window when something changed (`Push`). The window exits when its
 //! stdin closes, so it never outlives the app.
 
+use hearthsync_core::pieces::PieceSize;
 use hearthsync_core::sync::{Options, Progress, Step};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -158,12 +159,12 @@ pub struct FlavourStatus {
     pub cancelling: bool,
 }
 
-/// What a client's files take up on this computer (`disk_sizes`): its settings, and each addon folder (a linked one
-/// counts nothing: it isn't synced). The window adds up what's ticked.
+/// What a client's pieces take up (`client_sizes`): its settings and each addon folder, on this computer and packed as
+/// they're sent (a linked addon counts nothing: it isn't synced). The window adds up what's ticked.
 #[derive(Serialize, Deserialize, Debug, Clone, Default, PartialEq)]
-pub struct DiskSizes {
-    pub settings: u64,
-    pub addons: BTreeMap<String, u64>,
+pub struct ClientSizes {
+    pub settings: PieceSize,
+    pub addons: BTreeMap<String, PieceSize>,
 }
 
 /// The window's Save: what `save_settings` takes.

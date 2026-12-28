@@ -2,7 +2,7 @@
 
 use crate::worker::{Job, Msg, Shared};
 use crate::{icons, window};
-use hearthsync_config::window::{DiskSizes, FlavourView, ProviderInfo, Push, SettingsChoice, WindowState};
+use hearthsync_config::window::{ClientSizes, FlavourView, ProviderInfo, Push, SettingsChoice, WindowState};
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::folder;
 use hearthsync_core::game;
@@ -26,7 +26,7 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "get_state" => Ok(json!(get_state(app, shared))),
         "addon_icons" => addon_icons(shared, &flavour()?).map(|icons| json!(icons)),
         "client_icons" => Ok(json!(client_icons(app, shared))),
-        "disk_sizes" => Ok(json!(disk_sizes(shared))),
+        "client_sizes" => Ok(json!(client_sizes(shared))),
         "save_settings" => {
             let settings = serde_json::from_value(args.get("settings").cloned().unwrap_or_default()).map_err(|e| e.to_string())?;
             save_settings(app, shared, settings).map(done)
@@ -76,24 +76,33 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
     }
 }
 
-/// What each client's files take up on this computer, for Available Clients: its settings and each addon folder (a
-/// linked one counts nothing). Read from the files' sizes, not their contents.
-fn disk_sizes(shared: &Shared) -> std::collections::BTreeMap<String, DiskSizes> {
+/// What each client's pieces take up, for Available Clients: its settings and each addon folder, on this computer and
+/// packed (a linked addon counts nothing). Clients are worked out side by side, each remembering what its files pack
+/// to (`<data>/<client>.packed.json`), so after the first time only changed files are read; one window asking at a
+/// time.
+fn client_sizes(shared: &Shared) -> std::collections::BTreeMap<String, ClientSizes> {
+    static ONE_AT_A_TIME: Mutex<()> = Mutex::new(());
+    let _turn = ONE_AT_A_TIME.lock().unwrap_or_else(|e| e.into_inner());
     let config = shared.config.lock().unwrap().clone();
-    let of = |dir: &Path, key: &str| pieces::disk_size(dir, key).unwrap_or(0);
-    config
-        .flavours
-        .keys()
-        .filter_map(|name| {
-            let dir = config.flavour_dir(name)?;
-            let addons = game::addon_folders(&dir).unwrap_or_default();
-            let sizes = DiskSizes {
-                settings: of(&dir, pieces::SETTINGS),
-                addons: addons.iter().map(|a| (a.clone(), of(&dir, &pieces::addon_key(a)))).collect(),
-            };
-            Some((name.clone(), sizes))
-        })
-        .collect()
+    let clients: Vec<(String, PathBuf)> = config.flavours.keys().filter_map(|name| Some((name.clone(), config.flavour_dir(name)?))).collect();
+    std::thread::scope(|scope| {
+        let workers: Vec<_> = clients
+            .iter()
+            .map(|(name, dir)| {
+                scope.spawn(move || {
+                    let path = shared.data_dir.join(format!("{name}.packed.json"));
+                    let mut cache = pieces::PackedCache::load(&path);
+                    let mut of = |key: &str| cache.piece_size(dir, key).unwrap_or_default();
+                    let settings = of(pieces::SETTINGS);
+                    let addons = game::addon_folders(dir).unwrap_or_default();
+                    let addons = addons.iter().map(|a| (a.clone(), of(&pieces::addon_key(a)))).collect();
+                    let _ = cache.save(&path);
+                    (name.clone(), ClientSizes { settings, addons })
+                })
+            })
+            .collect();
+        workers.into_iter().filter_map(|w| w.join().ok()).collect()
+    })
 }
 
 /// Changes the settings and saves them, one change at a time: commands run on their own threads, and two changes

@@ -1496,15 +1496,28 @@ fn a_cancelled_backup_stops_and_leaves_no_backup() {
 }
 
 #[test]
-fn a_clients_size_on_disk_is_what_it_would_sync() {
+fn a_clients_sizes_are_what_it_would_sync_and_send() {
     let w = World::new();
     let pc = w.machine("PC");
-    write(&pc.flavour_dir, SV, "x = 1");
+    write(&pc.flavour_dir, SV, &"MyAddonDB = { scale = 1.0, shown = true }\n".repeat(400));
     write(&pc.flavour_dir, TOC, "## Title: Mine");
+    // Something that doesn't pack smaller.
+    let noise: Vec<u8> = (0..20_000u32).map(|i| (i.wrapping_mul(2_654_435_761) >> 13) as u8).collect();
+    fs::write(pc.flavour_dir.join("Interface/AddOns/MyAddon/sound.ogg"), &noise).unwrap();
     // Left out like in a sync: Config.wtf (outside WTF/Account) and a .bak beside a saved file.
     write(&pc.flavour_dir, "WTF/Config.wtf", "SET a 1");
     write(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/MyAddon.lua.bak", "old");
-    assert_eq!(pieces::disk_size(&pc.flavour_dir, pieces::SETTINGS).unwrap(), "x = 1".len() as u64);
-    assert_eq!(pieces::disk_size(&pc.flavour_dir, &pieces::addon_key("MyAddon")).unwrap(), "## Title: Mine".len() as u64);
-    assert_eq!(pieces::disk_size(&pc.flavour_dir, &pieces::addon_key("Gone")).unwrap(), 0);
+
+    let mut cache = pieces::PackedCache::default();
+    for key in [pieces::SETTINGS.to_string(), pieces::addon_key("MyAddon")] {
+        let size = cache.piece_size(&pc.flavour_dir, &key).unwrap();
+        let disk: u64 = pieces::files(&pc.flavour_dir, &key).unwrap().iter().map(|(_, p)| fs::metadata(p).unwrap().len()).sum();
+        assert_eq!(size.disk, disk, "{key}: the files a sync takes, as they are");
+        // What it packs to is what the piece built from it takes, to the byte or nearly.
+        let zip = w.tmp.path().join("piece.zip");
+        pieces::build(&pc.flavour_dir, &key, &zip).unwrap();
+        let built = fs::metadata(&zip).unwrap().len();
+        assert!(size.packed.abs_diff(built) <= built / 100 + 64, "{key}: about {} packed, built {built}", size.packed);
+    }
+    assert_eq!(cache.piece_size(&pc.flavour_dir, &pieces::addon_key("Gone")).unwrap(), pieces::PieceSize::default());
 }
