@@ -10,7 +10,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [windows-latest, macos-latest]
+        # An Intel Mac, as in release.yml: GitHub's Apple Silicon machines were too scarce to start the tests
+        # (cancelled after 15 minutes, "not acquired by Runner ... capacity constraints").
+        os: [windows-latest, macos-15-intel]
     runs-on: ${{ matrix.os }}
     steps:
       # Third-party actions are pinned to commits: a moved tag can't change what runs.
