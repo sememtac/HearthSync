@@ -37,7 +37,8 @@ stored anywhere.
 
 ### Installing on macOS
 
-The Mac app isn't notarized by Apple, so macOS blocks it the first time:
+The Mac app isn't notarized by Apple yet, so macOS blocks it the first time. You only do this once; updates install
+on their own:
 
 1. Open the `.dmg` and drag HearthSync to Applications.
 2. Open HearthSync. macOS says it can't verify the developer; click **Done**.

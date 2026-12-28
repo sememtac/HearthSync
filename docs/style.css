@@ -223,6 +223,7 @@ button.btn { cursor: pointer; }
 .install li { margin: 8px 0; }
 .install li::marker { color: var(--gold); font-family: var(--serif); }
 .install b { color: var(--cream); font-weight: 600; }
+.install-note { margin: 14px 0 0; color: var(--muted); font-size: 14px; }
 .install .close {
   position: absolute; right: 12px; top: 12px;
   width: 26px; height: 24px; padding: 0;
