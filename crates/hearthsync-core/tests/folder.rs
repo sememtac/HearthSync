@@ -40,17 +40,19 @@ fn link_dir(target: &Path, link: &Path) {
 }
 
 /// Makes `link` a link to the file `target` if this computer allows it (Windows asks for Developer Mode or an
-/// administrator, as on GitHub's machines); whether it did.
+/// administrator); whether it did. GitHub's machines allow it, so there (`CI`) the tests that need one never skip.
 fn link_file(target: &Path, link: &Path) -> bool {
     #[cfg(unix)]
-    return std::os::unix::fs::symlink(target, link).is_ok();
+    let made = std::os::unix::fs::symlink(target, link);
     #[cfg(windows)]
-    {
-        let made = std::os::windows::fs::symlink_file(target, link).is_ok();
-        if !made {
+    let made = std::os::windows::fs::symlink_file(target, link);
+    match made {
+        Ok(()) => true,
+        Err(e) if std::env::var_os("CI").is_some() => panic!("a file link can't be made here: {e}"),
+        Err(_) => {
             eprintln!("skipped: this computer doesn't allow file links");
+            false
         }
-        made
     }
 }
 
