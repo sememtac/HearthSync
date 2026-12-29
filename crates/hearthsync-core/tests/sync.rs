@@ -1521,3 +1521,60 @@ fn a_clients_sizes_are_what_it_would_sync_and_send() {
     }
     assert_eq!(cache.piece_size(&pc.flavour_dir, &pieces::addon_key("Gone")).unwrap(), pieces::PieceSize::default());
 }
+
+#[test]
+fn clients_sharing_one_addons_folder_put_downloads_in_one_at_a_time() {
+    // Classic and Classic Era reach one AddOns folder through links (players share addons that way), and their
+    // workers sync at once: downloads of one addon to both, round after round, take turns instead of swapping in
+    // each other's half-made folders.
+    let tmp = TempDir::new().unwrap();
+    let addons = tmp.path().join("AddOns");
+    fs::create_dir_all(&addons).unwrap();
+    let flavours: Vec<PathBuf> = ["_classic_", "_classic_era_"].iter().map(|f| tmp.path().join("game").join(f)).collect();
+    for dir in &flavours {
+        fs::create_dir_all(dir.join("Interface")).unwrap();
+        link_dir(&addons, &dir.join("Interface").join("AddOns"));
+    }
+    let key = pieces::addon_key("X");
+    let files = |v: usize| -> BTreeSet<String> { (0..40).map(|n| format!("v{v}-{n}.lua")).chain(["X.toc".to_string()]).collect() };
+    let zips: Vec<PathBuf> = (0..2)
+        .map(|v| {
+            let source = tmp.path().join(format!("source{v}"));
+            for name in files(v) {
+                write(&source, &format!("Interface/AddOns/X/{name}"), &format!("{name} {}", "x".repeat(4000)));
+            }
+            let zip = tmp.path().join(format!("x{v}.zip"));
+            pieces::build(&source, &key, &zip).unwrap();
+            zip
+        })
+        .collect();
+    let rounds = 30;
+    let together = std::sync::Arc::new(std::sync::Barrier::new(2));
+    let workers: Vec<_> = (0..2)
+        .map(|v| {
+            let (dir, zip, key, together) = (flavours[v].clone(), zips[v].clone(), key.clone(), together.clone());
+            let copies = tmp.path().join(format!("copies{v}"));
+            std::thread::spawn(move || {
+                fs::create_dir_all(&copies).unwrap();
+                (0..rounds)
+                    .map(|round| {
+                        together.wait();
+                        pieces::apply(&zip, &dir, &key, &copies.join(format!("{round}.zip"))).map_err(|e| format!("{e:#}"))
+                    })
+                    .collect::<Vec<_>>()
+            })
+        })
+        .collect();
+    for (v, worker) in workers.into_iter().enumerate() {
+        for (round, applied) in worker.join().unwrap().into_iter().enumerate() {
+            assert!(applied.is_ok(), "client {v}, round {round}: {}", applied.unwrap_err());
+        }
+    }
+    // One whole version in place, and nothing half-made beside it.
+    let listed = |dir: &Path| -> BTreeSet<String> {
+        fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
+    };
+    let there = listed(&addons.join("X"));
+    assert!(there == files(0) || there == files(1), "a mix of versions, or part of one: {there:?}");
+    assert_eq!(listed(&addons), BTreeSet::from(["X".to_string()]), "a swap's leftovers");
+}

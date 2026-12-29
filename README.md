@@ -135,7 +135,8 @@ needed, or the app is running for a settings change); 3 not set up (no settings,
 and settings on all of them: someone signed in to your account, or, for a shared directory, everyone with write
 access to it. HearthSync checks that each download arrived whole, against its fingerprint, but a fingerprint can't
 tell who made a file. A file found damaged is removed from the storage, for a computer that has the real one to put
-back, but only while it's still the copy that was read.
+back, but only while it's still the copy that was read. Google Drive can't remove a file only if it's unchanged, so
+there HearthSync never puts new bytes in an addon file already stored: the copy read is the copy removed.
 
 **What that's limited to.** On your computers, HearthSync only ever writes inside a client's `WTF/Account` and
 `Interface/AddOns`, and, for a shared directory, inside its `HearthSync` folder there: a download that names any
@@ -147,7 +148,8 @@ addon folder that is a link or holds one, like a developer's working copy linked
 computer as if unchecked: it isn't uploaded, a download never replaces it, and your other computers keep their own
 copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
 `AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
-addons, or settings moved to another drive, say). In a shared directory, a link anywhere in the `HearthSync` folder
+addons, or settings moved to another drive, say); clients sharing one folder that way take turns putting downloads
+in it. In a shared directory, a link anywhere in the `HearthSync` folder
 is refused as damage, and HearthSync writes there only new files, under names nobody can guess. A folder found where
 HearthSync keeps a file is moved aside (its name ends in `.hearthsync-aside`) for you to remove, not deleted. These
 checks cover what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a

@@ -6,11 +6,12 @@ use crate::newfile;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
+use std::sync::Mutex;
+use std::time::{Duration, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 
 pub const SETTINGS: &str = "settings";
@@ -496,6 +497,36 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
     apply_within(piece, flavour_dir, key, backup, &LIMITS)
 }
 
+/// The folders a download is changing now: AddOns or WTF/Account folders, as the file system resolves them.
+static CHANGING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+
+/// A download's hold on the folder it changes. Two clients can reach one folder through links (one AddOns folder for
+/// Classic and Classic Era) while their workers sync at once, and their swaps there use the same names: they take
+/// turns. Let go when dropped.
+struct Changing(PathBuf);
+
+impl Changing {
+    /// Holds the folder `rel` of the flavour folder once no other download is changing it. A Cancel stops the wait.
+    fn hold(flavour_dir: &Path, rel: &str) -> Result<Changing> {
+        let path = dir_of(flavour_dir, rel);
+        // A link and what it leads to are one folder; a folder not made yet goes by its own path.
+        let folder = fs::canonicalize(&path).unwrap_or(path);
+        loop {
+            if CHANGING.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.clone()) {
+                return Ok(Changing(folder));
+            }
+            crate::cancel::check()?;
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+}
+
+impl Drop for Changing {
+    fn drop(&mut self) {
+        CHANGING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+    }
+}
+
 fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limits: &Limits) -> Result<()> {
     let prefix = prefix(key)?;
     let dir = dir_of(flavour_dir, &prefix);
@@ -528,6 +559,8 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         Ok(n)
     };
 
+    // From the copy kept of what's there through the swap, no other download changes the folder.
+    let _changing = Changing::hold(flavour_dir, if key == SETTINGS { &prefix } else { "Interface/AddOns" })?;
     if !files(flavour_dir, key)?.is_empty() {
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
@@ -597,6 +630,8 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 /// be listed in full fails it (it's tried again), rather than leaving an old addon hidden.
 pub fn recover_interrupted(flavour_dir: &Path) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
+    // A swap another client is making there now isn't an interrupted one.
+    let _changing = Changing::hold(flavour_dir, "Interface/AddOns")?;
     let entries = match fs::read_dir(&addons) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

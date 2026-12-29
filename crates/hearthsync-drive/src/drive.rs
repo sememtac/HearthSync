@@ -71,9 +71,10 @@ struct FileRef {
     md5_checksum: Option<String>,
 }
 
-/// The files among what a listing found, in its order (oldest first): a folder under a file's name is never that file.
+/// The files among what a listing found, in its order (oldest first): a folder, a shortcut or a Google document
+/// under a file's name (Drive's own kinds, application/vnd.google-apps.*) is never that file.
 fn files_only(found: Vec<FileRef>) -> impl Iterator<Item = FileRef> {
-    found.into_iter().filter(|f| f.mime_type != FOLDER_MIME)
+    found.into_iter().filter(|f| !f.mime_type.starts_with("application/vnd.google-apps."))
 }
 
 /// The first (oldest) file of each name a listing found, in its order. Drive lets two files share a name (two
@@ -369,22 +370,23 @@ impl DriveRemote {
 
     fn upload_in(&self, parent: &str, name: &str, mime: &str, data: &[u8]) -> Result<()> {
         let open = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(std::io::Cursor::new(data))) };
-        self.upload_reader(parent, name, mime, data.len() as u64, &open, &|_, _| {})
+        self.upload_reader(parent, name, mime, data.len() as u64, true, &open, &|_, _| {})
     }
 
-    /// Creates or replaces a file with a resumable upload (an addon piece can run to tens of MB), reporting
-    /// `bytes(done, total)` as it goes. A transfer cut off midway starts again in a fresh upload session,
-    /// from `open` again, up to four times.
+    /// Creates a file, or with `replace` puts new bytes in the one of that name, with a resumable upload (an addon
+    /// piece can run to tens of MB), reporting `bytes(done, total)` as it goes. A transfer cut off midway starts
+    /// again in a fresh upload session, from `open` again, up to four times.
     fn upload_reader<'a>(
         &self,
         parent: &str,
         name: &str,
         mime: &str,
         len: u64,
+        replace: bool,
         open: &dyn Fn() -> Result<Box<dyn Read + 'a>>,
         bytes: &dyn Fn(u64, u64),
     ) -> Result<()> {
-        http::retry(&[ErrorKind::Offline, ErrorKind::Busy], || self.upload_once(parent, name, mime, len, open, bytes))
+        http::retry(&[ErrorKind::Offline, ErrorKind::Busy], || self.upload_once(parent, name, mime, len, replace, open, bytes))
     }
 
     fn upload_once<'a>(
@@ -393,10 +395,11 @@ impl DriveRemote {
         name: &str,
         mime: &str,
         len: u64,
+        replace: bool,
         open: &dyn Fn() -> Result<Box<dyn Read + 'a>>,
         bytes: &dyn Fn(u64, u64),
     ) -> Result<()> {
-        let existing = self.file_in(parent, name)?;
+        let existing = if replace { self.file_in(parent, name)? } else { None };
         let start = self.send("starting an upload", |agent, auth| match &existing {
             Some(id) => agent
                 .patch(format!("{UPLOAD}/{id}"))
@@ -626,7 +629,10 @@ impl Remote for DriveRemote {
         let open = || -> Result<Box<dyn Read + '_>> { Ok(Box::new(fs::File::open(src)?)) };
         self.again(|| {
             let dir = self.path(&format!("{flavour}/pieces"), true)?.context("creating a directory")?;
-            self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, &open, bytes)
+            // Always a new file, never new bytes in one there: a damaged copy is removed by its id once its checksum
+            // was read again (`delete_damaged_piece`), which bytes put in that file meanwhile would be lost with. Two
+            // of one name (two computers uploading it at once) are fine: the oldest is read, a removal takes both.
+            self.upload_reader(&dir, &format!("{hash}.zip"), "application/zip", len, false, &open, bytes)
         })
     }
 
@@ -653,7 +659,8 @@ impl Remote for DriveRemote {
             Err(e) if kind_of(&e) == ErrorKind::NotFound => return Ok(false),
             read => read?.body_mut().read_json()?,
         };
-        // Looked at just before the removal: bytes put in this file in between are the window this leaves.
+        // No computer puts other bytes in a piece's file (`put_piece` makes a new one), so these are still its bytes
+        // when it's removed; only another program changing the file in place could come in between.
         if now.trashed || now.md5_checksum.as_deref() != Some(md5) {
             return Ok(false);
         }
@@ -759,6 +766,20 @@ mod tests {
         assert!(pieces_of(listed).is_empty());
         let named = vec![found("1", "head.json", FOLDER_MIME, 0), found("2", "head.json", "application/json", 9)];
         assert_eq!(files_only(named).map(|f| f.id).collect::<Vec<_>>(), ["2"], "a folder named like a record isn't it");
+    }
+
+    #[test]
+    fn a_shortcut_or_a_google_document_under_a_piece_name_is_never_the_piece() {
+        let hash = "c".repeat(64);
+        let name = format!("{hash}.zip");
+        for mime in ["application/vnd.google-apps.shortcut", "application/vnd.google-apps.document"] {
+            assert!(pieces_of(vec![found("1", &name, mime, 0)]).is_empty(), "{mime}");
+        }
+        // The oldest of the name a shortcut, then the piece: the piece is the one read.
+        let listed = vec![found("short", &name, "application/vnd.google-apps.shortcut", 0), found("zip", &name, "application/zip", 7)];
+        assert_eq!(pieces_of(listed), BTreeMap::from([(hash, Some(7))]));
+        let records = vec![found("doc", "head.json", "application/vnd.google-apps.document", 0), found("json", "head.json", "application/json", 9)];
+        assert_eq!(files_only(records).map(|f| f.id).collect::<Vec<_>>(), ["json"]);
     }
 
     #[test]

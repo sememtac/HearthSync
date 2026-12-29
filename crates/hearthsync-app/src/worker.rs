@@ -877,25 +877,75 @@ mod tests {
         }
     }
 
+    #[test]
+    fn cancelling_one_client_leaves_the_others_running() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (shared, storage) = synced_clients(&tmp, &["_classic_", "_classic_era_"]);
+        let (notices_tx, notices) = channel();
+        let (release, release_rx) = channel();
+        let held = Arc::new(AtomicBool::new(false));
+        let ui = Watch { notices: Mutex::new(notices_tx), hold: "Classic: uploading", held: held.clone(), release: Mutex::new(release_rx) };
+        let (tx, rx) = channel();
+        let worker_shared = shared.clone();
+        std::thread::spawn(move || run(worker_shared, rx, ui));
+        tx.send(Msg::Job(Job::Backup, "_classic_".into())).unwrap();
+
+        // Classic's Cancel pressed while its backup uploads...
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !held.load(Ordering::SeqCst) {
+            assert!(Instant::now() < deadline, "Classic's backup never started uploading");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        shared.cancels.lock().unwrap()["_classic_"].store(true, Ordering::SeqCst);
+        // ...and Classic Era, asked for a backup then, makes it all the same.
+        tx.send(Msg::Job(Job::Backup, "_classic_era_".into())).unwrap();
+        let backed_up = |label: &str| (format!("HearthSync: {label}"), "Backed up this computer's files.".to_string());
+        loop {
+            let notice = notices.recv_timeout(Duration::from_secs(60)).expect("Classic Era's backup never finished");
+            assert_ne!(notice, backed_up("Classic"), "Classic backed up after its Cancel");
+            if notice == backed_up("Classic Era") {
+                break;
+            }
+        }
+        release.send(()).unwrap();
+        let text = || shared.flavours.lock().unwrap().get("_classic_").map(|s| s.text.clone()).unwrap_or_default();
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while text() != "Backup cancelled" {
+            assert!(Instant::now() < deadline, "Classic's backup wasn't cancelled: {}", text());
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let remote = hearthsync_core::folder::FolderRemote(storage.join("HearthSync"));
+        assert!(remote.get_backup("_classic_").unwrap().is_none());
+        assert!(remote.get_backup("_classic_era_").unwrap().is_some());
+    }
+
     /// A storage folder and one synced client (Classic) with a few files, as the workers see them.
     fn one_client(tmp: &tempfile::TempDir) -> (Arc<Shared>, PathBuf) {
+        synced_clients(tmp, &["_classic_"])
+    }
+
+    /// A storage folder and these synced clients, each with a few files, as the workers see them.
+    fn synced_clients(tmp: &tempfile::TempDir, names: &[&str]) -> (Arc<Shared>, PathBuf) {
         let game = tmp.path().join("game");
-        for (rel, text) in [
-            ("WTF/Account/ME/SavedVariables/A.lua", "a = 1"),
-            ("Interface/AddOns/A/A.toc", "## Title: A"),
-            ("Interface/AddOns/B/B.toc", "## Title: B"),
-        ] {
-            let path = game.join("_classic_").join(rel);
-            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-            std::fs::write(path, text).unwrap();
+        for name in names {
+            for (rel, text) in [
+                ("WTF/Account/ME/SavedVariables/A.lua", "a = 1"),
+                ("Interface/AddOns/A/A.toc", "## Title: A"),
+                ("Interface/AddOns/B/B.toc", "## Title: B"),
+            ] {
+                let path = game.join(name).join(rel);
+                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+                std::fs::write(path, text).unwrap();
+            }
         }
         let storage = tmp.path().join("storage");
         std::fs::create_dir_all(&storage).unwrap();
         let client = serde_json::json!({ "enabled": true, "options": Options::default(), "skip_backup_suggestion": true });
+        let flavours: serde_json::Map<String, serde_json::Value> = names.iter().map(|n| (n.to_string(), client.clone())).collect();
         let config: Config = serde_json::from_value(serde_json::json!({
             "machine": { "id": "id-PC", "name": "PC" },
             "game_root": game,
-            "flavours": { "_classic_": client },
+            "flavours": flavours,
             "provider": "folder",
             "folder_path": storage,
         }))
@@ -921,44 +971,7 @@ mod tests {
     #[test]
     fn clients_sync_at_the_same_time() {
         let tmp = tempfile::TempDir::new().unwrap();
-        let game = tmp.path().join("game");
-        for flavour in ["_classic_", "_classic_era_"] {
-            for (rel, text) in [
-                ("WTF/Account/ME/SavedVariables/A.lua", "a = 1"),
-                ("Interface/AddOns/A/A.toc", "## Title: A"),
-                ("Interface/AddOns/B/B.toc", "## Title: B"),
-            ] {
-                let path = game.join(flavour).join(rel);
-                std::fs::create_dir_all(path.parent().unwrap()).unwrap();
-                std::fs::write(path, text).unwrap();
-            }
-        }
-        let storage = tmp.path().join("storage");
-        std::fs::create_dir_all(&storage).unwrap();
-        let client = serde_json::json!({ "enabled": true, "options": Options::default(), "skip_backup_suggestion": true });
-        let config: Config = serde_json::from_value(serde_json::json!({
-            "machine": { "id": "id-PC", "name": "PC" },
-            "game_root": game,
-            "flavours": { "_classic_": client, "_classic_era_": client },
-            "provider": "folder",
-            "folder_path": storage,
-        }))
-        .unwrap();
-        let provider: Arc<dyn Provider> = Arc::new(SyncedFolder::new(Some(storage)));
-        let shared = Arc::new(Shared {
-            provider: std::sync::RwLock::new(provider),
-            config: Mutex::new(config),
-            config_path: tmp.path().join("config.json"),
-            data_dir: tmp.path().join("data"),
-            status: Mutex::default(),
-            flavours: Mutex::default(),
-            busy: AtomicUsize::default(),
-            sync_lock: SyncLock::default(),
-            blocked: Mutex::default(),
-            cancels: Mutex::default(),
-            location: Mutex::default(),
-            linked: Mutex::default(),
-        });
+        let (shared, _) = synced_clients(&tmp, &["_classic_", "_classic_era_"]);
         let (notices_tx, notices) = channel();
         let (release, release_rx) = channel();
         let held = Arc::new(AtomicBool::new(false));
