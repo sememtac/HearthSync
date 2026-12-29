@@ -9,6 +9,7 @@ use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::ThreadId;
@@ -504,10 +505,19 @@ static HELD: Mutex<BTreeMap<PathBuf, ThreadId>> = Mutex::new(BTreeMap::new());
 /// A hold on a client's folders while a download changes one, or while they're read as a whole (`hold_for_reading`).
 /// Two clients can reach one folder through links (one AddOns folder for Classic and Classic Era) while their workers
 /// sync at once: their swaps there use the same names, and a reading caught between a swap's two renames would take
-/// that addon for gone. So they take turns. Let go when dropped.
-pub struct Hold(Vec<PathBuf>);
+/// that addon for gone. So they take turns. Let go when dropped, on the thread that took it: it can't be sent to
+/// another, as `HELD` names that thread.
+pub struct Hold {
+    folders: Vec<PathBuf>,
+    thread: PhantomData<*const ()>,
+}
 
 impl Hold {
+    /// Whether `folder` (resolved) is one of the folders held, or inside one.
+    fn covers(&self, folder: &Path) -> bool {
+        self.folders.iter().any(|held| folder.starts_with(held))
+    }
+
     /// Holds the folders `rels` of the flavour folder, all at once, when no other hold has any of them or a folder
     /// inside or around one (so two holds never wait on each other). A Cancel stops the wait. A thread asking again
     /// for what it holds is an error, as it would wait for itself.
@@ -523,7 +533,7 @@ impl Hold {
                 }
                 if folders.iter().all(|f| taken(f).is_none()) {
                     held.extend(folders.iter().map(|f| (f.clone(), me)));
-                    return Ok(Hold(folders));
+                    return Ok(Hold { folders, thread: PhantomData });
                 }
             }
             crate::cancel::check()?;
@@ -535,7 +545,7 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-        for folder in &self.0 {
+        for folder in &self.folders {
             held.remove(folder);
         }
     }
@@ -667,8 +677,11 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 /// addons are looked at, so an interrupted swap never looks like an uninstalled addon; an AddOns folder that can't
 /// be listed in full fails it (it's tried again), rather than leaving an old addon hidden. Runs with the folders
 /// held (`hold_for_reading`): a swap another client is making there isn't an interrupted one.
-pub fn recover_interrupted(flavour_dir: &Path, _held: &Hold) -> Result<()> {
+pub fn recover_interrupted(flavour_dir: &Path, held: &Hold) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
+    if !held.covers(&resolved(&addons)?) {
+        bail!("{} is not held for its recovery", addons.display());
+    }
     let entries = match fs::read_dir(&addons) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
@@ -724,6 +737,17 @@ mod tests {
         let (outer, inner) = (Path::new("game").join("AddOns"), Path::new("game").join("AddOns").join("X"));
         assert!(overlaps(&outer, &inner) && overlaps(&inner, &outer) && overlaps(&outer, &outer));
         assert!(!overlaps(&outer, &Path::new("game").join("AddOnsOld")), "a name that starts the same is another folder");
+    }
+
+    #[test]
+    fn recovery_runs_only_with_its_own_folders_held() {
+        let (mine, theirs) = (tempfile::TempDir::new().unwrap(), tempfile::TempDir::new().unwrap());
+        let held = hold_for_reading(theirs.path()).unwrap();
+        let refused = recover_interrupted(mine.path(), &held).unwrap_err();
+        assert!(format!("{refused:#}").contains("is not held for its recovery"), "{refused:#}");
+        drop(held);
+        let held = hold_for_reading(mine.path()).unwrap();
+        recover_interrupted(mine.path(), &held).unwrap();
     }
 
     #[test]
