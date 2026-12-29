@@ -527,11 +527,13 @@ impl Hold {
         loop {
             {
                 let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-                let taken = |f: &PathBuf| held.iter().find(|(h, _)| overlaps(h, f)).map(|(_, by)| *by);
-                if let Some(folder) = folders.iter().find(|f| taken(f) == Some(me)) {
+                // Every held folder it overlaps counts, not just the first: one of this thread's can sit beside
+                // another thread's inside the folder asked for.
+                let mine = |f: &PathBuf| held.iter().any(|(h, by)| *by == me && overlaps(h, f));
+                if let Some(folder) = folders.iter().find(|f| mine(f)) {
                     bail!("{} is already held by this thread", folder.display());
                 }
-                if folders.iter().all(|f| taken(f).is_none()) {
+                if folders.iter().all(|f| !held.keys().any(|h| overlaps(h, f))) {
                     held.extend(folders.iter().map(|f| (f.clone(), me)));
                     return Ok(Hold { folders, thread: PhantomData });
                 }
@@ -550,6 +552,20 @@ impl Drop for Hold {
         }
     }
 }
+
+// A hold stays on the thread that took it (`HELD` names that thread): this stops compiling if `Hold` ever becomes
+// Send or Sync, as `some_item` then has two impls to choose from.
+const _: fn() = || {
+    trait AmbiguousIfImpl<A> {
+        fn some_item() {}
+    }
+    impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+    struct IfSend;
+    impl<T: ?Sized + Send> AmbiguousIfImpl<IfSend> for T {}
+    struct IfSync;
+    impl<T: ?Sized + Sync> AmbiguousIfImpl<IfSync> for T {}
+    let _ = <Hold as AmbiguousIfImpl<_>>::some_item;
+};
 
 /// Whether two folders are one, or one is inside the other.
 fn overlaps(a: &Path, b: &Path) -> bool {
@@ -737,6 +753,37 @@ mod tests {
         let (outer, inner) = (Path::new("game").join("AddOns"), Path::new("game").join("AddOns").join("X"));
         assert!(overlaps(&outer, &inner) && overlaps(&inner, &outer) && overlaps(&outer, &outer));
         assert!(!overlaps(&outer, &Path::new("game").join("AddOnsOld")), "a name that starts the same is another folder");
+    }
+
+    #[test]
+    fn a_thread_asking_for_a_folder_around_its_own_is_told_even_beside_another_threads() {
+        // Another thread holds shared/a-other, this one shared/z-mine; this one then asks for shared, which holds
+        // both. It's told at once, rather than waiting for itself behind the other thread's folder.
+        let tmp = tempfile::TempDir::new().unwrap();
+        let (taken, taken_rx) = std::sync::mpsc::channel();
+        let (release, release_rx) = std::sync::mpsc::channel::<()>();
+        let other = {
+            let dir = tmp.path().to_path_buf();
+            std::thread::spawn(move || {
+                let _held = Hold::folders(&dir, &["shared/a-other"]).unwrap();
+                taken.send(()).unwrap();
+                release_rx.recv().unwrap();
+            })
+        };
+        taken_rx.recv().unwrap();
+        let _mine = Hold::folders(tmp.path(), &["shared/z-mine"]).unwrap();
+        // Should it wait after all, a Cancel after two seconds ends the wait instead of the test hanging.
+        let request = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let watchdog = request.clone();
+        std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_secs(2));
+            watchdog.store(true, std::sync::atomic::Ordering::SeqCst);
+        });
+        let asked = crate::cancel::scope(&request, || Hold::folders(tmp.path(), &["shared"]).map(|_| ()));
+        let refused = asked.unwrap_err();
+        assert!(format!("{refused:#}").contains("already held by this thread"), "{refused:#}");
+        release.send(()).unwrap();
+        other.join().unwrap();
     }
 
     #[test]
