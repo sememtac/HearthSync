@@ -1,9 +1,12 @@
-# A tag like v0.1.0 builds the Windows installer and the macOS app (universal, unsigned) and attaches them
-# to a draft GitHub release, with latest.json and signatures for the app's updater. Installed copies update
+# A tag like v0.1.0 builds the Windows installer and the macOS app (universal, signed and notarized) and attaches
+# them to a draft GitHub release, with latest.json and signatures for the app's updater. Installed copies update
 # once the draft is published (the updater reads releases/latest).
-# Windows binaries are signed through the release environment's Azure login (see the azure/login step).
-# Secrets: HEARTHSYNC_CLIENT_ID / HEARTHSYNC_CLIENT_SECRET (the Google OAuth client, baked into the build) and
-# TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD (signs updates).
+# Windows binaries are signed through the release environment's Azure login (see the azure/login step); the Mac app
+# with the Developer ID certificate, then notarized by Apple (see the App Store Connect key step).
+# Secrets: HEARTHSYNC_CLIENT_ID / HEARTHSYNC_CLIENT_SECRET (the Google OAuth client, baked into the build),
+# TAURI_SIGNING_PRIVATE_KEY / TAURI_SIGNING_PRIVATE_KEY_PASSWORD (signs updates), and for the Mac app
+# APPLE_CERTIFICATE (the Developer ID .p12, base64) / APPLE_CERTIFICATE_PASSWORD / APPLE_SIGNING_IDENTITY and
+# APPLE_API_KEY / APPLE_API_ISSUER / APPLE_API_PRIVATE_KEY (an App Store Connect team key with Developer access).
 name: Release
 
 on:
@@ -60,6 +63,14 @@ jobs:
           client-id: ${{ secrets.AZURE_CLIENT_ID }}
           tenant-id: ${{ secrets.AZURE_TENANT_ID }}
           subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      # Apple notarizes the Mac app for an App Store Connect API key, which Tauri reads from a file: written to the
+      # runner's temporary folder, emptied when the job ends.
+      - if: matrix.os == 'macos-15-intel'
+        env:
+          APPLE_API_PRIVATE_KEY: ${{ secrets.APPLE_API_PRIVATE_KEY }}
+        run: |
+          printf '%s\n' "$APPLE_API_PRIVATE_KEY" > "$RUNNER_TEMP/AuthKey.p8"
+          echo "APPLE_API_KEY_PATH=$RUNNER_TEMP/AuthKey.p8" >> "$GITHUB_ENV"
       - uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0.6.2
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -67,12 +78,19 @@ jobs:
           HEARTHSYNC_CLIENT_SECRET: ${{ secrets.HEARTHSYNC_CLIENT_SECRET }}
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          # The Mac app only: signed with the Developer ID certificate (Tauri imports it into a keychain of its own),
+          # with the hardened runtime, then notarized and stapled.
+          APPLE_CERTIFICATE: ${{ matrix.os == 'macos-15-intel' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ matrix.os == 'macos-15-intel' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ matrix.os == 'macos-15-intel' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_API_KEY: ${{ matrix.os == 'macos-15-intel' && secrets.APPLE_API_KEY || '' }}
+          APPLE_API_ISSUER: ${{ matrix.os == 'macos-15-intel' && secrets.APPLE_API_ISSUER || '' }}
         with:
           projectPath: crates/hearthsync-app
           tauriScript: tauri
           tagName: ${{ github.ref_name }}
           releaseName: HearthSync ${{ github.ref_name }}
-          releaseBody: See the README for installing on macOS (the app is not notarized).
+          releaseBody: See the README for installing.
           releaseDraft: true
           includeUpdaterJson: true
           updaterJsonPreferNsis: true
