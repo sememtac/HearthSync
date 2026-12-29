@@ -615,7 +615,10 @@ impl<R: Remote> Engine<R> {
 
     /// The pieces this machine syncs, as they are on disk now.
     pub fn local(&self) -> Result<BTreeMap<String, String>> {
-        pieces::recover_interrupted(&self.flavour_dir)?;
+        // Read as a whole, with the folders held: another client sharing them (through links) waits to swap an addon
+        // there, so this never catches one moved aside and takes it for deleted.
+        let held = pieces::hold_for_reading(&self.flavour_dir)?;
+        pieces::recover_interrupted(&self.flavour_dir, &held)?;
         let cache_path = self.data_file("hashes.json");
         let mut cache = HashCache::load(&cache_path);
         let keys = self.synced_keys()?;

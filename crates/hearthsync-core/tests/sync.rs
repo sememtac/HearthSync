@@ -1549,14 +1549,28 @@ fn clients_sharing_one_addons_folder_put_downloads_in_one_at_a_time() {
         })
         .collect();
     let rounds = 30;
-    // Meanwhile a client's pass starts, over and over: it puts back what an interrupted swap left, and mustn't take
-    // a swap being made for one.
+    // Meanwhile a client's pass starts, over and over: it puts back what an interrupted swap left (and mustn't take
+    // a swap being made for one), then reads the addons, which once there are always whole.
     let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
     let passes = {
         let (dir, finished) = (flavours[1].clone(), finished.clone());
         std::thread::spawn(move || {
+            let mut seen = false;
             while !finished.load(std::sync::atomic::Ordering::SeqCst) {
-                pieces::recover_interrupted(&dir).map_err(|e| format!("{e:#}"))?;
+                let held = pieces::hold_for_reading(&dir).map_err(|e| format!("{e:#}"))?;
+                pieces::recover_interrupted(&dir, &held).map_err(|e| format!("{e:#}"))?;
+                match fs::read_dir(dir.join("Interface").join("AddOns").join("X")) {
+                    Ok(entries) => {
+                        let there: BTreeSet<String> = entries.map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+                        if there != files(0) && there != files(1) {
+                            return Err(format!("read part of X: {there:?}"));
+                        }
+                        seen = true;
+                    }
+                    Err(_) if seen => return Err("read X as gone".to_string()),
+                    Err(_) => {}
+                }
+                drop(held);
                 std::thread::sleep(std::time::Duration::from_millis(1));
             }
             Ok::<(), String>(())
@@ -1593,4 +1607,83 @@ fn clients_sharing_one_addons_folder_put_downloads_in_one_at_a_time() {
     let there = listed(&addons.join("X"));
     assert!(there == files(0) || there == files(1), "a mix of versions, or part of one: {there:?}");
     assert_eq!(listed(&addons), BTreeSet::from(["X".to_string()]), "a swap's leftovers");
+}
+
+#[test]
+fn a_client_reads_a_shared_addons_folder_only_between_another_clients_swaps() {
+    // Classic Era's scan has listed the AddOns folder it reaches through a link (Classic reaches it too) and is
+    // about to read the addons when Classic starts swapping in a new X: the old one moved aside, the new one not in
+    // yet. The swap waits for the scan, which finds X rather than taking it for deleted (and uploading a sync
+    // without it).
+    let w = World::new();
+    let addons = w.tmp.path().join("AddOns");
+    write(&addons, "X/X.toc", "## Title: X");
+    let (checking, checking_rx) = std::sync::mpsc::channel();
+    let (go, go_rx) = std::sync::mpsc::channel::<()>();
+    let pause = std::sync::Mutex::new(Some((checking, go_rx)));
+    let era = Engine {
+        // At its first piece, the scan says so and waits to be let go.
+        progress: Some(std::sync::Arc::new(move |p: &hearthsync_core::sync::Progress| {
+            if p.step == hearthsync_core::sync::Step::Checking
+                && let Some((checking, go)) = pause.lock().unwrap().take()
+            {
+                checking.send(()).unwrap();
+                go.recv().unwrap();
+            }
+        })),
+        ..w.machine("Era")
+    };
+    fs::create_dir_all(era.flavour_dir.join("Interface")).unwrap();
+    link_dir(&addons, &era.flavour_dir.join("Interface").join("AddOns"));
+    let classic = w.tmp.path().join("Classic").join("_classic_");
+    fs::create_dir_all(classic.join("Interface")).unwrap();
+    link_dir(&addons, &classic.join("Interface").join("AddOns"));
+
+    let key = pieces::addon_key("X");
+    let scan = std::thread::spawn(move || era.local().map(|local| local.contains_key(&key)).map_err(|e| format!("{e:#}")));
+    checking_rx.recv().unwrap();
+    // Classic's swap, as its download makes it, with X away for a second.
+    let swap = {
+        let (classic, addons) = (classic.clone(), addons.clone());
+        std::thread::spawn(move || {
+            let _held = pieces::hold_for_reading(&classic).unwrap();
+            fs::rename(addons.join("X"), addons.join(".hearthsync-old-X")).unwrap();
+            std::thread::sleep(std::time::Duration::from_secs(1));
+            write(&addons, ".hearthsync-new-X/X.toc", "## Title: X, new");
+            fs::rename(addons.join(".hearthsync-new-X"), addons.join("X")).unwrap();
+            fs::remove_dir_all(addons.join(".hearthsync-old-X")).unwrap();
+        })
+    };
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    go.send(()).unwrap();
+    assert_eq!(scan.join().unwrap(), Ok(true), "the scan took X for deleted");
+    swap.join().unwrap();
+}
+
+#[test]
+fn links_to_a_folder_that_is_not_there_are_refused_rather_than_read_as_empty() {
+    // Two clients' AddOns lead to one folder on a drive that isn't connected. Neither downloads into it (their holds
+    // couldn't tell they share it), and a scan doesn't read it as empty (every addon would look deleted).
+    let w = World::new();
+    let drive = w.tmp.path().join("drive");
+    fs::create_dir_all(drive.join("AddOns")).unwrap();
+    let pc = w.machine("PC");
+    let classic = w.tmp.path().join("Classic").join("_classic_");
+    for dir in [&pc.flavour_dir, &classic] {
+        fs::create_dir_all(dir.join("Interface")).unwrap();
+        link_dir(&drive.join("AddOns"), &dir.join("Interface").join("AddOns"));
+    }
+    let source = w.tmp.path().join("source");
+    write(&source, "Interface/AddOns/X/X.toc", "## Title: X");
+    let key = pieces::addon_key("X");
+    let zip = w.tmp.path().join("x.zip");
+    pieces::build(&source, &key, &zip).unwrap();
+    fs::remove_dir_all(&drive).unwrap();
+
+    let refused = |e: anyhow::Error| assert!(format!("{e:#}").contains("is a link to a folder that is not there"), "{e:#}");
+    for dir in [&pc.flavour_dir, &classic] {
+        refused(pieces::apply(&zip, dir, &key, &w.tmp.path().join("copy.zip")).unwrap_err());
+    }
+    refused(pc.local().unwrap_err());
+    assert!(!drive.exists(), "a download made the missing folder");
 }

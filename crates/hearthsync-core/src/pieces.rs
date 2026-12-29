@@ -497,23 +497,27 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
     apply_within(piece, flavour_dir, key, backup, &LIMITS)
 }
 
-/// The folders a download is changing now: AddOns or WTF/Account folders, as the file system resolves them.
-static CHANGING: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The folders held now (`Hold`): AddOns or WTF/Account folders, as the file system resolves them.
+static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 
-/// A download's hold on the folder it changes. Two clients can reach one folder through links (one AddOns folder for
-/// Classic and Classic Era) while their workers sync at once, and their swaps there use the same names: they take
-/// turns. Let go when dropped.
-struct Changing(PathBuf);
+/// A hold on a client's folders while a download changes one, or while they're read as a whole (`hold_for_reading`).
+/// Two clients can reach one folder through links (one AddOns folder for Classic and Classic Era) while their workers
+/// sync at once: their swaps there use the same names, and a reading caught between a swap's two renames would take
+/// that addon for gone. So they take turns. Let go when dropped.
+pub struct Hold(Vec<PathBuf>);
 
-impl Changing {
-    /// Holds the folder `rel` of the flavour folder once no other download is changing it. A Cancel stops the wait.
-    fn hold(flavour_dir: &Path, rel: &str) -> Result<Changing> {
-        let path = dir_of(flavour_dir, rel);
-        // A link and what it leads to are one folder; a folder not made yet goes by its own path.
-        let folder = fs::canonicalize(&path).unwrap_or(path);
+impl Hold {
+    /// Holds the folders `rels` of the flavour folder, all at once, when no other hold has any of them (so two holds
+    /// never wait on each other). A Cancel stops the wait.
+    fn folders(flavour_dir: &Path, rels: &[&str]) -> Result<Hold> {
+        let folders = rels.iter().map(|rel| resolved(&dir_of(flavour_dir, rel))).collect::<Result<Vec<_>>>()?;
         loop {
-            if CHANGING.lock().unwrap_or_else(|e| e.into_inner()).insert(folder.clone()) {
-                return Ok(Changing(folder));
+            {
+                let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+                if !folders.iter().any(|f| held.contains(f)) {
+                    held.extend(folders.iter().cloned());
+                    return Ok(Hold(folders));
+                }
             }
             crate::cancel::check()?;
             std::thread::sleep(Duration::from_millis(20));
@@ -521,9 +525,31 @@ impl Changing {
     }
 }
 
-impl Drop for Changing {
+impl Drop for Hold {
     fn drop(&mut self) {
-        CHANGING.lock().unwrap_or_else(|e| e.into_inner()).remove(&self.0);
+        let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
+        for folder in &self.0 {
+            held.remove(folder);
+        }
+    }
+}
+
+/// Holds a client's AddOns and WTF/Account folders while what's in them is read as a whole (`Engine::local`).
+pub fn hold_for_reading(flavour_dir: &Path) -> Result<Hold> {
+    Hold::folders(flavour_dir, &["Interface/AddOns", "WTF/Account"])
+}
+
+/// `path` as the file system resolves it, links and junctions followed, so a folder reached through links is named
+/// the same each way; one not made yet goes by its resolved parent. A link leading nowhere (a drive not connected,
+/// say) is an error: where it leads can't be told, and the files there would look gone.
+fn resolved(path: &Path) -> Result<PathBuf> {
+    match fs::canonicalize(path) {
+        Ok(real) => Ok(real),
+        Err(_) if is_link(path) => bail!("{} is a link to a folder that is not there", path.display()),
+        Err(_) => match (path.parent(), path.file_name()) {
+            (Some(parent), Some(name)) => Ok(resolved(parent)?.join(name)),
+            _ => Ok(path.to_path_buf()),
+        },
     }
 }
 
@@ -560,7 +586,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     };
 
     // From the copy kept of what's there through the swap, no other download changes the folder.
-    let _changing = Changing::hold(flavour_dir, if key == SETTINGS { &prefix } else { "Interface/AddOns" })?;
+    let _held = Hold::folders(flavour_dir, &[if key == SETTINGS { &prefix } else { "Interface/AddOns" }])?;
     if !files(flavour_dir, key)?.is_empty() {
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
@@ -627,11 +653,10 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 
 /// Undoes or finishes every addon swap a crash interrupted, and drops half-unpacked copies. Runs before the
 /// addons are looked at, so an interrupted swap never looks like an uninstalled addon; an AddOns folder that can't
-/// be listed in full fails it (it's tried again), rather than leaving an old addon hidden.
-pub fn recover_interrupted(flavour_dir: &Path) -> Result<()> {
+/// be listed in full fails it (it's tried again), rather than leaving an old addon hidden. Runs with the folders
+/// held (`hold_for_reading`): a swap another client is making there isn't an interrupted one.
+pub fn recover_interrupted(flavour_dir: &Path, _held: &Hold) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
-    // A swap another client is making there now isn't an interrupted one.
-    let _changing = Changing::hold(flavour_dir, "Interface/AddOns")?;
     let entries = match fs::read_dir(&addons) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),

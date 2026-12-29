@@ -148,8 +148,9 @@ addon folder that is a link or holds one, like a developer's working copy linked
 computer as if unchecked: it isn't uploaded, a download never replaces it, and your other computers keep their own
 copy. Its settings still sync. Inside `WTF/Account`, linked files and folders are skipped both ways. A client's
 `AddOns`, `WTF` or `WTF/Account` folder may itself be a link, and is followed (a test client sharing another's
-addons, or settings moved to another drive, say); clients sharing one folder that way take turns putting downloads
-in it. In a shared directory, a link anywhere in the `HearthSync` folder
+addons, or settings moved to another drive, say); clients sharing one folder that way take turns reading it and
+putting downloads in it. Such a link leading nowhere (a drive not connected) stops that client's sync with a
+message, rather than its addons looking deleted. In a shared directory, a link anywhere in the `HearthSync` folder
 is refused as damage, and HearthSync writes there only new files, under names nobody can guess. A folder found where
 HearthSync keeps a file is moved aside (its name ends in `.hearthsync-aside`) for you to remove, not deleted. These
 checks cover what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a
