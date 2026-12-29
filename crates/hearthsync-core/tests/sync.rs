@@ -1549,6 +1549,19 @@ fn clients_sharing_one_addons_folder_put_downloads_in_one_at_a_time() {
         })
         .collect();
     let rounds = 30;
+    // Meanwhile a client's pass starts, over and over: it puts back what an interrupted swap left, and mustn't take
+    // a swap being made for one.
+    let finished = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let passes = {
+        let (dir, finished) = (flavours[1].clone(), finished.clone());
+        std::thread::spawn(move || {
+            while !finished.load(std::sync::atomic::Ordering::SeqCst) {
+                pieces::recover_interrupted(&dir).map_err(|e| format!("{e:#}"))?;
+                std::thread::sleep(std::time::Duration::from_millis(1));
+            }
+            Ok::<(), String>(())
+        })
+    };
     let together = std::sync::Arc::new(std::sync::Barrier::new(2));
     let workers: Vec<_> = (0..2)
         .map(|v| {
@@ -1565,11 +1578,14 @@ fn clients_sharing_one_addons_folder_put_downloads_in_one_at_a_time() {
             })
         })
         .collect();
-    for (v, worker) in workers.into_iter().enumerate() {
-        for (round, applied) in worker.join().unwrap().into_iter().enumerate() {
+    let results: Vec<Vec<Result<(), String>>> = workers.into_iter().map(|w| w.join().unwrap()).collect();
+    finished.store(true, std::sync::atomic::Ordering::SeqCst);
+    for (v, applied) in results.into_iter().enumerate() {
+        for (round, applied) in applied.into_iter().enumerate() {
             assert!(applied.is_ok(), "client {v}, round {round}: {}", applied.unwrap_err());
         }
     }
+    passes.join().unwrap().expect("a pass's recovery failed");
     // One whole version in place, and nothing half-made beside it.
     let listed = |dir: &Path| -> BTreeSet<String> {
         fs::read_dir(dir).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect()
