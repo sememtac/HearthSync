@@ -634,6 +634,13 @@ impl<R: Remote> Engine<R> {
         Ok(out)
     }
 
+    /// How many files the settings piece holds now, counted with the folders held: another client sharing them (through
+    /// links) may be putting downloaded settings there.
+    fn settings_count(&self) -> Result<usize> {
+        let _held = pieces::hold_for_reading(&self.flavour_dir)?;
+        Ok(pieces::files(&self.flavour_dir, SETTINGS)?.len())
+    }
+
     /// The pieces this computer syncs: the settings and each ticked addon.
     fn synced_keys(&self) -> Result<Vec<String>> {
         let mut keys = vec![SETTINGS.to_string()];
@@ -730,7 +737,7 @@ impl<R: Remote> Engine<R> {
             Some(hash) if head.sync.as_ref().and_then(|s| s.pieces.get(SETTINGS)) == Some(hash) => {
                 head.sync.as_ref().and_then(|s| s.settings_files)
             }
-            Some(_) => Some(pieces::files(&self.flavour_dir, SETTINGS)?.len()),
+            Some(_) => Some(self.settings_count()?),
             None => None,
         };
         Ok(SyncState {
@@ -786,7 +793,7 @@ impl<R: Remote> Engine<R> {
         if !self.syncs(SETTINGS) || sync.pieces.get(SETTINGS) == Some(mine) || previous < SHRINK_GUARD_MIN {
             return Ok(None);
         }
-        let files = pieces::files(&self.flavour_dir, SETTINGS)?.len();
+        let files = self.settings_count()?;
         Ok((files * 2 < previous).then_some(Action::UploadSmaller { files, previous }))
     }
 

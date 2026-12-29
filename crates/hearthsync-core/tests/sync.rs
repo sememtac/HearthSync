@@ -1661,6 +1661,49 @@ fn a_client_reads_a_shared_addons_folder_only_between_another_clients_swaps() {
 }
 
 #[test]
+fn a_cancel_stops_a_wait_for_a_shared_folder_and_leaves_nothing_held() {
+    let w = World::new();
+    let classic = w.tmp.path().join("Classic").join("_classic_");
+    fs::create_dir_all(classic.join("Interface").join("AddOns")).unwrap();
+    let busy = pieces::hold_for_reading(&classic).unwrap();
+    // Another client waits for the folder, and is cancelled while it waits.
+    let request = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let waiting = {
+        let (classic, request) = (classic.clone(), request.clone());
+        std::thread::spawn(move || cancel::scope(&request, || pieces::hold_for_reading(&classic).map(|_| ())))
+    };
+    std::thread::sleep(std::time::Duration::from_millis(200));
+    assert!(!waiting.is_finished(), "it didn't wait for the folder");
+    request.store(true, std::sync::atomic::Ordering::SeqCst);
+    let asked = std::time::Instant::now();
+    let stopped = waiting.join().unwrap().unwrap_err();
+    assert_eq!(kind_of(&stopped), ErrorKind::Cancelled, "{stopped:#}");
+    assert!(asked.elapsed() < std::time::Duration::from_secs(1), "the Cancel took {:?}", asked.elapsed());
+    // The holder lets go as usual, and the folder is free: the cancelled wait took nothing.
+    drop(busy);
+    drop(pieces::hold_for_reading(&classic).unwrap());
+}
+
+#[test]
+fn a_hold_is_let_go_when_the_thread_holding_it_panics() {
+    let w = World::new();
+    let classic = w.tmp.path().join("Classic").join("_classic_");
+    fs::create_dir_all(classic.join("Interface").join("AddOns")).unwrap();
+    let crashed = {
+        let classic = classic.clone();
+        std::thread::spawn(move || {
+            let _held = pieces::hold_for_reading(&classic).unwrap();
+            panic!("a download failing badly, mid-swap");
+        })
+        .join()
+    };
+    assert!(crashed.is_err());
+    let asked = std::time::Instant::now();
+    drop(pieces::hold_for_reading(&classic).unwrap());
+    assert!(asked.elapsed() < std::time::Duration::from_secs(1), "the folders stayed held");
+}
+
+#[test]
 fn links_to_a_folder_that_is_not_there_are_refused_rather_than_read_as_empty() {
     // Two clients' AddOns lead to one folder on a drive that isn't connected. Neither downloads into it (their holds
     // couldn't tell they share it), and a scan doesn't read it as empty (every addon would look deleted).

@@ -6,11 +6,12 @@ use crate::newfile;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::thread::ThreadId;
 use std::time::{Duration, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 
@@ -497,8 +498,8 @@ pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Resu
     apply_within(piece, flavour_dir, key, backup, &LIMITS)
 }
 
-/// The folders held now (`Hold`): AddOns or WTF/Account folders, as the file system resolves them.
-static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
+/// The folders held now (`Hold`), as the file system resolves them, with the thread holding each.
+static HELD: Mutex<BTreeMap<PathBuf, ThreadId>> = Mutex::new(BTreeMap::new());
 
 /// A hold on a client's folders while a download changes one, or while they're read as a whole (`hold_for_reading`).
 /// Two clients can reach one folder through links (one AddOns folder for Classic and Classic Era) while their workers
@@ -507,15 +508,21 @@ static HELD: Mutex<BTreeSet<PathBuf>> = Mutex::new(BTreeSet::new());
 pub struct Hold(Vec<PathBuf>);
 
 impl Hold {
-    /// Holds the folders `rels` of the flavour folder, all at once, when no other hold has any of them (so two holds
-    /// never wait on each other). A Cancel stops the wait.
+    /// Holds the folders `rels` of the flavour folder, all at once, when no other hold has any of them or a folder
+    /// inside or around one (so two holds never wait on each other). A Cancel stops the wait. A thread asking again
+    /// for what it holds is an error, as it would wait for itself.
     fn folders(flavour_dir: &Path, rels: &[&str]) -> Result<Hold> {
         let folders = rels.iter().map(|rel| resolved(&dir_of(flavour_dir, rel))).collect::<Result<Vec<_>>>()?;
+        let me = std::thread::current().id();
         loop {
             {
                 let mut held = HELD.lock().unwrap_or_else(|e| e.into_inner());
-                if !folders.iter().any(|f| held.contains(f)) {
-                    held.extend(folders.iter().cloned());
+                let taken = |f: &PathBuf| held.iter().find(|(h, _)| overlaps(h, f)).map(|(_, by)| *by);
+                if let Some(folder) = folders.iter().find(|f| taken(f) == Some(me)) {
+                    bail!("{} is already held by this thread", folder.display());
+                }
+                if folders.iter().all(|f| taken(f).is_none()) {
+                    held.extend(folders.iter().map(|f| (f.clone(), me)));
                     return Ok(Hold(folders));
                 }
             }
@@ -532,6 +539,11 @@ impl Drop for Hold {
             held.remove(folder);
         }
     }
+}
+
+/// Whether two folders are one, or one is inside the other.
+fn overlaps(a: &Path, b: &Path) -> bool {
+    a.starts_with(b) || b.starts_with(a)
 }
 
 /// Holds a client's AddOns and WTF/Account folders while what's in them is read as a whole (`Engine::local`).
@@ -706,6 +718,23 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_inside_a_held_one_is_held_too() {
+        let (outer, inner) = (Path::new("game").join("AddOns"), Path::new("game").join("AddOns").join("X"));
+        assert!(overlaps(&outer, &inner) && overlaps(&inner, &outer) && overlaps(&outer, &outer));
+        assert!(!overlaps(&outer, &Path::new("game").join("AddOnsOld")), "a name that starts the same is another folder");
+    }
+
+    #[test]
+    fn a_thread_asking_again_for_what_it_holds_is_told_rather_than_left_waiting() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let held = hold_for_reading(tmp.path()).unwrap();
+        let again = hold_for_reading(tmp.path()).map(|_| ()).unwrap_err();
+        assert!(format!("{again:#}").contains("already held by this thread"), "{again:#}");
+        drop(held);
+        drop(hold_for_reading(tmp.path()).unwrap());
+    }
 
     /// A flavour folder with one addon of `files` files of `size` bytes each, zipped as its piece.
     fn piece(files: usize, size: usize) -> (tempfile::TempDir, PathBuf, String) {
