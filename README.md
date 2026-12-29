@@ -33,17 +33,15 @@ menu). Automatic installs can be turned off in Settings.
 
 Windows builds are signed with Azure Artifact Signing (`scripts/sign-windows.ps1`): the release workflow
 signs through GitHub's OIDC login to Azure, and local builds through `az login`, so no signing secret is
-stored anywhere.
+stored anywhere. Mac builds are signed with an Apple Developer ID certificate and notarized by Apple in the release
+workflow; the certificate and the notarization key are secrets of its release environment only.
 
 ### Installing on macOS
 
-The Mac app isn't notarized by Apple yet, so macOS blocks it the first time. You only do this once; updates install
-on their own:
-
 1. Open the `.dmg` and drag HearthSync to Applications.
-2. Open HearthSync. macOS says it can't verify the developer; click **Done**.
-3. Open **System Settings > Privacy & Security**, scroll down, and click **Open Anyway** next to HearthSync.
-4. Open HearthSync again and confirm.
+2. Open HearthSync. macOS asks whether to open an app downloaded from the internet; click **Open**.
+
+Updates install on their own.
 
 ## How syncing works
 
@@ -162,7 +160,7 @@ Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSy
 user can read.
 
 **Updates.** Each update is signed, and checked against HearthSync's public key before it installs; Windows builds
-are code-signed as well.
+are code-signed as well, and Mac builds signed with a Developer ID and notarized by Apple.
 
 ## Development
 
