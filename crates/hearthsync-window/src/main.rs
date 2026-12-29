@@ -406,6 +406,30 @@ fn flavour_arg(name: &str) -> Value {
     json!({ "flavour": name })
 }
 
+/// What a fresh look at the app's state changes in the window: the cards, each client's addon folders, the storage
+/// directory's name. Unsaved edits (the ticks) are kept apart, in `Edits`. Returns the clients whose addons changed
+/// (installed or removed meanwhile, with CurseForge say).
+fn take_refresh(state: &mut WindowState, fresh: WindowState) -> Vec<String> {
+    let mut changed = Vec::new();
+    for f in &mut state.flavours {
+        if let Some(g) = fresh.flavours.iter().find(|g| g.name == f.name) {
+            f.status = g.status.clone();
+            // As saved: a client turned on with Save gets its card (unsaved ticks are the edits').
+            f.enabled = g.enabled;
+            if f.addons != g.addons || f.linked != g.linked {
+                f.addons = g.addons.clone();
+                f.linked = g.linked.clone();
+                changed.push(f.name.clone());
+            }
+        }
+    }
+    state.status = fresh.status;
+    state.blocked = fresh.blocked;
+    state.location = fresh.location;
+    state.update_ready = fresh.update_ready;
+    changed
+}
+
 /// An icon from the app: a data URL's image (addon art, a game program's icon).
 fn data_url_image(url: &str) -> Option<image::Handle> {
     use base64::Engine;
@@ -546,21 +570,17 @@ impl App {
             }
             Message::Loaded(Err(e)) => self.load_error = Some(e),
             Message::Refreshed(Ok(fresh)) => {
-                // Only the cards and the storage directory's name: unsaved edits stay. The header keeps to the
-                // status lines the app pushes, which can be newer than this answer.
+                // The header keeps to the status lines the app pushes, which can be newer than this answer.
                 if let Some(state) = &mut self.state {
-                    for f in &mut state.flavours {
-                        if let Some(g) = fresh.flavours.iter().find(|g| g.name == f.name) {
-                            f.status = g.status.clone();
-                            // As saved: a client turned on with Save gets its card (unsaved ticks are the edits').
-                            f.enabled = g.enabled;
-                        }
-                    }
-                    state.status = fresh.status;
-                    state.blocked = fresh.blocked;
-                    state.location = fresh.location;
-                    state.update_ready = fresh.update_ready;
+                    let installed = take_refresh(state, fresh);
                     self.clicked.clear();
+                    if !installed.is_empty() {
+                        // The new addons' icons, and the sizes with them in.
+                        for name in &installed {
+                            self.icons_asked.remove(name);
+                        }
+                        return self.fetch_icons();
+                    }
                 }
             }
             Message::Refreshed(Err(_)) => {}
@@ -1211,4 +1231,27 @@ async fn pick_directory(title: &'static str, start: Option<PathBuf>) -> Option<P
         dialog = dialog.set_directory(start);
     }
     dialog.pick_folder().await.map(|h| h.path().to_path_buf())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn state(addons: &[&str]) -> WindowState {
+        let client = json!({
+            "status": null, "name": "_classic_era_", "label": "Classic Era", "found": true, "enabled": true,
+            "options": Options::default(), "addons": addons, "linked": [],
+        });
+        WindowState { flavours: vec![serde_json::from_value(client).unwrap()], ..Default::default() }
+    }
+
+    #[test]
+    fn an_addon_installed_while_the_window_is_open_shows_up_in_the_list() {
+        let mut shown = state(&["A", "B"]);
+        assert!(take_refresh(&mut shown, state(&["A", "B"])).is_empty(), "nothing new, nothing asked for again");
+        assert_eq!(take_refresh(&mut shown, state(&["A", "B", "C"])), ["_classic_era_"]);
+        assert_eq!(shown.flavours[0].addons, ["A", "B", "C"]);
+        assert_eq!(take_refresh(&mut shown, state(&["A", "C"])), ["_classic_era_"], "one uninstalled, too");
+        assert_eq!(shown.flavours[0].addons, ["A", "C"]);
+    }
 }
