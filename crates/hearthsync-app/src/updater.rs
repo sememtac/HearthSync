@@ -7,13 +7,17 @@ use hearthsync_config::window::Push;
 use hearthsync_core::game;
 use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 use tauri::AppHandle;
 use tauri_plugin_notification::NotificationExt;
 use tauri_plugin_updater::{Update, UpdaterExt};
 
 const FIRST_CHECK: Duration = Duration::from_secs(60);
 const CHECK_EVERY: Duration = Duration::from_secs(6 * 3600);
+/// After a check that couldn't reach GitHub (the network not back yet after waking, say).
+const RETRY_AFTER: Duration = Duration::from_secs(10 * 60);
+/// How often the clock is looked at between checks.
+const TICK: Duration = Duration::from_secs(60);
 
 /// The version of an update found and waiting to install (or installing). A check meanwhile only says so, rather
 /// than starting a second wait that would install alongside it.
@@ -58,13 +62,14 @@ fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error
     tauri::async_runtime::block_on(async { app.updater()?.check().await })
 }
 
-/// Checks once. `manual` reports "up to date" too, and installs even with automatic updates off.
-pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
+/// Checks once. `manual` reports "up to date" too, and installs even with automatic updates off. Whether GitHub
+/// answered (an update already waiting counts).
+pub fn check(app: &AppHandle, shared: &Shared, manual: bool) -> bool {
     if let Some(version) = WAITING.lock().unwrap().clone() {
         if manual && playing(shared) {
             notify(app, manual, &waits_for_wow(&version));
         }
-        return;
+        return true;
     }
     let update = match newest(app) {
         Ok(Some(update)) => update,
@@ -72,24 +77,24 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
             if manual {
                 notify(app, manual, &format!("Up to date ({}).", app.package_info().version));
             }
-            return;
+            return true;
         }
         Err(e) => {
             if manual {
                 notify(app, manual, &format!("Could not check for updates: {e}"));
             }
-            return;
+            return false;
         }
     };
     let auto = shared.config.lock().unwrap().auto_update;
     if !auto && !manual {
         notify(app, manual, &format!("HearthSync {} available. Install via Check for updates.", update.version));
-        return;
+        return true;
     }
     {
         let mut waiting = WAITING.lock().unwrap();
         if waiting.is_some() {
-            return; // another check got here first
+            return true; // another check got here first
         }
         *waiting = Some(update.version.clone());
     }
@@ -108,6 +113,7 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) {
             notify(app, manual, &format!("Update did not install: {e}"));
         }
     }
+    true
 }
 
 /// What installing an update takes, so the order of its steps can be tried without GitHub, a game or an installer.
@@ -200,14 +206,29 @@ impl Installs for Real<'_> {
     }
 }
 
+/// Checks a minute after the start, then every `CHECK_EVERY` by the clock (`RETRY_AFTER` after one that failed). By
+/// the clock, not a long sleep: a sleep doesn't count the time the computer spends asleep (macOS, and Windows since
+/// 8), so a Mac asleep most of the day would go days without a check. Looking every `TICK`, a check that came due
+/// while it slept comes within a minute of waking.
 pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
+        // When the last check started, and how long until the next.
+        let mut last: Option<(SystemTime, Duration)> = None;
         loop {
-            check(&app, &shared, false);
-            std::thread::sleep(CHECK_EVERY);
+            let now = SystemTime::now();
+            if last.is_none_or(|(at, wait)| due(at, wait, now)) {
+                let answered = check(&app, &shared, false);
+                last = Some((now, if answered { CHECK_EVERY } else { RETRY_AFTER }));
+            }
+            std::thread::sleep(TICK);
         }
     });
+}
+
+/// Whether `wait` has passed since `at`, by the clock; one set back before `at` counts as passed.
+fn due(at: SystemTime, wait: Duration, now: SystemTime) -> bool {
+    now.duration_since(at).map_or(true, |since| since >= wait)
 }
 
 #[cfg(test)]
@@ -297,5 +318,15 @@ mod tests {
         let fake = Fake::new(&[], &[Ok(None)], &[]);
         assert!(install_when_safe(&fake).unwrap().is_none());
         assert_eq!(*fake.log.borrow(), ["look"]);
+    }
+
+    #[test]
+    fn a_check_comes_due_by_the_clock_so_time_asleep_counts() {
+        let at = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+        assert!(!due(at, CHECK_EVERY, at + CHECK_EVERY - TICK));
+        assert!(due(at, CHECK_EVERY, at + CHECK_EVERY));
+        assert!(due(at, CHECK_EVERY, at + Duration::from_secs(30 * 3600)), "asleep a day: due on waking");
+        assert!(!due(at, RETRY_AFTER, at + RETRY_AFTER - TICK) && due(at, RETRY_AFTER, at + RETRY_AFTER));
+        assert!(due(at, CHECK_EVERY, at - TICK), "a clock set back");
     }
 }
