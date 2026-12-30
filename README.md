@@ -58,7 +58,8 @@ the Battle.net app, which can be signed in on several computers at once.
 client's **History**, where any one can be loaded back (loading one keeps the version it replaces, so that can be
 undone too):
 
-- before a download replaces files, this computer saves them (its last 10 downloads);
+- before a download replaces files, this computer saves them (its last 10 downloads, for as long as History is
+  kept);
 - an upload that replaces another keeps it as an *earlier upload*: the last 5, and the newest of each day for a
   week. Choose "1 month" in History to also keep the newest of each week for a month (the choice is the same on
   all your computers);

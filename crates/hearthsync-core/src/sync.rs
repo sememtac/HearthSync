@@ -518,6 +518,7 @@ fn piece_name(key: &str) -> String {
     pieces::addon_name(key).unwrap_or(key).to_string()
 }
 
+/// Before-download snapshots this computer keeps of a client, at most (`prune_backups`).
 const BACKUPS_KEPT: usize = 10;
 /// Spare copies kept, and earlier uploads kept whatever their age, each.
 const SUPERSEDED_KEPT: usize = 5;
@@ -576,6 +577,32 @@ fn keep_superseded(superseded: &[(String, SyncState)], now: i64, keep_days: u32,
         .collect()
 }
 
+/// A temporary file (`Engine::scratch`), deleted once dropped: a piece can be large, and one a sync is done with,
+/// or gave up on, takes no more room.
+struct Scratch(PathBuf);
+
+impl std::ops::Deref for Scratch {
+    type Target = Path;
+    fn deref(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Scratch {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.0);
+    }
+}
+
+/// Deletes the temporary files under `data_dir`: those of a sync cut short (the app quitting mid-download), and those
+/// earlier versions left after every transfer. Only while nothing syncs.
+pub fn clear_scratch(data_dir: &Path) -> std::io::Result<()> {
+    match fs::remove_dir_all(data_dir.join("tmp")) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    }
+}
+
 impl<R: Remote> Engine<R> {
     /// Whether this computer syncs a piece: as its options choose, and not an addon folder that is or holds a link
     /// (`pieces::linked`), which is left alone as if unticked.
@@ -607,10 +634,10 @@ impl<R: Remote> Engine<R> {
     }
 
     /// A temporary file of this client's (its own folder: clients sync at the same time).
-    fn scratch(&self, name: &str) -> Result<PathBuf> {
+    fn scratch(&self, name: &str) -> Result<Scratch> {
         let dir = self.data_dir.join("tmp").join(&self.flavour);
         fs::create_dir_all(&dir)?;
-        Ok(dir.join(name))
+        Ok(Scratch(dir.join(name)))
     }
 
     /// The pieces this machine syncs, as they are on disk now.
@@ -1164,7 +1191,8 @@ impl<R: Remote> Engine<R> {
     }
 
     /// Chooses how far back this client's History goes, for every computer. Versions a shorter choice leaves out go
-    /// in the next cleanup (after an upload), so until then it can be changed back without losing any.
+    /// in the next cleanup (the stored ones after an upload, a computer's own from before downloads after its next
+    /// upload or download), so until then it can be changed back without losing any.
     pub fn set_keep_days(&self, days: u32) -> Result<()> {
         if days != KEEP_WEEK && days != KEEP_MONTH {
             bail!("History goes back {KEEP_WEEK} or {KEEP_MONTH} days, not {days}");
@@ -1241,7 +1269,7 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
         }
         let _ = fs::remove_dir(&saved);
-        self.prune_backups()?;
+        self.prune_backups(None)?;
         self.upload_unseen_session(&|_| true)?;
         Ok(())
     }
@@ -1269,7 +1297,7 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
         let _ = fs::remove_dir(&saved);
-        self.prune_backups()?;
+        self.prune_backups(None)?;
         // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
         self.upload_unseen_session(&|_| true)?;
         Ok(())
@@ -1338,7 +1366,8 @@ impl<R: Remote> Engine<R> {
         let applied = todo.len();
         // Nothing was here to save (a fresh computer): no empty snapshot.
         let _ = fs::remove_dir(&backups);
-        self.prune_backups()?;
+        // As far back as History goes when that can be read (a computer that only downloads has no other cleanup).
+        self.prune_backups(self.keep_days().ok())?;
 
         // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",
         // so the next idle uploads them and the head gains them.
@@ -1354,26 +1383,23 @@ impl<R: Remote> Engine<R> {
         Ok(Outcome::Pulled { from: remote.machine.name.clone(), pieces: applied })
     }
 
-    fn prune_backups(&self) -> Result<()> {
-        let dir = self.data_dir.join("backups");
-        if !dir.is_dir() {
-            return Ok(());
-        }
-        let prefix = format!("{}-", self.flavour);
-        let mut mine: Vec<PathBuf> = fs::read_dir(&dir)?
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter(|p| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with(&prefix)))
-            .collect();
-        mine.sort();
-        let excess = mine.len().saturating_sub(BACKUPS_KEPT);
-        for old in &mine[..excess] {
-            fs::remove_dir_all(old)?;
+    /// Deletes this computer's before-download snapshots past the newest `BACKUPS_KEPT` and, given how far back
+    /// History goes (`keep_days`), those older than that.
+    fn prune_backups(&self, keep_days: Option<u32>) -> Result<()> {
+        let mut snapshots = self.snapshots()?;
+        snapshots.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+        let now = now();
+        for (i, (dir, time)) in snapshots.iter().enumerate() {
+            let too_old = keep_days.is_some_and(|days| now.saturating_sub(*time) >= i64::from(days) * DAY);
+            if i >= BACKUPS_KEPT || too_old {
+                fs::remove_dir_all(dir)?;
+            }
         }
         Ok(())
     }
 
     /// Deletes the spare copies and earlier uploads History no longer keeps, then pieces no longer used by the
-    /// head, the backup or a kept copy.
+    /// head, the backup or a kept copy, then this computer's before-download snapshots older than History goes back.
     fn collect_garbage(&self) -> Result<()> {
         let head = self.remote.head(&self.flavour)?;
         let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
@@ -1410,7 +1436,7 @@ impl<R: Remote> Engine<R> {
         }
         fs::create_dir_all(&self.data_dir)?;
         fs::write(&record, serde_json::to_vec(&still_unused)?)?;
-        Ok(())
+        self.prune_backups(Some(keep_days))
     }
 }
 

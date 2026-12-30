@@ -286,6 +286,14 @@ impl Drop for Share<'_> {
     }
 }
 
+/// Deletes the temporary files syncs left behind (`clear_scratch`), as the app starts: not while the command line or
+/// an update holds the sync lock (they may be its own).
+fn clear_leftovers(data_dir: &Path) {
+    if let Ok(Some(_lock)) = hearthsync_config::try_lock(data_dir, hearthsync_config::SYNC_LOCK) {
+        let _ = hearthsync_core::sync::clear_scratch(data_dir);
+    }
+}
+
 /// Counts a client as syncing while it lives: the updater waits for none.
 struct Syncing<'a>(&'a AtomicUsize);
 
@@ -322,6 +330,7 @@ fn ready(config: &Config, provider: &dyn Provider) -> Result<Arc<dyn Storage>, S
 /// Starts and ends a worker per synced client (`client`), so each syncs on its own: one client's long upload or backup
 /// never holds up another's. Hands each its messages, and says why nothing syncs when that's so.
 pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
+    clear_leftovers(&shared.data_dir);
     let ui = Arc::new(ui);
     // Each synced client's worker, with its messages: dropping the sender ends the worker after its pass.
     let mut clients: HashMap<String, (Sender<Msg>, JoinHandle<()>)> = HashMap::new();
@@ -810,6 +819,22 @@ mod tests {
         assert!(lock.share(tmp.path()).is_none(), "the clients wait for the command line");
         drop(held);
         assert!(lock.share(tmp.path()).is_some());
+    }
+
+    #[test]
+    fn temporary_files_left_behind_go_when_the_app_starts_unless_the_command_line_syncs() {
+        let tmp = tempfile::TempDir::new().unwrap();
+        let leftovers = [tmp.path().join("tmp").join("piece.zip"), tmp.path().join("tmp").join("_retail_").join("incoming.zip")];
+        for file in &leftovers {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, "zip").unwrap();
+        }
+        let cli = hearthsync_config::try_lock(tmp.path(), hearthsync_config::SYNC_LOCK).unwrap().unwrap();
+        clear_leftovers(tmp.path());
+        assert!(leftovers.iter().all(|f| f.exists()), "the command line may be using them");
+        drop(cli);
+        clear_leftovers(tmp.path());
+        assert!(!tmp.path().join("tmp").exists());
     }
 
     /// The app around the workers, as a test sees it: what they announce, and the first status line starting with

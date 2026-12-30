@@ -1107,6 +1107,78 @@ fn how_far_back_history_goes_is_one_choice_for_every_computer() {
     assert_eq!(mac.keep_days().unwrap(), 30);
 }
 
+#[test]
+fn copies_from_before_downloads_go_once_older_than_history_goes_back() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let download = |text: &str| {
+        pc.idle().unwrap(); // the Mac's uploads first
+        write(&pc.flavour_dir, SV, text);
+        pc.idle().unwrap();
+        assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    };
+    let backups = mac.data_dir.join("backups");
+    // Makes the Mac's newest snapshot 8 days old.
+    let age_newest = || {
+        let newest = fs::read_dir(&backups).unwrap().map(|e| e.unwrap().path()).max().unwrap();
+        let old = backups.join(format!("_forever_-{}", pieces::now() - 8 * DAY));
+        fs::rename(&newest, &old).unwrap();
+        old
+    };
+    mac.set_keep_days(30).unwrap();
+    download("x = 2"); // the Mac keeps its files from before the download
+    let old = age_newest();
+    download("x = 3");
+    write(&mac.flavour_dir, SV, "x = 4");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }));
+    assert!(old.exists(), "a month's History keeps it, after a download or an upload");
+
+    mac.set_keep_days(7).unwrap();
+    write(&mac.flavour_dir, SV, "x = 5");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }));
+    assert!(!old.exists(), "older than a week's History, after an upload");
+    let old = age_newest();
+    download("x = 6");
+    assert!(!old.exists(), "and after a download");
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 1, "the new one stays");
+}
+
+#[test]
+fn a_computer_keeps_its_last_ten_copies_from_before_downloads() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let backups = mac.data_dir.join("backups");
+    let now = pieces::now();
+    let earlier: Vec<PathBuf> = (1..=10).map(|i| backups.join(format!("_forever_-{}", now - i * 60))).collect();
+    for dir in &earlier {
+        write(dir, "settings.zip", "zip");
+    }
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    mac.idle().unwrap();
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 10);
+    assert!(!earlier[9].exists() && earlier[8].exists(), "the oldest goes");
+}
+
+#[test]
+fn transfers_leave_no_temporary_files() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w); // an upload on the PC, a download on the Mac
+    let left = |e: &Engine<FolderRemote>| fs::read_dir(e.data_dir.join("tmp").join("_forever_")).unwrap().count();
+    assert_eq!((left(&pc), left(&mac)), (0, 0));
+    // Nor does a download that fails.
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    let settings = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap().pieces["settings"].clone();
+    fs::write(w.remote().join("_forever_/pieces").join(format!("{settings}.zip")), b"not a zip").unwrap();
+    assert!(mac.idle().is_err());
+    assert_eq!(left(&mac), 0);
+
+    hearthsync_core::sync::clear_scratch(&mac.data_dir).unwrap();
+    assert!(!mac.data_dir.join("tmp").exists());
+    hearthsync_core::sync::clear_scratch(&mac.data_dir).unwrap(); // with nothing to clear
+}
+
 /// Makes `link` a link to the directory `target`: a symlink on Unix, a junction on Windows (which needs no
 /// special rights, and is what addon developers there use).
 fn link_dir(target: &Path, link: &Path) {
