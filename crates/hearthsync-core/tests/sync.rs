@@ -1162,6 +1162,95 @@ fn pieces_of_versions_let_go_get_the_whole_grace_period_whatever_the_record_says
     assert!(!remote.list_pieces("_forever_").unwrap().contains(&addon), "and goes once that's over");
 }
 
+/// Runs `act` once, the first time `engine` uploads a piece: after it has looked for the ones the storage has.
+fn while_uploading(engine: &mut Engine<FolderRemote>, act: impl Fn() + Send + Sync + 'static) {
+    use hearthsync_core::sync::{Progress, Step};
+    let done = std::sync::atomic::AtomicBool::new(false);
+    engine.progress = Some(std::sync::Arc::new(move |p: &Progress| {
+        if p.step == Step::Uploading && !done.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            act();
+        }
+    }));
+}
+
+#[test]
+fn a_piece_announced_for_a_backup_outlives_another_computers_cleanup() {
+    use std::sync::{Arc, Mutex};
+    let w = World::new();
+    let (mut pc, mut mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let addon = remote.head("_forever_").unwrap().sync.unwrap().pieces[&pieces::addon_key("MyAddon")].clone();
+    write(&pc.flavour_dir, TOC, "## Title: Changed");
+    pc.idle().unwrap(); // the addon's first piece is now only in the earlier upload
+    (pc.gc_grace, mac.gc_grace) = (3600, 3600);
+    // The Mac noted it unused two days ago, before the PC's upload took it up again.
+    let record = mac.data_dir.join("_forever_.unused-pieces.json");
+    fs::write(&record, serde_json::to_vec(&BTreeMap::from([(addon.clone(), pieces::now() - 2 * DAY)])).unwrap()).unwrap();
+    // A laptop backs up that addon as it was (in the storage, so found there and not uploaded) and one of its own.
+    let mut laptop = w.machine("Laptop");
+    write(&laptop.flavour_dir, TOC, "## Title: Mine");
+    write(&laptop.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    let (pc, mac) = (Arc::new(pc), Arc::new(mac));
+    let survived = Arc::new(Mutex::new(None));
+    let (seen, piece) = (survived.clone(), addon.clone());
+    while_uploading(&mut laptop, move || {
+        // Meanwhile the PC clears History and the Mac cleans up.
+        pc.clear_history().unwrap();
+        mac.clear_history().unwrap();
+        *seen.lock().unwrap() = Some(FolderRemote(pc.remote.0.clone()).list_pieces("_forever_").unwrap().contains(&piece));
+    });
+    let backup = laptop.backup().unwrap();
+    assert_eq!(*survived.lock().unwrap(), Some(true), "announced, it outlives the cleanups");
+    let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
+    assert!(backup.pieces.values().all(|h| stored.contains(h)));
+    assert!(laptop.history().unwrap().versions.iter().all(|v| !v.id.starts_with("copy:intent.")), "no version");
+}
+
+#[test]
+fn a_piece_lost_while_a_backup_is_written_is_put_back_after() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let addon = remote.head("_forever_").unwrap().sync.unwrap().pieces[&pieces::addon_key("MyAddon")].clone();
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    // A cleanup elsewhere that read before the PC's announcement lets the addon's piece go once the PC has found it.
+    let file = w.remote().join("_forever_/pieces").join(format!("{addon}.zip"));
+    while_uploading(&mut pc, move || fs::remove_file(&file).unwrap());
+    let backup = pc.backup().unwrap();
+    let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
+    assert!(stored.contains(&addon) && backup.pieces.values().all(|h| stored.contains(h)), "put back");
+}
+
+#[test]
+fn a_piece_lost_while_an_upload_is_written_is_put_back_after() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let addon = remote.head("_forever_").unwrap().sync.unwrap().pieces[&pieces::addon_key("MyAddon")].clone();
+    write(&pc.flavour_dir, SV, "x = 2");
+    let file = w.remote().join("_forever_/pieces").join(format!("{addon}.zip"));
+    while_uploading(&mut pc, move || fs::remove_file(&file).unwrap());
+    assert!(matches!(pc.idle().unwrap(), Outcome::Uploaded { .. }));
+    assert!(remote.list_pieces("_forever_").unwrap().contains(&addon), "put back before the next pass");
+}
+
+#[test]
+fn an_announcement_is_no_version_and_goes_after_the_grace_period() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    let remote = FolderRemote(w.remote());
+    let announced = || remote.list_superseded("_forever_").unwrap().into_iter().filter(|(n, _)| n.starts_with("intent.")).count();
+    assert_eq!(announced(), 1);
+    assert!(pc.history().unwrap().versions.iter().all(|v| !v.id.starts_with("copy:intent.")));
+    pc.gc_grace = 3600;
+    pc.clear_history().unwrap();
+    assert_eq!(announced(), 1, "kept through the grace period: its pieces may be about to be used");
+    pc.gc_grace = 0;
+    pc.clear_history().unwrap();
+    assert_eq!(announced(), 0, "then it goes");
+}
+
 #[test]
 fn clearing_history_says_so_when_a_copy_here_cannot_go_yet() {
     let w = World::new();

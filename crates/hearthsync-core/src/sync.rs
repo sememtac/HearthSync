@@ -234,6 +234,9 @@ pub enum VersionKind {
 
 /// The prefix of a kept earlier upload's name among the spare copies; "." never appears in `file_part`.
 const EARLIER_PREFIX: &str = "upload.";
+/// The prefix of a computer's announcement among the spare copies' records (`Engine::announce`): no version, so
+/// History never shows one.
+const INTENT_PREFIX: &str = "intent.";
 
 /// The shared state of one flavour: who claimed it last, and the current sync.
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
@@ -481,6 +484,17 @@ fn copy_name(machine: &Machine, time: i64) -> String {
     format!("{}-{}-{time}", file_part(&machine.name), &id[..8])
 }
 
+/// A computer's announcement's name: one per computer (8 hex digits of a hash of its id), replaced each time.
+fn intent_name(machine: &Machine) -> String {
+    let id = hex::encode(Sha256::digest(machine.id.as_bytes()));
+    format!("{INTENT_PREFIX}{}", &id[..8])
+}
+
+/// The spare copies and earlier uploads among the records the storage keeps there, leaving out announcements.
+fn versions_only(records: Vec<(String, SyncState)>) -> Vec<(String, SyncState)> {
+    records.into_iter().filter(|(name, _)| !name.starts_with(INTENT_PREFIX)).collect()
+}
+
 /// A machine name made safe for a file name on every storage ("Andy's PC: 2" becomes "Andy_s_PC__2"), and short:
 /// at most 40 characters of it, as a file name's length is limited and the name can be another computer's.
 fn file_part(name: &str) -> String {
@@ -692,8 +706,9 @@ impl<R: Remote> Engine<R> {
         out
     }
 
-    /// Uploads the pieces Drive doesn't have yet; returns how many.
+    /// Uploads the pieces Drive doesn't have yet; returns how many. Announces them all first (`announce`).
     fn upload_pieces(&self, wanted: &BTreeMap<String, String>, local: &BTreeMap<String, String>) -> Result<usize> {
+        self.announce(wanted)?;
         let have = self.remote.list_pieces(&self.flavour)?;
         let todo: Vec<(&String, &String)> =
             wanted.iter().filter(|(key, hash)| !have.contains(*hash) && local.get(*key) == Some(*hash)).collect();
@@ -714,16 +729,31 @@ impl<R: Remote> Engine<R> {
         Ok(todo.len())
     }
 
-    /// Puts back the latest sync's pieces the storage lost (a file removed by hand, or one found damaged and
-    /// removed by a download, `fetch`) from this computer, where they're the same. Only a computer that uploads
-    /// does; it's run when it's up to date.
-    fn heal(&self, latest: &SyncState, local: &BTreeMap<String, String>) -> Result<usize> {
-        if !self.options.upload {
-            return Ok(0);
-        }
+    /// Says, before looking for the pieces the storage already has, that this computer is about to use these: one it
+    /// finds there and so doesn't upload must outlive every other computer's cleanup until the record using it is
+    /// written, whatever that computer's record of unused pieces says. A record among the spare copies' (this
+    /// computer's own, replaced each time, `intent_name`); the cleanup keeps its pieces for the grace period, then
+    /// lets it go, so one left by an upload cut short does no harm.
+    fn announce(&self, pieces: &BTreeMap<String, String>) -> Result<()> {
+        let now = now();
+        let intent = SyncState {
+            machine: self.me.clone(),
+            session_start: now,
+            created_at: now,
+            pieces: pieces.clone(),
+            hash: pieces::sync_hash(pieces),
+            settings_files: None,
+            parent: None,
+        };
+        self.remote.put_superseded(&self.flavour, &intent_name(&self.me), &intent)
+    }
+
+    /// Puts back the pieces of a record just written (`pieces`) the storage doesn't have, from this computer, where
+    /// they're the same: a cleanup elsewhere that read before this computer's announcement may have let one go that
+    /// was then found there and not uploaded.
+    fn complete(&self, pieces: &BTreeMap<String, String>, local: &BTreeMap<String, String>) -> Result<usize> {
         let have = self.remote.list_pieces(&self.flavour)?;
-        let lost: BTreeMap<String, String> = latest
-            .pieces
+        let lost: BTreeMap<String, String> = pieces
             .iter()
             .filter(|(key, hash)| !have.contains(*hash) && local.get(*key) == Some(*hash))
             .map(|(key, hash)| (key.clone(), hash.clone()))
@@ -732,6 +762,16 @@ impl<R: Remote> Engine<R> {
             return Ok(0);
         }
         self.upload_pieces(&lost, local)
+    }
+
+    /// Puts back the latest sync's pieces the storage lost (a file removed by hand, or one found damaged and
+    /// removed by a download, `fetch`) from this computer, where they're the same. Only a computer that uploads
+    /// does; it's run when it's up to date.
+    fn heal(&self, latest: &SyncState, local: &BTreeMap<String, String>) -> Result<usize> {
+        if !self.options.upload {
+            return Ok(0);
+        }
+        self.complete(&latest.pieces, local)
     }
 
     /// Downloads a piece into `file` and checks it against its name. One the storage holds damaged (not what its
@@ -914,6 +954,7 @@ impl<R: Remote> Engine<R> {
         }
         let sent = self.upload_pieces(&wanted, &local)?;
         let sync = self.sync_state(start, wanted, &head)?;
+        let written = (sync.pieces.clone(), local.clone());
 
         let outcome = if let Some(other) = holder {
             let by = other.machine.name.clone();
@@ -940,6 +981,9 @@ impl<R: Remote> Engine<R> {
         };
         marker.session_start = None;
         self.save_marker(&marker)?;
+        // Every piece of what was just written is there (`complete`); where this can't put one back now, a later
+        // pass's `heal` does.
+        let _ = self.complete(&written.0, &written.1);
         // The other computer's pieces kept above come down now (WoW is closed), before the cleanup: one that stops at
         // its limits mustn't keep them from this computer, whose next upload would put the old ones back.
         if taken > 0 {
@@ -1128,8 +1172,11 @@ impl<R: Remote> Engine<R> {
             bail!("Nothing to back up on this computer");
         }
         self.upload_pieces(&local, &local)?;
-        let backup = self.sync_state(now(), local, &Head::default())?;
+        let backup = self.sync_state(now(), local.clone(), &Head::default())?;
         self.remote.put_backup(&self.flavour, &backup)?;
+        // No later pass looks after a backup's pieces as `heal` does the latest's: every one is there now, or this
+        // fails and the backup can be made again.
+        self.complete(&backup.pieces, &local)?;
         Ok(backup)
     }
 
@@ -1152,7 +1199,7 @@ impl<R: Remote> Engine<R> {
         if let Some(backup) = self.remote.get_backup(&self.flavour)? {
             stored.push(("backup".to_string(), VersionKind::Backup, backup));
         }
-        for (name, copy) in self.remote.list_superseded(&self.flavour)? {
+        for (name, copy) in versions_only(self.remote.list_superseded(&self.flavour)?) {
             let kind = if name.starts_with(EARLIER_PREFIX) { VersionKind::EarlierUpload } else { VersionKind::SpareCopy };
             stored.push((format!("copy:{name}"), kind, copy));
         }
@@ -1235,7 +1282,7 @@ impl<R: Remote> Engine<R> {
             "backup" => self.remote.get_backup(&self.flavour)?,
             _ => {
                 let name = id.strip_prefix("copy:").unwrap_or(id);
-                self.remote.list_superseded(&self.flavour)?.into_iter().find(|(n, _)| n == name).map(|(_, s)| s)
+                versions_only(self.remote.list_superseded(&self.flavour)?).into_iter().find(|(n, _)| n == name).map(|(_, s)| s)
             }
         };
         self.restore_sync(&sync.with_context(|| format!("version {id} is gone"))?)?;
@@ -1440,7 +1487,21 @@ impl<R: Remote> Engine<R> {
         keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
         let keep_days = self.keep_days()?;
         let now = now();
-        let mut superseded = self.remote.list_superseded_for_cleanup(&self.flavour)?;
+        let (intents, mut superseded): (Vec<_>, Vec<_>) = self
+            .remote
+            .list_superseded_for_cleanup(&self.flavour)?
+            .into_iter()
+            .partition(|(name, _)| name.starts_with(INTENT_PREFIX));
+        // Announcements (`announce`): the pieces of one younger than the grace period are about to be used, whatever
+        // follows; an older one goes, its upload long done (or cut short).
+        let mut stale = Vec::new();
+        for (name, intent) in intents {
+            if now.saturating_sub(intent.created_at) < self.gc_grace {
+                keep.extend(intent.pieces.into_values());
+            } else {
+                stale.push(name);
+            }
+        }
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
         // History turned off, or cleared, keeps none, not even the newest few.
         let most = if clear || keep_days == KEEP_OFF { 0 } else { HISTORY_MAX };
@@ -1463,7 +1524,7 @@ impl<R: Remote> Engine<R> {
             fs::create_dir_all(&self.data_dir)?;
             fs::write(&record, serde_json::to_vec(&seen)?)?;
         }
-        for ((name, _), _) in gone {
+        for name in gone.into_iter().map(|((name, _), _)| name).chain(stale) {
             self.remote.delete_superseded(&self.flavour, &name)?;
         }
         self.remote.tidy(&self.flavour);
