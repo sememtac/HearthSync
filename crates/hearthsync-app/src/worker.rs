@@ -257,9 +257,9 @@ fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_h
 }
 
 /// The sync lock (`hearthsync_config::SYNC_LOCK`), held while any client's worker syncs: the command line and an update
-/// wait for all of them, and they wait for those. With whether the temporary files syncs left behind were cleared.
+/// wait for all of them, and they wait for those.
 #[derive(Default)]
-pub struct SyncLock(Mutex<(usize, Option<hearthsync_config::Lock>)>, AtomicBool);
+pub struct SyncLock(Mutex<(usize, Option<hearthsync_config::Lock>)>);
 
 /// A worker's share of the sync lock, for one pass.
 struct Share<'a>(&'a SyncLock);
@@ -270,11 +270,9 @@ impl SyncLock {
         let mut held = self.0.lock().unwrap();
         if held.0 == 0 {
             held.1 = Some(hearthsync_config::try_lock(data_dir, hearthsync_config::SYNC_LOCK).ok().flatten()?);
-            // Nothing syncs now, here or elsewhere: the first time, temporary files left behind by a sync cut short (or
-            // an earlier version) go. Not at the start, which may be while a quitting app or update still holds it.
-            if !self.1.swap(true, Ordering::SeqCst) {
-                let _ = hearthsync_core::sync::clear_scratch(data_dir);
-            }
+            // Nothing syncs now, here or elsewhere: temporary files left behind by a sync cut short (the command line's,
+            // a quitting app's, or an earlier version's) go.
+            let _ = hearthsync_core::sync::clear_scratch(data_dir);
         }
         held.0 += 1;
         Some(Share(self))
@@ -818,19 +816,26 @@ mod tests {
     }
 
     #[test]
-    fn temporary_files_left_behind_go_once_the_clients_first_take_the_sync_lock() {
+    fn temporary_files_left_behind_go_when_the_clients_take_the_sync_lock() {
         let tmp = tempfile::TempDir::new().unwrap();
         let leftovers = [tmp.path().join("tmp").join("piece.zip"), tmp.path().join("tmp").join("_retail_").join("incoming.zip")];
-        for file in &leftovers {
-            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
-            std::fs::write(file, "zip").unwrap();
-        }
+        let leave = || {
+            for file in &leftovers {
+                std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+                std::fs::write(file, "zip").unwrap();
+            }
+        };
+        leave();
         let lock = SyncLock::default();
         // Held by the command line (or a quitting app or update) as the app starts: they may be its own.
         let cli = hearthsync_config::try_lock(tmp.path(), hearthsync_config::SYNC_LOCK).unwrap().unwrap();
         assert!(lock.share(tmp.path()).is_none());
         assert!(leftovers.iter().all(|f| f.exists()), "the command line may be using them");
         drop(cli);
+        drop(lock.share(tmp.path()).unwrap());
+        assert!(!tmp.path().join("tmp").exists());
+        // Left by a command line cut short while the app runs: they go at the clients' next turn.
+        leave();
         drop(lock.share(tmp.path()).unwrap());
         assert!(!tmp.path().join("tmp").exists());
     }

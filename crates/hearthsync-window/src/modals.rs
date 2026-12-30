@@ -159,7 +159,7 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
                 .spacing(16)
                 .align_y(Alignment::Center);
             let mut notes = vec![
-                "History is shared by all your computers. Versions older than this are removed after the next upload. This computer's versions from before a download are also removed after its next download.".to_string(),
+                "History is shared by all your computers. Versions older than this are removed after the next upload. This computer's versions from before a download are removed after its next upload or download.".to_string(),
             ];
             if let Some(total) = loaded.total {
                 notes.push(format!("{} takes up {} in your storage.", history.label, size_text(total)));
