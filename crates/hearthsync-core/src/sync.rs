@@ -1188,9 +1188,16 @@ impl<R: Remote> Engine<R> {
         let backup = self.sync_state(now(), local.clone(), &Head::default())?;
         self.remote.put_backup(&self.flavour, &backup)?;
         if let Err(e) = self.complete(&backup.pieces, &local) {
-            let Some(earlier) = &earlier else { return Err(e.context("Some files are missing. Back up again")) };
-            self.remote.put_backup(&self.flavour, earlier)?;
-            return Err(e.context("Some files were missing, so the earlier backup was kept. Back up again"));
+            // Undone (the earlier one put back, or none) only while this one is still the backup: one another
+            // computer has made since stays. Read just before, not as one step with the writing: a backup made in
+            // between would be lost, a window of one request.
+            if self.remote.get_backup(&self.flavour)?.as_ref().map(SyncState::id) == Some(backup.id()) {
+                match &earlier {
+                    Some(earlier) => self.remote.put_backup(&self.flavour, earlier)?,
+                    None => self.remote.delete_backup(&self.flavour)?,
+                }
+            }
+            return Err(e.context("Some files were missing, so this backup was not kept. Back up again"));
         }
         Ok(backup)
     }

@@ -1329,10 +1329,64 @@ fn a_backup_found_missing_a_piece_once_written_puts_the_earlier_backup_back() {
         }
     }));
     let err = pc.backup().unwrap_err();
-    assert!(format!("{err:#}").contains("earlier backup was kept"), "{err:#}");
+    assert!(format!("{err:#}").contains("this backup was not kept"), "{err:#}");
     assert_eq!(remote.get_backup("_forever_").unwrap(), Some(earlier.clone()));
     let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
     assert!(earlier.pieces.values().all(|h| stored.contains(h)), "and whole");
+}
+
+/// The PC's backup found missing a piece once written: MyAddon's piece goes while the settings upload (the check
+/// before writing puts it back), Other's during that check and Other changes here, so the check after writing can't
+/// put it back. `then` runs during that last check.
+fn backup_failing_once_written(w: &World, pc: &mut Engine<FolderRemote>, then: impl Fn() + Send + Sync + 'static) {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    pc.idle().unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    let latest = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    let dir = w.remote().join("_forever_/pieces");
+    let mine = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("MyAddon")]));
+    let other = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("Other")]));
+    let other_toc = pc.flavour_dir.join("Interface/AddOns/Other/Other.toc");
+    let started = AtomicUsize::new(0);
+    pc.progress = Some(std::sync::Arc::new(move |p: &Progress| {
+        if p.step == Step::Uploading && p.total == 0 {
+            match started.fetch_add(1, Ordering::SeqCst) {
+                0 => fs::remove_file(&mine).unwrap(),
+                1 => {
+                    fs::remove_file(&other).unwrap();
+                    fs::write(&other_toc, "## Title: Changed").unwrap();
+                }
+                2 => then(),
+                _ => {}
+            }
+        }
+    }));
+}
+
+#[test]
+fn a_failed_backup_leaves_one_another_computer_made_meanwhile() {
+    let w = World::new();
+    let (mut pc, mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    let mac = std::sync::Arc::new(mac);
+    let made = std::sync::Arc::new(std::sync::Mutex::new(None));
+    let (by_mac, record) = (mac.clone(), made.clone());
+    backup_failing_once_written(&w, &mut pc, move || *record.lock().unwrap() = Some(by_mac.backup().unwrap()));
+    assert!(pc.backup().is_err());
+    let theirs = made.lock().unwrap().clone().expect("the Mac backed up meanwhile");
+    assert_eq!(FolderRemote(w.remote()).get_backup("_forever_").unwrap(), Some(theirs), "the Mac's backup stays");
+}
+
+#[test]
+fn a_failed_first_backup_leaves_no_backup() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    backup_failing_once_written(&w, &mut pc, || ());
+    let err = pc.backup().unwrap_err();
+    assert!(format!("{err:#}").contains("this backup was not kept"), "{err:#}");
+    assert_eq!(FolderRemote(w.remote()).get_backup("_forever_").unwrap(), None);
 }
 
 #[test]
