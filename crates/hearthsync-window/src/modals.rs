@@ -89,7 +89,7 @@ fn kind_name(kind: VersionKind) -> &'static str {
         VersionKind::EarlierUpload => "Earlier upload",
         VersionKind::SpareCopy => "Spare copy",
         VersionKind::Backup => "Backup",
-        VersionKind::BeforeDownload => "This computer before a download",
+        VersionKind::BeforeDownload => "This computer before download",
     }
 }
 
