@@ -42,6 +42,8 @@ pub enum Job {
     KeepRemote,
     /// Go back to a version from the History window (`Engine::history`'s id).
     RestoreVersion(String),
+    /// Remove every earlier version from History (`Engine::clear_history`).
+    ClearHistory,
 }
 
 impl Job {
@@ -54,6 +56,7 @@ impl Job {
             Job::RemoveBackup => "Waiting to remove backup",
             Job::KeepRemote => "Waiting to download latest",
             Job::RestoreVersion(_) => "Waiting to load version",
+            Job::ClearHistory => "Waiting to clear history",
         }
     }
 
@@ -66,6 +69,7 @@ impl Job {
             Job::RemoveBackup => "Removing backup cancelled",
             Job::KeepRemote => "Download cancelled",
             Job::RestoreVersion(_) => "Loading version cancelled",
+            Job::ClearHistory => "Clearing history cancelled",
         }
     }
 }
@@ -533,6 +537,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 })),
                 Job::RemoveBackup => ("Could not remove backup", cancellable(&request, || engine.remove_backup()).map(|()| {
                     ("Backup removed".to_string(), format!("Removed backup from {}.", provider.name()))
+                })),
+                Job::ClearHistory => ("Could not clear history", cancellable(&request, || engine.clear_history()).map(|()| {
+                    ("History cleared".to_string(), "Removed earlier versions from History.".to_string())
                 })),
             };
             drop(syncing);

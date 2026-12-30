@@ -195,7 +195,7 @@ impl Version {
 pub struct History {
     /// The latest first, then newest first.
     pub versions: Vec<Version>,
-    /// How far back earlier uploads are kept, in days: `KEEP_WEEK` or `KEEP_MONTH`.
+    /// How far back earlier uploads are kept, in days: `KEEP_WEEK` or `KEEP_MONTH`, or `KEEP_OFF`.
     pub keep_days: u32,
     /// What the client takes up in the storage in all (bytes), each piece once however many versions use it; None
     /// where not known.
@@ -206,6 +206,9 @@ pub struct History {
 /// How far back History goes, in days: a week unless a month is chosen, the most it keeps.
 pub const KEEP_WEEK: u32 = 7;
 pub const KEEP_MONTH: u32 = 30;
+/// History turned off: no earlier versions are kept, only the latest and the backup. Versions before 0.6.9 read it
+/// as a week (they keep more, never less).
+pub const KEEP_OFF: u32 = 0;
 
 /// How far back a client's History goes, as chosen in its History box. It's kept in the storage
 /// (`<flavour>/history.json`) so every computer's cleanup goes by the same choice.
@@ -1184,20 +1187,39 @@ impl<R: Remote> Engine<R> {
         Ok(History { versions: out, keep_days: self.keep_days()?, total })
     }
 
-    /// How far back this client's History goes, in days: as chosen on any computer, a week until then.
+    /// How far back this client's History goes, in days: as chosen on any computer (`KEEP_OFF` when turned off), a
+    /// week until then.
     pub fn keep_days(&self) -> Result<u32> {
         let chosen = self.remote.get_history_length(&self.flavour)?;
-        Ok(chosen.map_or(KEEP_WEEK, |c| c.keep_days.clamp(KEEP_WEEK, KEEP_MONTH)))
+        Ok(chosen.map_or(KEEP_WEEK, |c| match c.keep_days {
+            KEEP_OFF => KEEP_OFF,
+            days => days.clamp(KEEP_WEEK, KEEP_MONTH),
+        }))
     }
 
-    /// Chooses how far back this client's History goes, for every computer. Versions a shorter choice leaves out go
-    /// in the next cleanup (the stored ones after an upload, a computer's own from before downloads after its next
-    /// upload or download), so until then it can be changed back without losing any.
+    /// Chooses how far back this client's History goes (or turns it off), for every computer. Versions a shorter
+    /// choice leaves out go in the next cleanup (the stored ones after an upload, a computer's own from before
+    /// downloads after its next upload or download), so until then it can be changed back without losing any.
     pub fn set_keep_days(&self, days: u32) -> Result<()> {
-        if days != KEEP_WEEK && days != KEEP_MONTH {
-            bail!("History goes back {KEEP_WEEK} or {KEEP_MONTH} days, not {days}");
+        if ![KEEP_OFF, KEEP_WEEK, KEEP_MONTH].contains(&days) {
+            bail!("History goes back {KEEP_WEEK} or {KEEP_MONTH} days, or is off ({KEEP_OFF}), not {days}");
         }
         self.remote.put_history_length(&self.flavour, &HistoryLength { keep_days: days })
+    }
+
+    /// Clears this client's History: every earlier upload and spare copy in the storage (every computer's), and this
+    /// computer's before-download snapshots. The latest and the backup stay. Pieces only the cleared versions used go
+    /// in the cleanup, once unused for the grace period.
+    pub fn clear_history(&self) -> Result<()> {
+        for (name, _) in self.remote.list_superseded_for_cleanup(&self.flavour)? {
+            cancel::check()?;
+            self.remote.delete_superseded(&self.flavour, &name)?;
+        }
+        // As in the cleanup, one that can't be deleted now (a file held open) goes in a later one.
+        for (dir, _) in self.snapshots()? {
+            let _ = fs::remove_dir_all(dir);
+        }
+        self.collect_garbage()
     }
 
     /// Goes back to a version from `history`: loads it onto this computer (current files go to the local
@@ -1384,15 +1406,16 @@ impl<R: Remote> Engine<R> {
     }
 
     /// Deletes this computer's before-download snapshots past the newest `BACKUPS_KEPT` and, given how far back
-    /// History goes (`keep_days`), those older than that. One dated further ahead than a clock could be off (taken
-    /// while it was set wrong) counts as the oldest, so it never takes the place of one taken since. Best effort, after
-    /// the sync it follows is done: one that can't be deleted now (a file held open) goes in a later cleanup.
+    /// History goes (`keep_days`), those older than that (all of them with History off). One dated further ahead than
+    /// a clock could be off (taken while it was set wrong) counts as the oldest, so it never takes the place of one
+    /// taken since. Best effort, after the sync it follows is done: one that can't be deleted now (a file held open)
+    /// goes in a later cleanup.
     fn prune_backups(&self, keep_days: Option<u32>) {
         let now = now();
         let mut snapshots = self.snapshots().unwrap_or_default();
         snapshots.sort_by_key(|(_, time)| (*time > now.saturating_add(CLOCK_AHEAD), std::cmp::Reverse(*time)));
         for (i, (dir, time)) in snapshots.iter().enumerate() {
-            let too_old = keep_days.is_some_and(|days| now.saturating_sub(*time) >= i64::from(days) * DAY);
+            let too_old = keep_days.is_some_and(|days| days == KEEP_OFF || now.saturating_sub(*time) >= i64::from(days) * DAY);
             if i >= BACKUPS_KEPT || too_old {
                 let _ = fs::remove_dir_all(dir);
             }
@@ -1409,7 +1432,9 @@ impl<R: Remote> Engine<R> {
         let now = now();
         let mut superseded = self.remote.list_superseded_for_cleanup(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        let kept = keep_superseded(&superseded, now, keep_days, HISTORY_MAX);
+        // History turned off keeps none, not even the newest few.
+        let most = if keep_days == KEEP_OFF { 0 } else { HISTORY_MAX };
+        let kept = keep_superseded(&superseded, now, keep_days, most);
         for ((name, sync), kept) in superseded.into_iter().zip(kept) {
             if kept {
                 keep.extend(sync.pieces.into_values());

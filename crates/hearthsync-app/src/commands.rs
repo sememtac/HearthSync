@@ -69,9 +69,11 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "history" => history(shared, flavour()?),
         "set_history_keep" => {
             let days = args.get("days").and_then(Value::as_u64).ok_or_else(|| format!("{cmd}: no days"))?;
-            set_history_keep(shared, flavour()?, u32::try_from(days).unwrap_or(0)).map(done)
+            // Out of range is refused as any other wrong number (0 is History off).
+            set_history_keep(shared, flavour()?, u32::try_from(days).unwrap_or(u32::MAX)).map(done)
         }
         "restore_version" => Ok(done(queue(app, shared, Job::RestoreVersion(text("id")?), flavour()?))),
+        "clear_history" => Ok(done(queue(app, shared, Job::ClearHistory, flavour()?))),
         _ => Err(format!("Unknown command {cmd}")),
     }
 }

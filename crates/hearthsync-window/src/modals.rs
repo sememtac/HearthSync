@@ -2,9 +2,9 @@
 //! before a client's uploads or downloads are turned off.
 
 use crate::theme::{self, BRONZE_DARK, Look, MUTED, Size, WHITE, rows, text, wow_button, wow_button_width};
-use crate::{App, Message, when};
+use crate::{App, HistoryAsk, Message, when};
 use hearthsync_config::window::size_text;
-use hearthsync_core::sync::{KEEP_MONTH, KEEP_WEEK, VersionKind};
+use hearthsync_core::sync::{KEEP_MONTH, KEEP_OFF, KEEP_WEEK, VersionKind};
 use iced::widget::{Column, center, column, container, opaque, row, scrollable, space};
 use iced::{Alignment, Background, Element, Length, Padding};
 
@@ -129,19 +129,33 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
             list_row(row![container(info).width(Length::Fill), size, load].spacing(8).align_y(Alignment::Center))
         }));
         body = body.push(container(scrollable(list).direction(theme::scroll_direction()).style(|_, _| theme::scrollbar())).max_height(330)).push(space().height(8));
-        if let Some(v) = history.pick.and_then(|i| versions.get(i)) {
-            let question = format!(
-                "Load {} from {} ({})? It replaces this computer's {} settings and addons (they are saved first). Changes will be propagated.",
-                kind_name(v.kind).to_lowercase(),
-                v.computer,
-                when::long_date(v.time),
-                history.label
-            );
+        let question = match history.ask {
+            Some(HistoryAsk::Load(i)) => versions.get(i).map(|v| {
+                let question = format!(
+                    "Load {} from {} ({})? It replaces this computer's {} settings and addons (they are saved first). Changes will be propagated.",
+                    kind_name(v.kind).to_lowercase(),
+                    v.computer,
+                    when::long_date(v.time),
+                    history.label
+                );
+                (question, "Load this version")
+            }),
+            Some(HistoryAsk::Off) => Some((
+                "Turn History off? Earlier versions are removed after next upload. A bad sync cannot be undone.".to_string(),
+                "Turn off",
+            )),
+            Some(HistoryAsk::Clear) => Some((
+                format!("Clear {} history? All earlier versions are removed. This cannot be undone.", history.label),
+                "Clear history",
+            )),
+            None => None,
+        };
+        if let Some((question, yes)) = question {
             let confirm = column![
                 text(question, Look::new(14.0, WHITE)),
                 row![
                     space().width(Length::Fill),
-                    wow_button("Load this version", Size::Small, false, Some(Message::HistoryYes)),
+                    wow_button(yes, Size::Small, false, Some(Message::HistoryYes)),
                     wow_button("Cancel", Size::Small, false, Some(Message::HistoryNo)),
                 ]
                 .spacing(6),
@@ -150,14 +164,19 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
             body = body.push(space().height(8)).push(theme::question_box(confirm, true, Padding { top: 7.0, right: 10.0, bottom: 7.0, left: 10.0 }));
         }
         // How far back History goes (the same on every computer), and what it all takes up; out of the way while a
-        // Load question is open.
-        if history.pick.is_none() {
+        // question is open.
+        if history.ask.is_none() {
             let keep = |days: u32, label: &'static str| {
                 theme::check(loaded.keep_days == days, text(label, Look::new(14.0, WHITE)), Some(Message::HistoryKeep(days)), false)
             };
-            let length = row![text("Keep History for", Look::new(14.0, WHITE)), keep(KEEP_WEEK, "1 week"), keep(KEEP_MONTH, "1 month")]
-                .spacing(16)
-                .align_y(Alignment::Center);
+            let length = row![
+                text("Keep History:", Look::new(14.0, WHITE)),
+                keep(KEEP_OFF, "Off"),
+                keep(KEEP_WEEK, "1 week"),
+                keep(KEEP_MONTH, "1 month")
+            ]
+            .spacing(16)
+            .align_y(Alignment::Center);
             let mut notes = vec!["History is shared by all devices. Older versions are removed after next upload.".to_string()];
             if let Some(total) = loaded.total {
                 notes.push(format!("{} takes up {} in your storage.", history.label, size_text(total)));
@@ -167,7 +186,13 @@ fn history_box<'a>(app: &'a App, history: &'a crate::History) -> Element<'a, Mes
         }
     }
     let _ = app;
-    body = body.push(actions(vec![wow_button("Close", Size::Regular, false, Some(Message::HistoryClose))]));
+    // Clear history: while there's an earlier version to clear and no question open.
+    let clearable = history.ask.is_none()
+        && matches!(&history.loaded, Some(Ok(h)) if h.versions.iter().any(|v| !matches!(v.kind, VersionKind::Latest | VersionKind::Backup)));
+    body = body.push(actions(vec![
+        wow_button("Clear history", Size::Regular, false, clearable.then_some(Message::HistoryClear)),
+        wow_button("Close", Size::Regular, false, Some(Message::HistoryClose)),
+    ]));
     theme::modal_box(body, 560.0)
 }
 

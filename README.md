@@ -67,6 +67,9 @@ undone too):
   overtaken by a quick hand-off;
 - a backup you make stays until you replace or remove it.
 
+To save space you can choose "Off" in History, which keeps no earlier versions after the next upload (only the latest
+and your backup), or use **Clear history** to remove them at once. Either way, a bad sync can no longer be undone.
+
 **Quick hand-offs.** Quit on one computer and start WoW on the other within a minute, and the second computer may
 not have the first one's upload yet. Your session there still wins when you quit, but addons you didn't touch keep
 the other computer's newer versions, and the other session is kept as a spare copy.

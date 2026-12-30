@@ -1,6 +1,6 @@
 [package]
 name = "hearthsync-window"
-version = "0.6.8"
+version = "0.6.9"
 edition = "2024"
 license = "MIT"
 description = "HearthSync's settings window, drawn natively; the tray app starts it"
@@ -22,7 +22,7 @@ raw-window-handle = "0.6.2"
 
 [dependencies]
 base64 = "0.23.1"
-hearthsync-config = { version = "0.6.8", path = "../hearthsync-config" }
+hearthsync-config = { version = "0.6.9", path = "../hearthsync-config" }
 hearthsync-core = { version = "0.1.0", path = "../hearthsync-core" }
 iced = { version = "0.14.0", default-features = false, features = ["tiny-skia", "crisp", "image", "svg", "advanced", "smol"] }
 image = { version = "0.25", default-features = false, features = ["png"] }

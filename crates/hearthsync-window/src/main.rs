@@ -196,9 +196,21 @@ pub struct History {
     pub label: String,
     /// The versions, how far back they go and what they take up, once the app has read them.
     pub loaded: Option<Result<sync::History, String>>,
-    pub pick: Option<usize>,
+    /// What it's asking before it acts, if anything.
+    pub ask: Option<HistoryAsk>,
     /// Why the app couldn't change how far back History goes.
     pub keep_error: Option<String>,
+}
+
+/// What the History popup asks before it acts.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum HistoryAsk {
+    /// Load the version at this place in the list.
+    Load(usize),
+    /// Turn History off.
+    Off,
+    /// Remove every earlier version.
+    Clear,
 }
 
 /// The popup asking before Remove (everything uploaded) or Remove backup.
@@ -371,6 +383,7 @@ pub enum Message {
     /// The app's answer to that: the client, the days to go back to if it failed, and the result.
     HistoryKept(String, u32, Result<(), String>),
     HistoryPick(usize),
+    HistoryClear,
     HistoryYes,
     HistoryNo,
     HistoryClose,
@@ -954,7 +967,7 @@ impl App {
             }
             Message::RemoveNo => self.removing = None,
             Message::OpenHistory(name) => {
-                self.history = Some(History { label: self.label(&name), flavour: name.clone(), loaded: None, pick: None, keep_error: None });
+                self.history = Some(History { label: self.label(&name), flavour: name.clone(), loaded: None, ask: None, keep_error: None });
                 return Task::perform(ipc::call::<sync::History>("history", flavour_arg(&name)), move |r| {
                     Message::HistoryLoaded(name.clone(), r)
                 });
@@ -965,18 +978,15 @@ impl App {
                 }
             }
             Message::HistoryKeep(days) => {
-                // Shown at once; put back if the app can't save it.
+                // Turning History off asks first; a length is saved at once.
+                if days != sync::KEEP_OFF {
+                    return self.keep_history(days);
+                }
                 if let Some(history) = &mut self.history
-                    && let Some(Ok(loaded)) = &mut history.loaded
+                    && let Some(Ok(loaded)) = &history.loaded
                     && loaded.keep_days != days
                 {
-                    let previous = std::mem::replace(&mut loaded.keep_days, days);
-                    history.keep_error = None;
-                    let name = history.flavour.clone();
-                    let args = json!({ "flavour": name, "days": days });
-                    return Task::perform(ipc::request("set_history_keep", args), move |r| {
-                        Message::HistoryKept(name.clone(), previous, r.map(|_| ()))
-                    });
+                    history.ask = Some(HistoryAsk::Off);
                 }
             }
             Message::HistoryKept(name, previous, Err(e)) => {
@@ -990,22 +1000,41 @@ impl App {
             Message::HistoryKept(_, _, Ok(())) => {}
             Message::HistoryPick(i) => {
                 if let Some(history) = &mut self.history {
-                    history.pick = Some(i);
+                    history.ask = Some(HistoryAsk::Load(i));
+                }
+            }
+            Message::HistoryClear => {
+                if let Some(history) = &mut self.history {
+                    history.ask = Some(HistoryAsk::Clear);
                 }
             }
             Message::HistoryNo => {
                 if let Some(history) = &mut self.history {
-                    history.pick = None;
+                    history.ask = None;
                 }
             }
-            Message::HistoryYes => {
-                if let Some(history) = self.history.take() {
-                    let version = history.pick.and_then(|i| history.loaded.and_then(|h| h.ok()).and_then(|h| h.versions.get(i).cloned()));
-                    if let Some(version) = version {
-                        return send("restore_version", json!({ "flavour": history.flavour, "id": version.id }));
+            Message::HistoryYes => match self.history.as_ref().and_then(|h| h.ask) {
+                Some(HistoryAsk::Off) => {
+                    if let Some(history) = &mut self.history {
+                        history.ask = None;
+                    }
+                    return self.keep_history(sync::KEEP_OFF);
+                }
+                Some(HistoryAsk::Clear) => {
+                    if let Some(history) = self.history.take() {
+                        return send("clear_history", flavour_arg(&history.flavour));
                     }
                 }
-            }
+                Some(HistoryAsk::Load(i)) => {
+                    if let Some(history) = self.history.take() {
+                        let version = history.loaded.and_then(|h| h.ok()).and_then(|h| h.versions.get(i).cloned());
+                        if let Some(version) = version {
+                            return send("restore_version", json!({ "flavour": history.flavour, "id": version.id }));
+                        }
+                    }
+                }
+                None => {}
+            },
             Message::HistoryClose => self.history = None,
             Message::Frame(at) => {
                 let Some(bench) = &mut self.bench else { return Task::none() };
@@ -1051,6 +1080,23 @@ impl App {
             (f.options.upload, f.options.download) = (upload, download);
         }
         send("set_direction", json!({ "flavour": name, "upload": upload, "download": download }))
+    }
+
+    /// Saves how far back the open History goes (or that it's off): shown at once, put back if the app can't save it.
+    fn keep_history(&mut self, days: u32) -> Task<Message> {
+        if let Some(history) = &mut self.history
+            && let Some(Ok(loaded)) = &mut history.loaded
+            && loaded.keep_days != days
+        {
+            let previous = std::mem::replace(&mut loaded.keep_days, days);
+            history.keep_error = None;
+            let name = history.flavour.clone();
+            let args = json!({ "flavour": name, "days": days });
+            return Task::perform(ipc::request("set_history_keep", args), move |r| {
+                Message::HistoryKept(name.clone(), previous, r.map(|_| ()))
+            });
+        }
+        Task::none()
     }
 
     /// Test scripts: keep the current frame through resizes, to see how it fits another size.
@@ -1253,5 +1299,50 @@ mod tests {
         assert_eq!(shown.flavours[0].addons, ["A", "B", "C"]);
         assert_eq!(take_refresh(&mut shown, state(&["A", "C"])), ["_classic_era_"], "one uninstalled, too");
         assert_eq!(shown.flavours[0].addons, ["A", "C"]);
+    }
+
+    /// The History popup open on Classic Era: a week's History, with an earlier upload in it.
+    fn history_open() -> App {
+        let mut app = App::new().0;
+        let loaded = serde_json::from_value(json!({
+            "versions": [{ "id": "copy:upload.PC-1-aaaaaaaa", "kind": "earlier-upload", "computer": "PC", "time": 1,
+                           "parts": ["settings"], "settings": true, "addons": 0 }],
+            "keepDays": sync::KEEP_WEEK,
+        }))
+        .unwrap();
+        app.history = Some(History { flavour: "_classic_era_".into(), label: "Classic Era".into(), loaded: Some(Ok(loaded)), ask: None, keep_error: None });
+        app
+    }
+
+    /// What the History popup asks, and how far back it shows History going.
+    fn shown(app: &App) -> (Option<HistoryAsk>, Option<u32>) {
+        let history = app.history.as_ref().unwrap();
+        (history.ask, history.loaded.as_ref().and_then(|l| l.as_ref().ok()).map(|h| h.keep_days))
+    }
+
+    #[test]
+    fn turning_history_off_asks_first_and_a_length_is_taken_at_once() {
+        let mut app = history_open();
+        let _ = app.update(Message::HistoryKeep(sync::KEEP_OFF));
+        assert_eq!(shown(&app), (Some(HistoryAsk::Off), Some(sync::KEEP_WEEK)), "nothing changes before the answer");
+        let _ = app.update(Message::HistoryNo);
+        assert_eq!(shown(&app), (None, Some(sync::KEEP_WEEK)));
+        let _ = app.update(Message::HistoryKeep(sync::KEEP_OFF));
+        let _ = app.update(Message::HistoryYes);
+        assert_eq!(shown(&app), (None, Some(sync::KEEP_OFF)));
+        let _ = app.update(Message::HistoryKeep(sync::KEEP_MONTH));
+        assert_eq!(shown(&app), (None, Some(sync::KEEP_MONTH)));
+    }
+
+    #[test]
+    fn clearing_history_asks_first_then_closes_the_popup() {
+        let mut app = history_open();
+        let _ = app.update(Message::HistoryClear);
+        assert_eq!(shown(&app), (Some(HistoryAsk::Clear), Some(sync::KEEP_WEEK)));
+        let _ = app.update(Message::HistoryNo);
+        assert_eq!(shown(&app).0, None);
+        let _ = app.update(Message::HistoryClear);
+        let _ = app.update(Message::HistoryYes);
+        assert!(app.history.is_none(), "the client's card shows the clearing from here");
     }
 }

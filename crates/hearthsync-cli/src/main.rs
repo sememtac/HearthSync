@@ -14,7 +14,7 @@ use hearthsync_config::window::size_text;
 use hearthsync_config::{Config, PROVIDERS, flavour_label, make_provider};
 use hearthsync_core::game;
 use hearthsync_core::storage::Provider;
-use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, KEEP_MONTH, KEEP_WEEK, Outcome, Progress, Step};
+use hearthsync_core::sync::{Action, Engine, GC_GRACE, Head, KEEP_MONTH, KEEP_OFF, KEEP_WEEK, Outcome, Progress, Step};
 use serde_json::{Value, json};
 use std::io::IsTerminal;
 use std::path::PathBuf;
@@ -52,10 +52,13 @@ enum Command {
     /// Every version of a client that can be gone back to, newest first (ids for `restore --version`).
     History {
         client: String,
-        /// How far back History goes, for every computer: week (the default) or month. Versions a week leaves out go
-        /// after the next upload.
+        /// How far back History goes, for every computer: week (the default), month, or off (no earlier versions).
+        /// Versions it leaves out go after the next upload.
         #[arg(long)]
         keep: Option<String>,
+        /// First removes every earlier version (the latest and the backup stay).
+        #[arg(long)]
+        clear: bool,
     },
     /// Backs up this computer's files of a client to the storage, replacing its backup.
     Backup { client: String },
@@ -446,25 +449,35 @@ fn ago(time: i64) -> String {
     }
 }
 
-/// `history`: the versions of a client that can be gone back to; with `keep`, first changes how far back it goes.
-fn history(app: &App, client: &str, keep: Option<&str>) -> Res<Value> {
+/// `history`: the versions of a client that can be gone back to; with `keep`, first changes how far back it goes
+/// (or turns it off), and with `clear`, first removes the earlier versions.
+fn history(app: &App, client: &str, keep: Option<&str>, clear: bool) -> Res<Value> {
     let flavour = app.client(client)?;
     let remote = app.storage()?;
     let engine = app.engine(&*remote, &flavour)?;
     if let Some(keep) = keep {
         let days = match keep.trim().to_lowercase().as_str() {
+            "off" | "0" => KEEP_OFF,
             "week" | "1-week" | "7" => KEEP_WEEK,
             "month" | "1-month" | "30" => KEEP_MONTH,
-            _ => return Err(Stop::NotSetUp(format!("--keep takes week or month, not \"{keep}\""))),
+            _ => return Err(Stop::NotSetUp(format!("--keep takes off, week or month, not \"{keep}\""))),
         };
         let _lock = app.lock()?;
         engine.set_keep_days(days)?;
     }
+    if clear {
+        let _lock = app.lock()?;
+        engine.clear_history()?;
+    }
     let history = engine.history()?;
     if !app.json {
-        let length = if history.keep_days == KEEP_MONTH { "a month" } else { "a week" };
+        let length = match history.keep_days {
+            KEEP_OFF => "History is off",
+            KEEP_MONTH => "History goes back a month",
+            _ => "History goes back a week",
+        };
         let total = history.total.map(|t| format!(", {} in the storage in all", size_text(t))).unwrap_or_default();
-        println!("History goes back {length}{total}");
+        println!("{length}{total}");
         for v in &history.versions {
             let kind = serde_json::to_value(v.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default();
             let addons = format!("{} addon{}", v.addons, if v.addons == 1 { "" } else { "s" });
@@ -652,7 +665,7 @@ fn run(cli: Cli) -> Res<Value> {
         Command::Status { client } => status(&app, client.as_deref()),
         Command::Sync { client, dry_run: true, .. } => preview(&app, client.as_deref()),
         Command::Sync { client, yes, .. } => sync(&app, client.as_deref(), yes),
-        Command::History { client, keep } => history(&app, &client, keep.as_deref()),
+        Command::History { client, keep, clear } => history(&app, &client, keep.as_deref(), clear),
         Command::Backup { client } => job(&app, &client, "backup", true, None),
         Command::Restore { client, version, yes } => job(&app, &client, "restore", yes, version.as_deref()),
         Command::RemoveBackup { client, yes } => job(&app, &client, "remove-backup", yes, None),

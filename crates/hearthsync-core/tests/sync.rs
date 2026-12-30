@@ -1108,6 +1108,65 @@ fn how_far_back_history_goes_is_one_choice_for_every_computer() {
 }
 
 #[test]
+fn history_turned_off_keeps_only_the_latest_and_the_backup() {
+    use hearthsync_core::sync::KEEP_OFF;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    let now = pieces::now();
+    for i in 1..=3 {
+        earlier_upload(&w, now - i * 60);
+    }
+    let mut spare = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    spare.created_at = now - 120;
+    FolderRemote(w.remote()).put_superseded("_forever_", "Mac-1", &spare).unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    mac.idle().unwrap(); // the Mac keeps its files from before the download
+    assert!(!kept_copies(&w).is_empty());
+    let backups = mac.data_dir.join("backups");
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 1);
+    write(&backups.join(format!("_forever_-{}", now + 3 * DAY)), "settings.zip", "zip"); // taken with the clock ahead
+
+    mac.set_keep_days(KEEP_OFF).unwrap();
+    assert_eq!((pc.keep_days().unwrap(), pc.history().unwrap().keep_days), (KEEP_OFF, KEEP_OFF));
+    write(&pc.flavour_dir, SV, "x = 3");
+    pc.idle().unwrap(); // the next upload's cleanup
+    assert_eq!(kept_copies(&w), Vec::<String>::new(), "not even the newest few");
+    assert!(FolderRemote(w.remote()).get_backup("_forever_").unwrap().is_some(), "the backup stays");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, SV).as_deref(), Some("x = 3"));
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 0, "nor anything from before downloads");
+}
+
+#[test]
+fn clearing_history_removes_every_earlier_version_but_the_latest_and_the_backup() {
+    use hearthsync_core::sync::VersionKind;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.backup().unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap(); // an earlier upload
+    mac.idle().unwrap(); // the Mac's files from before the download
+    earlier_upload(&w, pieces::now() - 3600);
+    let kinds = |e: &Engine<FolderRemote>| e.history().unwrap().versions.into_iter().map(|v| v.kind).collect::<Vec<_>>();
+    assert!(kinds(&mac).contains(&VersionKind::EarlierUpload) && kinds(&mac).contains(&VersionKind::BeforeDownload));
+
+    mac.clear_history().unwrap();
+    assert_eq!(kinds(&mac), [VersionKind::Latest, VersionKind::Backup]);
+    assert_eq!(kinds(&pc), [VersionKind::Latest, VersionKind::Backup], "on every computer");
+    // Pieces only the cleared versions used go once unused for the grace period (none here).
+    let remote = FolderRemote(w.remote());
+    let mut used: BTreeSet<String> = remote.head("_forever_").unwrap().sync.unwrap().pieces.into_values().collect();
+    used.extend(remote.get_backup("_forever_").unwrap().unwrap().pieces.into_values());
+    assert_eq!(remote.list_pieces("_forever_").unwrap().into_iter().collect::<BTreeSet<_>>(), used);
+    assert_eq!(pc.idle().unwrap(), Outcome::UpToDate);
+    assert_eq!(mac.idle().unwrap(), Outcome::UpToDate);
+    mac.clear_history().unwrap(); // with nothing left to clear
+    assert_eq!(pc.keep_days().unwrap(), 7, "History stays on");
+}
+
+#[test]
 fn copies_from_before_downloads_go_once_older_than_history_goes_back() {
     let w = World::new();
     let (pc, mac) = synced_pair(&w);
