@@ -1168,7 +1168,8 @@ impl<R: Remote> Engine<R> {
                 Version::new(id, kind, sync.machine.name, sync.created_at, sync.pieces.keys(), size)
             })
             .collect();
-        for (dir, time) in self.snapshots()? {
+        // Shown only: History still loads when they can't be read.
+        for (dir, time) in self.snapshots().unwrap_or_default() {
             let mut files: Vec<(String, Option<u64>)> = fs::read_dir(&dir)?
                 .filter_map(|e| e.ok())
                 .filter_map(|e| Some((snapshot_key(&e.file_name().to_string_lossy())?, e.metadata().ok().map(|m| m.len()))))
@@ -1209,17 +1210,15 @@ impl<R: Remote> Engine<R> {
 
     /// Clears this client's History: every earlier upload and spare copy in the storage (every computer's), and this
     /// computer's before-download snapshots. The latest and the backup stay. Pieces only the cleared versions used go
-    /// in the cleanup, once unused for the grace period.
+    /// once unused for the grace period. History stays on: later uploads keep versions again. An error if one of the
+    /// snapshots can't go now (a file held open), after everything else has gone; clearing again finishes it.
     pub fn clear_history(&self) -> Result<()> {
-        for (name, _) in self.remote.list_superseded_for_cleanup(&self.flavour)? {
-            cancel::check()?;
-            self.remote.delete_superseded(&self.flavour, &name)?;
+        self.clean_up(true)?;
+        let left = self.snapshots()?.into_iter().filter(|(dir, _)| fs::remove_dir_all(dir).is_err()).count();
+        if left > 0 {
+            bail!("Some of this computer's versions could not be removed. Try again later");
         }
-        // As in the cleanup, one that can't be deleted now (a file held open) goes in a later one.
-        for (dir, _) in self.snapshots()? {
-            let _ = fs::remove_dir_all(dir);
-        }
-        self.collect_garbage()
+        Ok(())
     }
 
     /// Goes back to a version from `history`: loads it onto this computer (current files go to the local
@@ -1250,18 +1249,24 @@ impl<R: Remote> Engine<R> {
         (now()..).map(|t| dir.join(format!("{}-{t}", self.flavour))).find(|p| !p.exists()).expect("a free name")
     }
 
-    /// This computer's before-download snapshots of this client, with when each was taken.
+    /// This computer's before-download snapshots of this client, with when each was taken: none without a backups
+    /// directory, an error when it can't be read.
     fn snapshots(&self) -> Result<Vec<(PathBuf, i64)>> {
         let dir = self.data_dir.join("backups");
         let prefix = format!("{}-", self.flavour);
-        let Ok(entries) = fs::read_dir(&dir) else { return Ok(Vec::new()) };
-        Ok(entries
-            .filter_map(|e| e.ok().map(|e| e.path()))
-            .filter_map(|p| {
-                let time = p.file_name()?.to_string_lossy().strip_prefix(&prefix)?.parse().ok()?;
-                p.is_dir().then_some((p, time))
-            })
-            .collect())
+        let entries = match fs::read_dir(&dir) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+            entries => entries?,
+        };
+        let mut out = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            let time = path.file_name().and_then(|n| n.to_string_lossy().strip_prefix(&prefix)?.parse().ok());
+            if let Some(time) = time.filter(|_| path.is_dir()) {
+                out.push((path, time));
+            }
+        }
+        Ok(out)
     }
 
     /// Wow must be closed, and no other computer playing, to put another version onto this computer.
@@ -1425,6 +1430,11 @@ impl<R: Remote> Engine<R> {
     /// Deletes the spare copies and earlier uploads History no longer keeps, then pieces no longer used by the
     /// head, the backup or a kept copy, then this computer's before-download snapshots older than History goes back.
     fn collect_garbage(&self) -> Result<()> {
+        self.clean_up(false)
+    }
+
+    /// `collect_garbage`, deleting every spare copy and earlier upload with `clear` (`clear_history`).
+    fn clean_up(&self, clear: bool) -> Result<()> {
         let head = self.remote.head(&self.flavour)?;
         let mut keep: BTreeSet<String> = head.sync.iter().flat_map(|s| s.pieces.values().cloned()).collect();
         keep.extend(self.remote.get_backup(&self.flavour)?.into_iter().flat_map(|b| b.pieces.into_values()));
@@ -1432,22 +1442,31 @@ impl<R: Remote> Engine<R> {
         let now = now();
         let mut superseded = self.remote.list_superseded_for_cleanup(&self.flavour)?;
         superseded.sort_by_key(|(_, s)| std::cmp::Reverse(s.created_at));
-        // History turned off keeps none, not even the newest few.
-        let most = if keep_days == KEEP_OFF { 0 } else { HISTORY_MAX };
+        // History turned off, or cleared, keeps none, not even the newest few.
+        let most = if clear || keep_days == KEEP_OFF { 0 } else { HISTORY_MAX };
         let kept = keep_superseded(&superseded, now, keep_days, most);
-        for ((name, sync), kept) in superseded.into_iter().zip(kept) {
-            if kept {
-                keep.extend(sync.pieces.into_values());
-            } else {
-                self.remote.delete_superseded(&self.flavour, &name)?;
-            }
+        let (kept, gone): (Vec<_>, Vec<_>) = superseded.into_iter().zip(kept).partition(|(_, kept)| *kept);
+        keep.extend(kept.into_iter().flat_map(|((_, sync), _)| sync.pieces.into_values()));
+        // A piece goes only once it has been unused for the grace period, as first noted in this computer's record of
+        // unused pieces (only ever pieces unused at its last cleanup). The pieces of the versions going now were in use
+        // until now, whatever the record says (it may have noted one unused long ago, before an upload took it up
+        // again): an upload or backup being written elsewhere may have found one and be about to use it. So they get
+        // the whole grace period, noted before the versions go.
+        let record = self.data_file("unused-pieces.json");
+        let mut seen: BTreeMap<String, i64> =
+            fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let released: BTreeSet<String> =
+            gone.iter().flat_map(|((_, sync), _)| sync.pieces.values().cloned()).filter(|hash| !keep.contains(hash)).collect();
+        if !released.is_empty() {
+            seen.retain(|hash, _| !keep.contains(hash));
+            seen.extend(released.into_iter().map(|hash| (hash, now)));
+            fs::create_dir_all(&self.data_dir)?;
+            fs::write(&record, serde_json::to_vec(&seen)?)?;
+        }
+        for ((name, _), _) in gone {
+            self.remote.delete_superseded(&self.flavour, &name)?;
         }
         self.remote.tidy(&self.flavour);
-        // A piece goes only once it has been unused for the grace period, as first noted in this computer's
-        // record of unused pieces.
-        let record = self.data_file("unused-pieces.json");
-        let seen: BTreeMap<String, i64> =
-            fs::read(&record).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
         let mut still_unused = BTreeMap::new();
         for hash in self.remote.list_pieces(&self.flavour)? {
             if keep.contains(&hash) {

@@ -1140,6 +1140,46 @@ fn history_turned_off_keeps_only_the_latest_and_the_backup() {
 }
 
 #[test]
+fn pieces_of_versions_let_go_get_the_whole_grace_period_whatever_the_record_says() {
+    let w = World::new();
+    let (pc, mut mac) = synced_pair(&w);
+    mac.gc_grace = 3600;
+    let remote = FolderRemote(w.remote());
+    let first = remote.head("_forever_").unwrap().sync.unwrap();
+    write(&pc.flavour_dir, TOC, "## Title: Changed");
+    pc.idle().unwrap(); // the first addon piece is now only in the earlier upload
+    let addon = first.pieces[&pieces::addon_key("MyAddon")].clone();
+    assert!(!remote.head("_forever_").unwrap().sync.unwrap().pieces.values().any(|h| *h == addon));
+    // The Mac noted it unused a day ago, before an upload took it up again; a backup being written elsewhere may
+    // have just found it in the storage, and be about to use it.
+    let record = mac.data_dir.join("_forever_.unused-pieces.json");
+    let unused_since = |time: i64| fs::write(&record, serde_json::to_vec(&BTreeMap::from([(addon.clone(), time)])).unwrap()).unwrap();
+    unused_since(pieces::now() - DAY);
+    mac.clear_history().unwrap();
+    assert!(remote.list_pieces("_forever_").unwrap().contains(&addon), "it gets the whole grace period");
+    unused_since(pieces::now() - 2 * 3600);
+    mac.clear_history().unwrap();
+    assert!(!remote.list_pieces("_forever_").unwrap().contains(&addon), "and goes once that's over");
+}
+
+#[test]
+fn clearing_history_says_so_when_a_copy_here_cannot_go_yet() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    mac.idle().unwrap(); // the Mac's files from before the download
+    let snapshot = fs::read_dir(mac.data_dir.join("backups")).unwrap().next().unwrap().unwrap().path();
+    let held = undeletable(&snapshot);
+    let err = mac.clear_history().unwrap_err();
+    assert!(format!("{err:#}").contains("could not be removed"), "{err:#}");
+    assert_eq!(kept_copies(&w), Vec::<String>::new(), "the stored versions went all the same");
+    drop(held);
+    mac.clear_history().unwrap();
+    assert!(!snapshot.exists(), "clearing again finishes it");
+}
+
+#[test]
 fn clearing_history_removes_every_earlier_version_but_the_latest_and_the_backup() {
     use hearthsync_core::sync::VersionKind;
     let w = World::new();

@@ -538,7 +538,8 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 Job::RemoveBackup => ("Could not remove backup", cancellable(&request, || engine.remove_backup()).map(|()| {
                     ("Backup removed".to_string(), format!("Removed backup from {}.", provider.name()))
                 })),
-                Job::ClearHistory => ("Could not clear history", cancellable(&request, || engine.clear_history()).map(|()| {
+                // Not stopped by Cancel once it runs: half a cleared History would only have to be cleared again.
+                Job::ClearHistory => ("Could not clear history", engine.clear_history().map(|()| {
                     ("History cleared".to_string(), "Removed earlier versions from History.".to_string())
                 })),
             };

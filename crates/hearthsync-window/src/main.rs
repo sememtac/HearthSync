@@ -1345,4 +1345,14 @@ mod tests {
         let _ = app.update(Message::HistoryYes);
         assert!(app.history.is_none(), "the client's card shows the clearing from here");
     }
+
+    #[test]
+    fn history_turned_off_but_not_saved_goes_back_to_what_it_was() {
+        let mut app = history_open();
+        let _ = app.update(Message::HistoryKeep(sync::KEEP_OFF));
+        let _ = app.update(Message::HistoryYes);
+        let _ = app.update(Message::HistoryKept("_classic_era_".into(), sync::KEEP_WEEK, Err("Offline".into())));
+        assert_eq!(shown(&app), (None, Some(sync::KEEP_WEEK)));
+        assert_eq!(app.history.as_ref().unwrap().keep_error.as_deref(), Some("Offline"));
+    }
 }

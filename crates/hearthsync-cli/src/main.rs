@@ -56,7 +56,8 @@ enum Command {
         /// Versions it leaves out go after the next upload.
         #[arg(long)]
         keep: Option<String>,
-        /// First removes every earlier version (the latest and the backup stay).
+        /// First removes every earlier version (the latest and the backup stay). History stays on as chosen with
+        /// --keep: later uploads keep versions again.
         #[arg(long)]
         clear: bool,
     },
