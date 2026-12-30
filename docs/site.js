@@ -60,3 +60,15 @@ install.addEventListener("click", (e) => {
   const outside = e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
   if (outside) install.close();
 });
+
+// The FAQ as structured data for search engines, built from the questions on the page so the two always match.
+const faq = {
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  mainEntity: [...document.querySelectorAll(".faq details")].map((d) => ({
+    "@type": "Question",
+    name: d.querySelector("summary").textContent.trim(),
+    acceptedAnswer: { "@type": "Answer", text: d.querySelector("p").textContent.trim() },
+  })),
+};
+document.head.append(Object.assign(document.createElement("script"), { type: "application/ld+json", textContent: JSON.stringify(faq) }));
