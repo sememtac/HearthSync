@@ -28,6 +28,29 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
   })
   .catch(() => {});
 
+// How many times HearthSync has been downloaded: the installers of every release, as GitHub counts them (on Windows
+// the app's own updates come through the same installer, so they count too; the update checks don't). Shown only
+// when GitHub's API answers.
+(async () => {
+  let count = 0;
+  for (let page = 1; page <= 10; page++) {
+    const r = await fetch(`https://api.github.com/repos/sememtac/HearthSync/releases?per_page=100&page=${page}`);
+    if (!r.ok) return;
+    const releases = await r.json();
+    for (const release of releases) {
+      for (const a of release.assets) {
+        if (/\.(dmg|msi)$|-setup\.exe$/.test(a.name)) count += a.download_count;
+      }
+    }
+    if (releases.length < 100) break;
+  }
+  if (count > 0) {
+    const downloads = document.getElementById("downloads");
+    downloads.textContent = `Downloaded ${count.toLocaleString()} times`;
+    downloads.hidden = false;
+  }
+})().catch(() => {});
+
 // Install steps pop-up: closes with its X, Esc, or a click outside it.
 const install = document.getElementById("install");
 document.getElementById("open-install").addEventListener("click", () => install.showModal());
