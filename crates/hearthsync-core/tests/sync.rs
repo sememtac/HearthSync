@@ -1261,12 +1261,12 @@ fn a_cleanup_letting_an_old_announcement_go_keeps_newer_ones() {
     let (old, mut intent) = announcements().pop().unwrap();
     intent.created_at = pieces::now() - 2 * DAY;
     remote.put_superseded("_forever_", &old, &intent).unwrap();
-    pc.backup().unwrap(); // a newer one, under a name of its own
-    assert_eq!(announcements().len(), 2);
+    pc.backup().unwrap(); // newer ones (the earlier backup's pieces, and its own), under names of their own
+    assert_eq!(announcements().len(), 3);
     pc.gc_grace = 3600;
     pc.clear_history().unwrap();
     let left: Vec<String> = announcements().into_iter().map(|(name, _)| name).collect();
-    assert!(left.len() == 1 && left[0] != old, "the old one went, the newer stayed: {left:?}");
+    assert!(left.len() == 2 && !left.contains(&old), "the old one went, the newer stayed: {left:?}");
 }
 
 #[test]
@@ -1294,6 +1294,90 @@ fn a_piece_lost_once_a_backup_has_checked_its_pieces_is_put_back_after_it_is_wri
     let backup = pc.backup().unwrap();
     let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
     assert!(backup.pieces.values().all(|h| stored.contains(h)), "all there once it's written");
+}
+
+#[test]
+fn a_backup_found_missing_a_piece_once_written_puts_the_earlier_backup_back() {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let earlier = pc.backup().unwrap();
+    // An addon the earlier backup doesn't hold, already in the storage (uploaded since), and new settings to upload.
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    pc.idle().unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let dir = w.remote().join("_forever_/pieces");
+    let mine = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("MyAddon")]));
+    let other = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("Other")]));
+    let other_toc = pc.flavour_dir.join("Interface/AddOns/Other/Other.toc");
+    // MyAddon's piece goes while the settings upload (the check before writing puts it back); during that check
+    // Other's goes, and Other changes here, so the check after writing can't put it back.
+    let started = AtomicUsize::new(0);
+    pc.progress = Some(std::sync::Arc::new(move |p: &Progress| {
+        if p.step == Step::Uploading && p.total == 0 {
+            match started.fetch_add(1, Ordering::SeqCst) {
+                0 => fs::remove_file(&mine).unwrap(),
+                1 => {
+                    fs::remove_file(&other).unwrap();
+                    fs::write(&other_toc, "## Title: Changed").unwrap();
+                }
+                _ => {}
+            }
+        }
+    }));
+    let err = pc.backup().unwrap_err();
+    assert!(format!("{err:#}").contains("earlier backup was kept"), "{err:#}");
+    assert_eq!(remote.get_backup("_forever_").unwrap(), Some(earlier.clone()));
+    let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
+    assert!(earlier.pieces.values().all(|h| stored.contains(h)), "and whole");
+}
+
+#[test]
+fn the_earlier_backups_pieces_outlive_a_cleanup_while_a_new_backup_is_checked() {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = World::new();
+    let (mut pc, mut mac) = synced_pair(&w);
+    // The earlier backup holds an addon nothing else does (removed here since).
+    write(&pc.flavour_dir, "Interface/AddOns/Gone/Gone.toc", "## Title: Gone");
+    let earlier = pc.backup().unwrap();
+    let gone = earlier.pieces[&pieces::addon_key("Gone")].clone();
+    fs::remove_dir_all(pc.flavour_dir.join("Interface/AddOns/Gone")).unwrap();
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    pc.idle().unwrap();
+    write(&pc.flavour_dir, SV, "x = 2");
+    // The Mac noted that addon's piece unused two days ago.
+    mac.gc_grace = 3600;
+    fs::write(mac.data_dir.join("_forever_.unused-pieces.json"), serde_json::to_vec(&BTreeMap::from([(gone.clone(), pieces::now() - 2 * DAY)])).unwrap()).unwrap();
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let dir = w.remote().join("_forever_/pieces");
+    let mine = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("MyAddon")]));
+    let other = dir.join(format!("{}.zip", latest.pieces[&pieces::addon_key("Other")]));
+    let other_toc = pc.flavour_dir.join("Interface/AddOns/Other/Other.toc");
+    // As before, the new backup is found missing a piece once written; meanwhile the Mac cleans up.
+    let mac = std::sync::Arc::new(mac);
+    let started = AtomicUsize::new(0);
+    pc.progress = Some(std::sync::Arc::new(move |p: &Progress| {
+        if p.step == Step::Uploading && p.total == 0 {
+            match started.fetch_add(1, Ordering::SeqCst) {
+                0 => fs::remove_file(&mine).unwrap(),
+                1 => {
+                    fs::remove_file(&other).unwrap();
+                    fs::write(&other_toc, "## Title: Changed").unwrap();
+                }
+                2 => mac.clear_history().unwrap(),
+                _ => {}
+            }
+        }
+    }));
+    assert!(pc.backup().is_err());
+    assert_eq!(remote.get_backup("_forever_").unwrap(), Some(earlier.clone()));
+    let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
+    assert!(earlier.pieces.values().all(|h| stored.contains(h)), "whole, its own addon too");
 }
 
 #[test]

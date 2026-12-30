@@ -1168,20 +1168,30 @@ impl<R: Remote> Engine<R> {
     }
 
     /// Backs up what this computer syncs, replacing the client's earlier backup. Only pieces Drive doesn't
-    /// have yet are uploaded; the backup shares the sync's pieces.
+    /// have yet are uploaded; the backup shares the sync's pieces. One that turns out to miss a piece doesn't
+    /// replace the earlier backup.
     pub fn backup(&self) -> Result<SyncState> {
         let local = self.local()?;
         if local.is_empty() {
             bail!("Nothing to back up on this computer");
         }
+        // The earlier backup's pieces lose the backup's reference when it's replaced: announced, so no cleanup
+        // takes them while this one is checked, and it can be put back if this one fails.
+        let earlier = self.remote.get_backup(&self.flavour)?;
+        if let Some(earlier) = &earlier {
+            self.announce(&earlier.pieces)?;
+        }
         self.upload_pieces(&local, &local)?;
         // No later pass looks after a backup's pieces as `heal` does the latest's: every one is there before the
-        // earlier backup is replaced (so a failure here keeps that one), and still is after, or this fails and the
-        // backup can be made again.
+        // earlier backup is replaced, and still is after.
         self.complete(&local, &local)?;
         let backup = self.sync_state(now(), local.clone(), &Head::default())?;
         self.remote.put_backup(&self.flavour, &backup)?;
-        self.complete(&backup.pieces, &local).context("The backup is missing some files. Back up again")?;
+        if let Err(e) = self.complete(&backup.pieces, &local) {
+            let Some(earlier) = &earlier else { return Err(e.context("Some files are missing. Back up again")) };
+            self.remote.put_backup(&self.flavour, earlier)?;
+            return Err(e.context("Some files were missing, so the earlier backup was kept. Back up again"));
+        }
         Ok(backup)
     }
 
