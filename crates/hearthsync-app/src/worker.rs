@@ -257,9 +257,9 @@ fn read_head(status: &mut FlavourStatus, head: &Head, config: &Config, running_h
 }
 
 /// The sync lock (`hearthsync_config::SYNC_LOCK`), held while any client's worker syncs: the command line and an update
-/// wait for all of them, and they wait for those.
+/// wait for all of them, and they wait for those. With whether the temporary files syncs left behind were cleared.
 #[derive(Default)]
-pub struct SyncLock(Mutex<(usize, Option<hearthsync_config::Lock>)>);
+pub struct SyncLock(Mutex<(usize, Option<hearthsync_config::Lock>)>, AtomicBool);
 
 /// A worker's share of the sync lock, for one pass.
 struct Share<'a>(&'a SyncLock);
@@ -270,6 +270,11 @@ impl SyncLock {
         let mut held = self.0.lock().unwrap();
         if held.0 == 0 {
             held.1 = Some(hearthsync_config::try_lock(data_dir, hearthsync_config::SYNC_LOCK).ok().flatten()?);
+            // Nothing syncs now, here or elsewhere: the first time, temporary files left behind by a sync cut short (or
+            // an earlier version) go. Not at the start, which may be while a quitting app or update still holds it.
+            if !self.1.swap(true, Ordering::SeqCst) {
+                let _ = hearthsync_core::sync::clear_scratch(data_dir);
+            }
         }
         held.0 += 1;
         Some(Share(self))
@@ -283,14 +288,6 @@ impl Drop for Share<'_> {
         if held.0 == 0 {
             held.1 = None;
         }
-    }
-}
-
-/// Deletes the temporary files syncs left behind (`clear_scratch`), as the app starts: not while the command line or
-/// an update holds the sync lock (they may be its own).
-fn clear_leftovers(data_dir: &Path) {
-    if let Ok(Some(_lock)) = hearthsync_config::try_lock(data_dir, hearthsync_config::SYNC_LOCK) {
-        let _ = hearthsync_core::sync::clear_scratch(data_dir);
     }
 }
 
@@ -330,7 +327,6 @@ fn ready(config: &Config, provider: &dyn Provider) -> Result<Arc<dyn Storage>, S
 /// Starts and ends a worker per synced client (`client`), so each syncs on its own: one client's long upload or backup
 /// never holds up another's. Hands each its messages, and says why nothing syncs when that's so.
 pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
-    clear_leftovers(&shared.data_dir);
     let ui = Arc::new(ui);
     // Each synced client's worker, with its messages: dropping the sender ends the worker after its pass.
     let mut clients: HashMap<String, (Sender<Msg>, JoinHandle<()>)> = HashMap::new();
@@ -822,18 +818,20 @@ mod tests {
     }
 
     #[test]
-    fn temporary_files_left_behind_go_when_the_app_starts_unless_the_command_line_syncs() {
+    fn temporary_files_left_behind_go_once_the_clients_first_take_the_sync_lock() {
         let tmp = tempfile::TempDir::new().unwrap();
         let leftovers = [tmp.path().join("tmp").join("piece.zip"), tmp.path().join("tmp").join("_retail_").join("incoming.zip")];
         for file in &leftovers {
             std::fs::create_dir_all(file.parent().unwrap()).unwrap();
             std::fs::write(file, "zip").unwrap();
         }
+        let lock = SyncLock::default();
+        // Held by the command line (or a quitting app or update) as the app starts: they may be its own.
         let cli = hearthsync_config::try_lock(tmp.path(), hearthsync_config::SYNC_LOCK).unwrap().unwrap();
-        clear_leftovers(tmp.path());
+        assert!(lock.share(tmp.path()).is_none());
         assert!(leftovers.iter().all(|f| f.exists()), "the command line may be using them");
         drop(cli);
-        clear_leftovers(tmp.path());
+        drop(lock.share(tmp.path()).unwrap());
         assert!(!tmp.path().join("tmp").exists());
     }
 

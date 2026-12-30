@@ -1161,6 +1161,70 @@ fn a_computer_keeps_its_last_ten_copies_from_before_downloads() {
 }
 
 #[test]
+fn copies_dated_ahead_of_the_clock_never_push_out_a_new_one() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // Ten taken while the Mac's clock was days ahead, since set right.
+    let backups = mac.data_dir.join("backups");
+    let ahead = pieces::now() + 3 * DAY;
+    let wrong: Vec<PathBuf> = (0..10).map(|i| backups.join(format!("_forever_-{}", ahead + i * 60))).collect();
+    for dir in &wrong {
+        write(dir, "settings.zip", "zip");
+    }
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    mac.idle().unwrap();
+    let new = |backups: &Path| fs::read_dir(backups).unwrap().map(|e| e.unwrap().path()).find(|p| !wrong.contains(p));
+    assert!(new(&backups).is_some(), "the download's own copy stays");
+    assert_eq!(fs::read_dir(&backups).unwrap().count(), 10);
+    assert!(!wrong[0].exists(), "one dated ahead goes instead");
+    // And stays through the cleanup after an upload.
+    write(&mac.flavour_dir, SV, "x = 3");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }));
+    assert!(new(&backups).is_some());
+}
+
+/// Keeps `dir` from being deleted until what it returns is dropped: its `settings.zip` held open with no sharing on
+/// Windows, the folder read-only elsewhere.
+fn undeletable(dir: &Path) -> impl Sized {
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        fs::OpenOptions::new().read(true).share_mode(0).open(dir.join("settings.zip")).unwrap()
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        struct Writable(PathBuf);
+        impl Drop for Writable {
+            fn drop(&mut self) {
+                let _ = fs::set_permissions(&self.0, fs::Permissions::from_mode(0o755));
+            }
+        }
+        fs::set_permissions(dir, fs::Permissions::from_mode(0o555)).unwrap();
+        Writable(dir.to_path_buf())
+    }
+}
+
+#[test]
+fn a_copy_that_cannot_be_deleted_yet_never_fails_the_download() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    let old = mac.data_dir.join("backups").join(format!("_forever_-{}", pieces::now() - 8 * DAY));
+    write(&old, "settings.zip", "zip");
+    let held = undeletable(&old);
+    write(&pc.flavour_dir, SV, "x = 2");
+    pc.idle().unwrap();
+    assert!(matches!(mac.idle().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(mac.idle().unwrap(), Outcome::UpToDate, "the download counted");
+    assert!(old.exists());
+    drop(held);
+    write(&mac.flavour_dir, SV, "x = 3");
+    assert!(matches!(mac.idle().unwrap(), Outcome::Uploaded { .. }));
+    assert!(!old.exists(), "a later cleanup takes it");
+}
+
+#[test]
 fn transfers_leave_no_temporary_files() {
     let w = World::new();
     let (pc, mac) = synced_pair(&w); // an upload on the PC, a download on the Mac

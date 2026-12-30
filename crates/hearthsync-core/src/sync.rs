@@ -1269,7 +1269,7 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
         }
         let _ = fs::remove_dir(&saved);
-        self.prune_backups(None)?;
+        self.prune_backups(None);
         self.upload_unseen_session(&|_| true)?;
         Ok(())
     }
@@ -1297,7 +1297,7 @@ impl<R: Remote> Engine<R> {
             pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
         }
         let _ = fs::remove_dir(&saved);
-        self.prune_backups(None)?;
+        self.prune_backups(None);
         // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
         self.upload_unseen_session(&|_| true)?;
         Ok(())
@@ -1366,8 +1366,6 @@ impl<R: Remote> Engine<R> {
         let applied = todo.len();
         // Nothing was here to save (a fresh computer): no empty snapshot.
         let _ = fs::remove_dir(&backups);
-        // As far back as History goes when that can be read (a computer that only downloads has no other cleanup).
-        self.prune_backups(self.keep_days().ok())?;
 
         // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",
         // so the next idle uploads them and the head gains them.
@@ -1380,22 +1378,25 @@ impl<R: Remote> Engine<R> {
             deleted: marker.deleted.clone(),
             last_upload: marker.last_upload.clone().filter(|u| u.hash == remote.hash),
         })?;
+        // As far back as History goes when that can be read (a computer that only downloads has no other cleanup).
+        self.prune_backups(self.keep_days().ok());
         Ok(Outcome::Pulled { from: remote.machine.name.clone(), pieces: applied })
     }
 
     /// Deletes this computer's before-download snapshots past the newest `BACKUPS_KEPT` and, given how far back
-    /// History goes (`keep_days`), those older than that.
-    fn prune_backups(&self, keep_days: Option<u32>) -> Result<()> {
-        let mut snapshots = self.snapshots()?;
-        snapshots.sort_by_key(|(_, time)| std::cmp::Reverse(*time));
+    /// History goes (`keep_days`), those older than that. One dated further ahead than a clock could be off (taken
+    /// while it was set wrong) counts as the oldest, so it never takes the place of one taken since. Best effort, after
+    /// the sync it follows is done: one that can't be deleted now (a file held open) goes in a later cleanup.
+    fn prune_backups(&self, keep_days: Option<u32>) {
         let now = now();
+        let mut snapshots = self.snapshots().unwrap_or_default();
+        snapshots.sort_by_key(|(_, time)| (*time > now.saturating_add(CLOCK_AHEAD), std::cmp::Reverse(*time)));
         for (i, (dir, time)) in snapshots.iter().enumerate() {
             let too_old = keep_days.is_some_and(|days| now.saturating_sub(*time) >= i64::from(days) * DAY);
             if i >= BACKUPS_KEPT || too_old {
-                fs::remove_dir_all(dir)?;
+                let _ = fs::remove_dir_all(dir);
             }
         }
-        Ok(())
     }
 
     /// Deletes the spare copies and earlier uploads History no longer keeps, then pieces no longer used by the
@@ -1436,7 +1437,8 @@ impl<R: Remote> Engine<R> {
         }
         fs::create_dir_all(&self.data_dir)?;
         fs::write(&record, serde_json::to_vec(&still_unused)?)?;
-        self.prune_backups(Some(keep_days))
+        self.prune_backups(Some(keep_days));
+        Ok(())
     }
 }
 
