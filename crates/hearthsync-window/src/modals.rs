@@ -178,9 +178,9 @@ fn direction<'a>(app: &'a App, flavour: &str, field: crate::FlavourField) -> Ele
         (
             "Stop uploading from this computer?",
             format!(
-                "Changes made on this computer to {label} will not be uploaded. It only downloads what your other \
-                 computers upload, and each download replaces the changes made here (copies of the replaced files \
-                 stay on this computer)."
+                "Changes made on this computer to {label} will not be uploaded. HearthSync only downloads what your \
+                 other computers upload, and each download replaces the changes made here (copies of the replaced \
+                 files stay on this computer)."
             ),
             "Download only",
         )
