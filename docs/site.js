@@ -46,7 +46,7 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
   }
   if (count > 0) {
     const downloads = document.getElementById("downloads");
-    downloads.textContent = `Downloaded ${count.toLocaleString()} times`;
+    downloads.textContent = `${count.toLocaleString()} download${count === 1 ? "" : "s"}`;
     downloads.hidden = false;
   }
 })().catch(() => {});
