@@ -165,6 +165,10 @@ and backup also checks its files afterwards and puts back any that are missing. 
 an upload or backup starts can, rarely, still remove one of its files after that check: an upload is repaired on the
 next sync, and a backup can be made again.
 
+**Backups from two computers.** Backups aren't coordinated between computers: if two overlap, the later one replaces
+the other, and one found missing a file, which undoes itself, can then undo the other's. Back up on one computer at a
+time.
+
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
 Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your
 user can read.
