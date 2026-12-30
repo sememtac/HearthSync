@@ -1252,6 +1252,68 @@ fn an_announcement_is_no_version_and_goes_after_the_grace_period() {
 }
 
 #[test]
+fn a_cleanup_letting_an_old_announcement_go_keeps_newer_ones() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let announcements = || remote.list_superseded("_forever_").unwrap().into_iter().filter(|(n, _)| n.starts_with("intent.")).collect::<Vec<_>>();
+    pc.backup().unwrap();
+    let (old, mut intent) = announcements().pop().unwrap();
+    intent.created_at = pieces::now() - 2 * DAY;
+    remote.put_superseded("_forever_", &old, &intent).unwrap();
+    pc.backup().unwrap(); // a newer one, under a name of its own
+    assert_eq!(announcements().len(), 2);
+    pc.gc_grace = 3600;
+    pc.clear_history().unwrap();
+    let left: Vec<String> = announcements().into_iter().map(|(name, _)| name).collect();
+    assert!(left.len() == 1 && left[0] != old, "the old one went, the newer stayed: {left:?}");
+}
+
+#[test]
+fn a_piece_lost_once_a_backup_has_checked_its_pieces_is_put_back_after_it_is_written() {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let remote = FolderRemote(w.remote());
+    let latest = remote.head("_forever_").unwrap().sync.unwrap();
+    let dir = w.remote().join("_forever_/pieces");
+    let doomed: Vec<PathBuf> =
+        [&latest.pieces["settings"], &latest.pieces[&pieces::addon_key("MyAddon")]].iter().map(|h| dir.join(format!("{h}.zip"))).collect();
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    // The settings piece goes while the backup uploads (its check before the backup is written puts it back), and the
+    // addon's while that check does.
+    let started = AtomicUsize::new(0);
+    pc.progress = Some(std::sync::Arc::new(move |p: &Progress| {
+        if p.step == Step::Uploading && p.total == 0 {
+            if let Some(file) = doomed.get(started.fetch_add(1, Ordering::SeqCst)) {
+                fs::remove_file(file).unwrap();
+            }
+        }
+    }));
+    let backup = pc.backup().unwrap();
+    let stored: BTreeSet<String> = remote.list_pieces("_forever_").unwrap().into_iter().collect();
+    assert!(backup.pieces.values().all(|h| stored.contains(h)), "all there once it's written");
+}
+
+#[test]
+fn a_backup_that_cannot_put_a_piece_back_keeps_the_earlier_backup() {
+    let w = World::new();
+    let (mut pc, _mac) = synced_pair(&w);
+    let earlier = pc.backup().unwrap();
+    let addon = earlier.pieces[&pieces::addon_key("MyAddon")].clone();
+    write(&pc.flavour_dir, "Interface/AddOns/Other/Other.toc", "## Title: Other");
+    // Meanwhile the addon's piece leaves the storage and the addon changes here, so it can't be put back.
+    let (file, toc) = (w.remote().join("_forever_/pieces").join(format!("{addon}.zip")), pc.flavour_dir.join(TOC));
+    while_uploading(&mut pc, move || {
+        fs::remove_file(&file).unwrap();
+        fs::write(&toc, "## Title: Newer").unwrap();
+    });
+    assert!(pc.backup().is_err());
+    assert_eq!(FolderRemote(w.remote()).get_backup("_forever_").unwrap(), Some(earlier), "the earlier backup stays");
+}
+
+#[test]
 fn clearing_history_says_so_when_a_copy_here_cannot_go_yet() {
     let w = World::new();
     let (pc, mac) = synced_pair(&w);

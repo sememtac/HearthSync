@@ -484,10 +484,12 @@ fn copy_name(machine: &Machine, time: i64) -> String {
     format!("{}-{}-{time}", file_part(&machine.name), &id[..8])
 }
 
-/// A computer's announcement's name: one per computer (8 hex digits of a hash of its id), replaced each time.
+/// A new announcement's name: 16 hex digits of a hash of the computer's id, and the time in nanoseconds. Each its
+/// own, so a cleanup letting an old one go (by name) never takes a newer one with it.
 fn intent_name(machine: &Machine) -> String {
     let id = hex::encode(Sha256::digest(machine.id.as_bytes()));
-    format!("{INTENT_PREFIX}{}", &id[..8])
+    let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
+    format!("{INTENT_PREFIX}{}.{nanos}", &id[..16])
 }
 
 /// The spare copies and earlier uploads among the records the storage keeps there, leaving out announcements.
@@ -731,9 +733,10 @@ impl<R: Remote> Engine<R> {
 
     /// Says, before looking for the pieces the storage already has, that this computer is about to use these: one it
     /// finds there and so doesn't upload must outlive every other computer's cleanup until the record using it is
-    /// written, whatever that computer's record of unused pieces says. A record among the spare copies' (this
-    /// computer's own, replaced each time, `intent_name`); the cleanup keeps its pieces for the grace period, then
-    /// lets it go, so one left by an upload cut short does no harm.
+    /// written, whatever that computer's record of unused pieces says. A record of its own among the spare copies'
+    /// (`intent_name`); the cleanup keeps its pieces for the grace period, then lets it go, so one left by an upload
+    /// cut short does no harm. It protects from every cleanup that reads it; one that read before it was written is
+    /// what `complete` is for.
     fn announce(&self, pieces: &BTreeMap<String, String>) -> Result<()> {
         let now = now();
         let intent = SyncState {
@@ -1172,11 +1175,13 @@ impl<R: Remote> Engine<R> {
             bail!("Nothing to back up on this computer");
         }
         self.upload_pieces(&local, &local)?;
+        // No later pass looks after a backup's pieces as `heal` does the latest's: every one is there before the
+        // earlier backup is replaced (so a failure here keeps that one), and still is after, or this fails and the
+        // backup can be made again.
+        self.complete(&local, &local)?;
         let backup = self.sync_state(now(), local.clone(), &Head::default())?;
         self.remote.put_backup(&self.flavour, &backup)?;
-        // No later pass looks after a backup's pieces as `heal` does the latest's: every one is there now, or this
-        // fails and the backup can be made again.
-        self.complete(&backup.pieces, &local)?;
+        self.complete(&backup.pieces, &local).context("The backup is missing some files. Back up again")?;
         Ok(backup)
     }
 

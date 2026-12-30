@@ -159,6 +159,12 @@ HearthSync keeps a file is moved aside (its name ends in `.hearthsync-aside`) fo
 checks cover what's in the folder when HearthSync looks: something changed at the very moment it reads or writes (a
 folder swapped for a link, say) can slip past them. Keep a shared directory to your own computers.
 
+**Cleanup across computers.** A stored file goes only once nothing uses it and six hours have passed. A computer about
+to reuse a stored file for an upload or backup says so first, and cleanups leave announced files alone; each upload
+and backup also checks its files afterwards and puts back any that are missing. A cleanup already under way when such
+an upload or backup starts can, rarely, still remove one of its files after that check: an upload is repaired on the
+next sync, and a backup can be made again.
+
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
 Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your
 user can read.
