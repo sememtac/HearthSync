@@ -62,13 +62,14 @@ install.addEventListener("click", (e) => {
 });
 
 // The FAQ as structured data for search engines, built from the questions on the page so the two always match.
+const text = (el) => el.textContent.replace(/\s+/g, " ").trim();
 const faq = {
   "@context": "https://schema.org",
   "@type": "FAQPage",
   mainEntity: [...document.querySelectorAll(".faq details")].map((d) => ({
     "@type": "Question",
-    name: d.querySelector("summary").textContent.trim(),
-    acceptedAnswer: { "@type": "Answer", text: d.querySelector("p").textContent.trim() },
+    name: text(d.querySelector("summary")),
+    acceptedAnswer: { "@type": "Answer", text: text(d.querySelector("p")) },
   })),
 };
 document.head.append(Object.assign(document.createElement("script"), { type: "application/ld+json", textContent: JSON.stringify(faq) }));
