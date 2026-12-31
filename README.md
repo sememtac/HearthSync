@@ -213,8 +213,8 @@ the other, and one found missing a file, which undoes itself, can then undo the 
 time.
 
 **Sign-ins.** Google Drive lets HearthSync see only the files it made; OneDrive and Dropbox, only its app folder.
-Sign-ins are kept in Windows' credential store, or on macOS in files in HearthSync's data folder that only your
-user can read.
+Sign-ins are kept in Windows' credential store, or on macOS and Linux in files in HearthSync's data folder that
+only your user can read.
 
 **Updates.** Each update is signed, and checked against HearthSync's public key before it installs; Windows builds
 are code-signed as well, and Mac builds signed with a Developer ID and notarized by Apple.
