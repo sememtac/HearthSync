@@ -1,0 +1,49 @@
+# The AUR package (packaging/aur/hearthsync-bin), built, checked and installed on Arch Linux, then HearthSync started
+# from it for a few seconds on a virtual screen: it must keep running, with no library missing.
+name: AUR package
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - packaging/aur/**
+      - .github/workflows/aur.yml
+
+permissions:
+  contents: read
+
+jobs:
+  makepkg:
+    runs-on: ubuntu-latest
+    container: archlinux:latest
+    timeout-minutes: 20
+    steps:
+      # Third-party actions are pinned to commits, as in ci.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Build, check and install the package
+        run: |
+          pacman -Syu --noconfirm --needed base-devel namcap xorg-server-xvfb dbus
+          useradd -m builder
+          cp -r packaging/aur/hearthsync-bin /home/builder/pkg
+          chown -R builder: /home/builder/pkg
+          cd /home/builder/pkg
+          sudo -u builder makepkg --noconfirm
+          sudo -u builder makepkg --printsrcinfo > /tmp/.SRCINFO
+          namcap PKGBUILD ./*.pkg.tar.zst || true
+          pacman -U --noconfirm ./*.pkg.tar.zst
+          pacman -Ql hearthsync-bin | grep -v '/opt/hearthsync/usr/lib/' | head -n 40
+          cat /usr/share/applications/hearthsync.desktop
+      - name: Every library the unpacked programs need is found
+        run: |
+          missing=$(for program in /opt/hearthsync/usr/bin/*; do ldd "$program" | grep 'not found' | sed "s|^|$program: |"; done)
+          if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+      - name: HearthSync starts from the package and keeps running
+        run: |
+          (Xvfb :99 -screen 0 1280x800x24 > /dev/null 2>&1 &)
+          sleep 2
+          export DISPLAY=:99
+          status=0
+          dbus-run-session -- timeout 20 hearthsync > /tmp/hearthsync.log 2>&1 || status=$?
+          cat /tmp/hearthsync.log
+          # timeout's 124: it was still running when stopped.
+          test "$status" = 124

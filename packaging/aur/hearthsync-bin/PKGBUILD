@@ -1,0 +1,45 @@
+# Maintainer: Catmemes <https://github.com/sememtac>
+#
+# HearthSync's AppImage, unpacked into /opt: no FUSE needed, and in the app menu. Run this way, HearthSync leaves its
+# updates to pacman (it updates itself only as an AppImage).
+pkgname=hearthsync-bin
+_pkgname=hearthsync
+pkgver=0.7.0
+pkgrel=1
+pkgdesc='Keeps World of Warcraft settings and addons in step between your computers'
+arch=('x86_64')
+url='https://github.com/sememtac/HearthSync'
+license=('MIT')
+provides=("$_pkgname")
+conflicts=("$_pkgname")
+options=('!strip' '!debug')
+source=("HearthSync_${pkgver}_amd64.AppImage::$url/releases/download/v$pkgver/HearthSync_${pkgver}_amd64.AppImage"
+        "LICENSE-$pkgver::https://raw.githubusercontent.com/sememtac/HearthSync/v$pkgver/LICENSE")
+noextract=("HearthSync_${pkgver}_amd64.AppImage")
+sha256sums=('2e01bffc7689474f10ab42a5ee237705d20e67a3dc85633d8f9c8925302626a9'
+            '9e7adf81e862a65726192256e18f0a8f8639ef4fbe3789e613e31abd32c256e8')
+
+prepare() {
+  rm -rf squashfs-root
+  chmod +x "HearthSync_${pkgver}_amd64.AppImage"
+  "./HearthSync_${pkgver}_amd64.AppImage" --appimage-extract > /dev/null
+}
+
+package() {
+  install -d "$pkgdir/opt/$_pkgname"
+  cp -a squashfs-root/. "$pkgdir/opt/$_pkgname/"
+  chmod -R u+rwX,go+rX,go-w "$pkgdir/opt/$_pkgname"
+
+  # Started through AppRun, which points the app at the libraries it brings.
+  install -d "$pkgdir/usr/bin"
+  printf '#!/bin/sh\nexec /opt/%s/AppRun "$@"\n' "$_pkgname" > "$pkgdir/usr/bin/$_pkgname"
+  chmod 755 "$pkgdir/usr/bin/$_pkgname"
+
+  local desktop
+  desktop=$(find squashfs-root/usr/share/applications -name '*.desktop' | head -n 1)
+  install -Dm644 "$desktop" "$pkgdir/usr/share/applications/$_pkgname.desktop"
+  sed -i "s|^Exec=.*|Exec=$_pkgname|" "$pkgdir/usr/share/applications/$_pkgname.desktop"
+  cp -a squashfs-root/usr/share/icons "$pkgdir/usr/share/"
+
+  install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+}
