@@ -141,6 +141,10 @@ pub struct FlavourStatus {
     pub pending_smaller: Option<(usize, usize)>,
     /// What a held upload or download would change, as people read it.
     pub pending_changes: Vec<String>,
+    /// The number of the question a held upload or download asks (each one gets the next): an OK names it, so it
+    /// can't give the OK to a later one asked in its place.
+    #[serde(default)]
+    pub question: Option<u64>,
     /// A check, upload or download in progress.
     pub progress: Option<Progress>,
     /// The client's backup on Drive: which computer made it and when (unix seconds).

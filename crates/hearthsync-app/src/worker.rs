@@ -21,8 +21,9 @@ use std::time::{Duration, Instant};
 
 pub enum Msg {
     SyncNow,
-    /// The user OK'd the pending upload or download of a flavour.
-    Approve(String),
+    /// The user OK'd the pending upload or download of a flavour: the question with this number (`FlavourStatus::question`),
+    /// or with none named (an older window) whichever is asked.
+    Approve(String, Option<u64>),
     /// A job the user asked for in the window, for a flavour.
     Job(Job, String),
 }
@@ -112,9 +113,9 @@ pub trait Ui: Send + Sync + 'static {
     fn reply(&self, title: &str, body: &str) {
         self.notify(title, body);
     }
-    /// A notification asking for the OK an upload or download waits for, with a button that gives it. `question`
-    /// names what waits ("upload", "download:<computer>"): the button gives the OK only while that same thing waits.
-    fn ask(&self, flavour: &str, question: &str, title: &str, body: &str, what: Ask);
+    /// A notification asking for the OK an upload or download waits for, with a button that gives it. `question` is
+    /// its number (`FlavourStatus::question`): the button gives the OK only while that question is still open.
+    fn ask(&self, flavour: &str, question: u64, title: &str, body: &str, what: Ask);
     /// Takes that notification back: the question was answered, or isn't asked any more.
     fn withdraw(&self, flavour: &str);
     fn changed(&self);
@@ -377,9 +378,9 @@ pub fn run<U: Ui>(shared: Arc<Shared>, rx: Receiver<Msg>, ui: U) {
                         let _ = tx.send(Msg::SyncNow);
                     }
                 }
-                Msg::Approve(flavour) => {
+                Msg::Approve(flavour, question) => {
                     if let Some((tx, _)) = clients.get(&flavour) {
-                        let _ = tx.send(Msg::Approve(flavour));
+                        let _ = tx.send(Msg::Approve(flavour, question));
                     }
                 }
                 Msg::Job(kind, flavour) => match clients.get(&flavour) {
@@ -428,7 +429,12 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     // The user OK'd the upload or download waiting for it.
     let mut approved = false;
     let mut sizes = Sizes::default();
+    // The question asked about it (what waits and what it changes), and its number: each new one gets the next, and an
+    // OK counts only for the one open.
     let mut announced_pending: Option<String> = None;
+    let mut asked: u64 = 0;
+    let mut open: Option<u64> = None;
+    let mut asking: Option<Action> = None;
     let mut seen_claim: Option<i64> = None;
     // Whether the backup suggestion has already opened the window this run.
     let mut suggested = false;
@@ -466,7 +472,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             force = true;
             match msg {
                 Msg::SyncNow => {}
-                Msg::Approve(_) => approved = true,
+                Msg::Approve(_, question) => approved |= open.is_some() && question.is_none_or(|q| Some(q) == open),
                 Msg::Job(kind, _) => job = Some(kind),
             }
         }
@@ -500,12 +506,14 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
             gc_grace: GC_GRACE,
         };
-        let ok = approved;
+        // The OK is for the action its question asked about: not another one waiting in its place.
+        let approved_action = if approved { asking.clone() } else { None };
+        let ok = |action: &Action| approved_action.as_ref() == Some(action);
         let allow = |action: &Action| match action {
-            Action::Upload => ok || !config.ask_before_upload,
+            Action::Upload => ok(action) || !config.ask_before_upload,
             // The settings guard: only the user's own OK, whatever the "ask before" settings.
-            Action::UploadSmaller { .. } => ok,
-            Action::Download { .. } => ok || !config.ask_before_download,
+            Action::UploadSmaller { .. } => ok(action),
+            Action::Download { .. } => ok(action) || !config.ask_before_download,
         };
 
         if let Some(kind) = job.take() {
@@ -653,10 +661,13 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 announced_error = None;
                 busy_since = None;
                 wait = None;
+                // An OK given lasts through a wait (another computer playing, say) for the action it was given for.
                 if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
                     approved = false;
+                    asking = None;
                 }
                 if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.take().is_some() {
+                    open = None;
                     ui.withdraw(&name);
                 }
                 if !matches!(outcome, Outcome::Pending { .. }) {
@@ -664,6 +675,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                     status.pending_download = None;
                     status.pending_smaller = None;
                     status.pending_changes = Vec::new();
+                    status.question = None;
                 }
                 status.text = match outcome {
                     Outcome::UpToDate => "Up to date".into(),
@@ -716,6 +728,13 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                                 Ask::Choose,
                             ),
                         };
+                        // A new question when what waits or what it would change does: the next number, and no OK yet.
+                        let key = format!("{key}\n{}", status.pending_changes.join("\n"));
+                        let new = announced_pending.as_ref() != Some(&key);
+                        if new {
+                            approved = false;
+                            asking = Some(action.clone());
+                        }
                         status.pending_upload = action == Action::Upload;
                         status.pending_smaller = match &action {
                             Action::UploadSmaller { files, previous } => Some((*files, *previous)),
@@ -725,13 +744,16 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                             Action::Download { from } => Some(from),
                             _ => None,
                         };
-                        if announced_pending.as_ref() != Some(&key) {
+                        if new {
                             if announced_pending.is_some() {
                                 ui.withdraw(&name);
                             }
-                            ui.ask(&name, &key, &title, &body, what);
+                            asked += 1;
+                            open = Some(asked);
+                            ui.ask(&name, asked, &title, &body, what);
                             announced_pending = Some(key);
                         }
+                        status.question = open;
                         text
                     }
                 };
@@ -867,7 +889,7 @@ mod tests {
         fn notify(&self, title: &str, body: &str) {
             let _ = self.notices.lock().unwrap().send((title.to_string(), body.to_string()));
         }
-        fn ask(&self, _: &str, _: &str, _: &str, _: &str, _: Ask) {}
+        fn ask(&self, _: &str, _: u64, _: &str, _: &str, _: Ask) {}
         fn withdraw(&self, _: &str) {}
         fn changed(&self) {}
         fn attention(&self) {}

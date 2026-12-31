@@ -928,7 +928,9 @@ impl App {
             Message::SyncNow => return send("sync_now", Value::Null),
             Message::Approve(name) => {
                 self.clicked.insert((name.clone(), Click::Approve));
-                return send("approve", flavour_arg(&name));
+                // The question this card shows: an OK for it doesn't carry over to a later one.
+                let question = self.status_of(&name).and_then(|s| s.question);
+                return send("approve", json!({ "flavour": name, "question": question }));
             }
             Message::KeepRemote(name) => {
                 self.clicked.insert((name.clone(), Click::KeepRemote));

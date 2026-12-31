@@ -57,11 +57,13 @@ desktop, Omarchy and other Hyprland setups included. Reports of what works and w
 Updates install on their own: the AppImage replaces itself. Good to know:
 
 - Run HearthSync as an ordinary program, not inside a sandbox or container: there it cannot see when WoW runs, so
-  it keeps waiting as if the game were open.
+  it keeps waiting as if the game were open. The same goes for a system whose `/proc` shows only the programs one
+  may trace (`hidepid=4`).
 - If the AppImage does not start, the system may lack FUSE 2 (on Arch and Omarchy: `sudo pacman -S fuse2`).
 - iCloud Drive is not available on Linux.
-- Where notifications show no buttons (Omarchy's mako, for one), click the notification if the desktop allows it,
-  or open HearthSync, to approve an upload or download.
+- Where notifications show no buttons (Omarchy's mako, for one), clicking the notification opens HearthSync to
+  approve an upload or download there. Some desktops' notifications cannot be clicked at all: then open HearthSync
+  yourself.
 - **Choose…** opens the desktop's file chooser through its portal (xdg-desktop-portal with a GTK, GNOME or KDE
   backend; Hyprland's own portal has no file chooser).
 - GNOME shows tray icons only with an AppIndicator extension. Without a tray, start HearthSync again from the

@@ -44,7 +44,10 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "sign_out" => shared.provider().sign_out().map(done).map_err(|e| e.to_string()),
         "sync_now" => Ok(done(sync_now(app))),
         "cancel" => Ok(done(cancel(shared, &flavour()?))),
-        "approve" => Ok(done(send_msg(app, Msg::Approve(flavour()?)))),
+        "approve" => {
+            let question = args.get("question").and_then(Value::as_u64);
+            Ok(done(send_msg(app, Msg::Approve(flavour()?, question))))
+        }
         "rename_location" => rename_location(shared, &text("name")?).map(Value::String),
         "open_location" => open_location(shared).map(done),
         "set_storage" => {

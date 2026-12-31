@@ -65,7 +65,8 @@ fn wine_roots(home: &Path) -> Vec<PathBuf> {
             prefixes.extend(named.map(|path| PathBuf::from(path.trim().trim_matches(['"', '\'']))));
         }
     }
-    for steam in [data.join("Steam"), home.join(".steam/steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")] {
+    let flatpak_steam = home.join(".var/app/com.valvesoftware.Steam");
+    for steam in [data.join("Steam"), home.join(".steam/steam"), flatpak_steam.join(".local/share/Steam"), flatpak_steam.join("data/Steam")] {
         prefixes.extend(subfolders(steam.join("steamapps/compatdata")).into_iter().map(|game| game.join("pfx")));
     }
     for bottles in [data.join("bottles/bottles"), home.join(".var/app/com.usebottles.bottles/data/bottles/bottles")] {
@@ -113,7 +114,7 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
         .filter(|name| crate::pieces::portable(name))
         .collect();
     out.sort();
-    // Nor is the second of two folders whose names differ only in case (Linux holds both): Windows and the Mac
+    // Nor is the second of two folders whose names differ only in case (Linux holds both): Windows and most Macs
     // would put them in one folder.
     let mut seen = std::collections::HashSet::new();
     out.retain(|name| seen.insert(name.to_lowercase()));
@@ -137,11 +138,19 @@ pub fn wow_running(flavour_dir: &Path) -> bool {
 
 /// Linux: whether HearthSync sees every program running. In a container with its own process namespace (a sandbox,
 /// a Flatpak) it sees only the programs inside, and WoW outside would look closed. The first namespace has a fixed
-/// number (the kernel's PROC_PID_INIT_INO); without namespaces at all, there is only one view.
+/// number (the kernel's PROC_PID_INIT_INO); without namespaces at all, there is only one view. A /proc mounted to
+/// show only the programs one may trace (`hidepid=4`) can leave WoW out too. (No /proc at all shows nothing, not
+/// even HearthSync itself: `Running::programs` checks for that.)
 #[cfg(target_os = "linux")]
-static SEES_EVERY_PROGRAM: LazyLock<bool> = LazyLock::new(|| match fs::read_link("/proc/self/ns/pid") {
-    Ok(namespace) => namespace == Path::new("pid:[4026531836]"),
-    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+static SEES_EVERY_PROGRAM: LazyLock<bool> = LazyLock::new(|| {
+    let first_namespace = match fs::read_link("/proc/self/ns/pid") {
+        Ok(namespace) => namespace == Path::new("pid:[4026531836]"),
+        Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+    };
+    let mounts = fs::read_to_string("/proc/self/mountinfo").unwrap_or_default();
+    let traced_only =
+        mounts.lines().any(|line| line.contains(" - proc ") && (line.contains("hidepid=4") || line.contains("hidepid=ptraceable")));
+    first_namespace && !traced_only
 });
 
 /// What a running program shows of where it runs from.
@@ -223,6 +232,10 @@ impl Running {
                 kind = kind.with_cmd(UpdateKind::Always).with_cwd(UpdateKind::Always);
             }
             sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+            // A list that doesn't hold HearthSync itself isn't the list of programs running: as good as unreadable.
+            if !sys.processes().contains_key(&sysinfo::Pid::from_u32(std::process::id())) {
+                return None;
+            }
             let live: HashMap<(sysinfo::Pid, u64), &sysinfo::Process> =
                 sys.processes().iter().map(|(pid, p)| ((*pid, p.start_time()), p)).collect();
             self.programs.retain(|key, _| live.contains_key(key));

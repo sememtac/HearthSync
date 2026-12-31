@@ -87,7 +87,7 @@ fn is_link(path: &Path) -> bool {
 /// would never end. A name another computer couldn't hold (`portable`) is left out too. A folder that can't be
 /// listed in full fails the scan (it's tried again), rather than leaving files out: an addon uploaded without them
 /// would lose them on every other computer, as a download replaces the whole folder. For that reason two names
-/// that differ only in case fail it too: Linux holds both, Windows and the Mac only one.
+/// that differ only in case fail it too: Linux holds both, Windows and most Macs (whose disks ignore case) only one.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
@@ -102,7 +102,7 @@ fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
         }
         if !names.insert(name.to_lowercase()) {
             bail!(
-                "{child} and another name in its folder differ only in upper and lower case. Windows and Mac computers can hold only one of them: rename one"
+                "{child} and another name in its folder differ only in upper and lower case. Windows and most Macs can hold only one of them: rename one"
             );
         }
         if kind.is_dir() {
@@ -610,19 +610,22 @@ fn resolved(path: &Path) -> Result<PathBuf> {
     }
 }
 
-/// A folder on the way to a piece's place that exists only in other letter case (`interface/addons` where the piece
-/// goes in `Interface/AddOns`), with the name it should have. Linux tells the two apart, so writing would put a second
-/// folder beside it, while the game, under Wine, sees one; Windows and the Mac find the folder either way.
+/// A folder on the way to a piece's place that exists in another letter case (`interface/addons` where the piece goes
+/// in `Interface/AddOns`), with the name it should have: on its own, or beside one spelled right (an addon folder
+/// left out for that, `game::addon_folders`). Linux tells them apart, so writing would put a second folder beside
+/// one, or replace the one left alone, while the game, under Wine, sees one; Windows and most Macs find one folder.
 fn case_twin(flavour_dir: &Path, prefix: &str) -> Option<(PathBuf, String)> {
     let mut path = flavour_dir.to_path_buf();
     for part in prefix.split('/') {
-        let next = path.join(part);
-        if fs::symlink_metadata(&next).is_err() {
-            let lower = part.to_lowercase();
-            let names = fs::read_dir(&path).ok()?.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned());
-            return names.into_iter().find(|name| name.to_lowercase() == lower).map(|name| (path.join(name), part.to_string()));
+        let lower = part.to_lowercase();
+        let names = fs::read_dir(&path).map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()));
+        if let Some(twin) = names.into_iter().flatten().find(|name| name.to_lowercase() == lower && name != part) {
+            return Some((path.join(twin), part.to_string()));
         }
-        path = next;
+        path = path.join(part);
+        if fs::symlink_metadata(&path).is_err() {
+            return None;
+        }
     }
     None
 }
@@ -635,7 +638,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     }
     if let Some((twin, name)) = case_twin(flavour_dir, &prefix) {
         bail!(
-            "{} differs from {name} only in upper and lower case. Rename it to {name} (or remove it), so the download does not put a second one beside it",
+            "{} differs from {name} only in upper and lower case. Keep only one of them, named {name}, so the download goes to a single folder",
             twin.display()
         );
     }
@@ -644,6 +647,9 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         bail!("piece {key} holds more than {} files", limits.files);
     }
     let mut entries = Vec::new();
+    // Each name in it, and each folder on the way, by how it's written whatever the case: two that differ only in
+    // case (from a Mac whose disk tells them apart) would make two here, where the game under Wine sees one.
+    let mut spelled: HashMap<String, String> = HashMap::new();
     for i in 0..zip.len() {
         let name = zip.by_index(i)?.name()?.into_owned();
         if name.ends_with('/') {
@@ -651,6 +657,18 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         }
         if !inside(&name, &prefix) {
             bail!("piece {key} has a file it cannot put in {prefix}: {name}");
+        }
+        let mut upto = String::new();
+        for part in name.split('/') {
+            if !upto.is_empty() {
+                upto.push('/');
+            }
+            upto.push_str(part);
+            if let Some(other) = spelled.insert(upto.to_lowercase(), upto.clone())
+                && other != upto
+            {
+                bail!("piece {key} holds {other} and {upto}, which differ only in upper and lower case");
+            }
         }
         entries.push((i, name));
     }
@@ -847,11 +865,42 @@ mod tests {
             assert!(err.to_string().contains("upper and lower case"), "{twin}: {err}");
             assert!(!game.join("Interface/AddOns/Foo").exists(), "{twin}: a second folder was made");
         }
+        // With both spellings there, neither is touched: one is the folder left out (`game::addon_folders`).
+        let game = tmp.path().join("game-both");
+        for name in ["Foo", "foo"] {
+            fs::create_dir_all(game.join("Interface/AddOns").join(name)).unwrap();
+            fs::write(game.join("Interface/AddOns").join(name).join("mine.txt"), name).unwrap();
+        }
+        let err = apply(&piece, &game, &addon_key("Foo"), &backup).unwrap_err();
+        assert!(err.to_string().contains("upper and lower case"), "{err}");
+        for name in ["Foo", "foo"] {
+            assert_eq!(fs::read_to_string(game.join("Interface/AddOns").join(name).join("mine.txt")).unwrap(), name);
+        }
         // Where the names match, it goes in as always.
         let game = tmp.path().join("game");
         fs::create_dir_all(game.join("Interface/AddOns")).unwrap();
         apply(&piece, &game, &addon_key("Foo"), &backup).unwrap();
         assert!(game.join("Interface/AddOns/Foo/Foo.toc").is_file());
+    }
+
+    /// A downloaded piece holding two names that differ only in case (from a Mac whose disk tells them apart) is refused.
+    #[test]
+    fn a_piece_holding_names_that_differ_only_in_case_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let game = tmp.path().join("game");
+        fs::create_dir_all(game.join("Interface/AddOns")).unwrap();
+        for names in [["Foo/Foo.lua", "Foo/foo.lua"], ["Foo/Data/a.lua", "Foo/data/b.lua"]] {
+            let zip = tmp.path().join("piece.zip");
+            let mut out = zip::ZipWriter::new(fs::File::create(&zip).unwrap());
+            for name in names {
+                out.start_file(format!("Interface/AddOns/{name}"), SimpleFileOptions::default()).unwrap();
+                out.write_all(b"x = 1").unwrap();
+            }
+            out.finish().unwrap();
+            let err = apply(&zip, &game, &addon_key("Foo"), &tmp.path().join("backup.zip")).unwrap_err();
+            assert!(err.to_string().contains("upper and lower case"), "{names:?}: {err}");
+            assert!(!game.join("Interface/AddOns/Foo").exists(), "{names:?}");
+        }
     }
 
     #[test]
