@@ -371,11 +371,11 @@ struct EllipsisState {
 
 impl Ellipsis {
     fn paragraph(&self, s: &str) -> Paragraph {
-        use crate::theme::{DIGITS, MARCELLUS, digit_runs};
+        use crate::theme::{MARCELLUS, digit_runs, digits};
         use iced::advanced::text::{self, Paragraph as _, Span};
         let runs = digit_runs(s);
         let spans: Vec<Span<'_, (), iced::Font>> =
-            runs.iter().map(|(run, digits)| Span::new(run.as_str()).font(if *digits { DIGITS } else { MARCELLUS })).collect();
+            runs.iter().map(|(run, is_digits)| Span::new(run.as_str()).font(if *is_digits { digits() } else { MARCELLUS })).collect();
         Paragraph::with_spans(text::Text {
             content: spans.as_slice(),
             bounds: Size::new(f32::INFINITY, self.size * 1.4),

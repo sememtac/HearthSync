@@ -31,24 +31,71 @@ pub fn pad(top: f32, right: f32, bottom: f32, left: f32, border: f32) -> Padding
 
 pub const MARCELLUS: Font = Font::with_name("Marcellus");
 /// Marcellus' titling 1 reads as I ("IO min ago"): digits come from Palatino. Linux has neither Palatino nor the
-/// Windows fonts: DejaVu and Liberation (Arial's metrics), which nearly every distribution installs, stand in.
+/// Windows fonts: DejaVu and Liberation (Arial's metrics), which most distributions install, stand in, or Noto where
+/// they're missing (Omarchy).
 #[cfg(target_os = "macos")]
-pub const DIGITS: Font = Font::with_name("Palatino");
+pub fn digits() -> Font {
+    Font::with_name("Palatino")
+}
 #[cfg(target_os = "windows")]
-pub const DIGITS: Font = Font::with_name("Palatino Linotype");
+pub fn digits() -> Font {
+    Font::with_name("Palatino Linotype")
+}
 #[cfg(target_os = "linux")]
-pub const DIGITS: Font = Font::with_name("DejaVu Serif");
+pub fn digits() -> Font {
+    LINUX_FONTS.digits
+}
 #[cfg(target_os = "macos")]
-pub const MONO: Font = Font::with_name("Menlo");
+pub fn mono() -> Font {
+    Font::with_name("Menlo")
+}
 #[cfg(target_os = "windows")]
-pub const MONO: Font = Font::with_name("Consolas");
+pub fn mono() -> Font {
+    Font::with_name("Consolas")
+}
 #[cfg(target_os = "linux")]
-pub const MONO: Font = Font::with_name("DejaVu Sans Mono");
+pub fn mono() -> Font {
+    LINUX_FONTS.mono
+}
 #[cfg(not(target_os = "linux"))]
-pub const ARIAL: Font = Font::with_name("Arial");
+pub fn arial() -> Font {
+    Font::with_name("Arial")
+}
 #[cfg(target_os = "linux")]
-pub const ARIAL: Font = Font::with_name("Liberation Sans");
-pub const ARIAL_BOLD: Font = Font { weight: iced::font::Weight::Bold, ..ARIAL };
+pub fn arial() -> Font {
+    LINUX_FONTS.arial
+}
+pub fn arial_bold() -> Font {
+    Font { weight: iced::font::Weight::Bold, ..arial() }
+}
+
+/// Linux: the stand-ins, each the first of its families installed (as iced's text system finds them), else the first.
+#[cfg(target_os = "linux")]
+struct LinuxFonts {
+    digits: Font,
+    mono: Font,
+    arial: Font,
+}
+
+#[cfg(target_os = "linux")]
+static LINUX_FONTS: std::sync::LazyLock<LinuxFonts> = std::sync::LazyLock::new(|| {
+    let installed: std::collections::HashSet<String> = iced::advanced::graphics::text::font_system()
+        .write()
+        .map(|mut fonts| fonts.raw().db().faces().flat_map(|face| face.families.iter().map(|(name, _)| name.clone())).collect())
+        .unwrap_or_default();
+    let first = |families: &[&'static str]| Font::with_name(families.iter().copied().find(|f| installed.contains(*f)).unwrap_or(families[0]));
+    LinuxFonts {
+        digits: first(&["DejaVu Serif", "Noto Serif"]),
+        mono: first(&["DejaVu Sans Mono", "Noto Sans Mono"]),
+        arial: first(&["Liberation Sans", "Noto Sans"]),
+    }
+});
+
+/// Linux: chooses the stand-ins before the window draws, while the text system is free.
+#[cfg(target_os = "linux")]
+pub fn choose_fonts() {
+    std::sync::LazyLock::force(&LINUX_FONTS);
+}
 
 pub const GOLD: Color = rgb(0xffd100);
 pub const WHITE: Color = rgb(0xffffff);
@@ -160,8 +207,8 @@ const WORD_JOINER: char = '\u{2060}';
 pub fn text<'a>(s: impl AsRef<str>, look: Look) -> Element<'a, Message> {
     let spans: Vec<_> = digit_runs(s.as_ref())
         .into_iter()
-        .map(|(run, digits)| {
-            let font = if digits && look.font == MARCELLUS { DIGITS } else { look.font };
+        .map(|(run, is_digits)| {
+            let font = if is_digits && look.font == MARCELLUS { digits() } else { look.font };
             span::<(), Font>(run).font(font).size(look.size).underline(look.underline)
         })
         .collect();
@@ -291,7 +338,7 @@ pub fn plain<'a>(content: impl Into<Element<'a, Message>>, color: Color, hover: 
 
 /// A section's title bar (WoW's brown list bars), the fold sign at its right; the whole bar folds the section.
 pub fn section_bar<'a>(title: &str, folded: bool, on_press: Message) -> Element<'a, Message> {
-    let sign = text(if folded { "+" } else { "\u{2212}" }, Look::new(18.0, SIGN).font(ARIAL_BOLD).line_height(1.0));
+    let sign = text(if folded { "+" } else { "\u{2212}" }, Look::new(18.0, SIGN).font(arial_bold()).line_height(1.0));
     let content = row![text(title, Look::inherit(15.0)), space().width(Length::Fill), sign].align_y(iced::Alignment::Center);
     let bar = button(container(content).height(20.25).center_y(20.25))
         .width(Length::Fill)
@@ -463,7 +510,7 @@ pub fn progress_bar<'a>(value: f32, label: String) -> Element<'a, Message> {
         });
     let rest = space().width(Length::FillPortion((((1.0 - value) * 1000.0).round() as u16).max(0))).height(18.0 - 2.0 * px(1.0));
     let bar = if value <= 0.0 { row![rest] } else if value >= 1.0 { row![fill] } else { row![fill, rest] };
-    let label = container(text(label, Look::new(12.0, WHITE).font(ARIAL).line_height(1.0))).center_x(Length::Fill).center_y(18.0 - 2.0 * px(1.0));
+    let label = container(text(label, Look::new(12.0, WHITE).font(arial()).line_height(1.0))).center_x(Length::Fill).center_y(18.0 - 2.0 * px(1.0));
     let inner = container(stack![bar, label]).width(Length::Fill).height(18).padding(px(1.0)).style(|_| container::Style {
         background: Some(Background::Color(BLACK)),
         border: Border { color: BLACK, width: px(1.0), radius: 3.0.into() },

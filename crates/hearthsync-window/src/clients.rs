@@ -106,7 +106,7 @@ fn addon_chooser<'a>(app: &'a App, f: &'a FlavourView, dim: bool) -> Element<'a,
     let summary = row![
         text(format!("Choose addons ({synced} of {} synced{size})", f.addons.len()), Look::inherit(14.0)),
         space().width(Length::Fill),
-        text(if edit.open { "\u{2212}" } else { "+" }, Look::new(20.0, faded(SIGN, dim)).font(theme::ARIAL_BOLD).line_height(1.0)),
+        text(if edit.open { "\u{2212}" } else { "+" }, Look::new(20.0, faded(SIGN, dim)).font(theme::arial_bold()).line_height(1.0)),
     ]
     .align_y(Alignment::Center);
     let bar = button(container(summary).height(20.0).center_y(20.0))

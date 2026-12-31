@@ -35,6 +35,8 @@ const MIN_SIZE: Size = Size::new(480.0, 480.0);
 pub const SECTIONS: [&str; 5] = ["status", "storage", "game", "clients", "config"];
 
 fn main() -> iced::Result {
+    #[cfg(target_os = "linux")]
+    theme::choose_fonts();
     let icon = window::icon::from_file_data(include_bytes!("../../hearthsync-app/icons/128x128.png"), None).ok();
     iced::application(App::new, App::update, App::view)
         .scale_factor(|app: &App| app.zoom)

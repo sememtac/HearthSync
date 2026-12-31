@@ -94,7 +94,7 @@ pub fn section(app: &App) -> Element<'_, Message> {
         body = body
             .push(
                 row![
-                    container(text(path, Look::new(13.0, WHITE).font(theme::MONO))).width(Length::Fill),
+                    container(text(path, Look::new(13.0, WHITE).font(theme::mono()))).width(Length::Fill),
                     wow_button("Choose…", Size::Small, false, Some(Message::BrowseFolder)),
                 ]
                 .spacing(8)
@@ -196,7 +196,7 @@ pub fn game_section(app: &App) -> Element<'_, Message> {
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Not found. Choose a directory containing _retail_, _classic_, etc.".into());
     // An inline `code` box: as tall as the font itself, not its line height.
-    let path = container(text(root, Look::new(13.0, WHITE).font(theme::MONO).line_height(1.18)))
+    let path = container(text(root, Look::new(13.0, WHITE).font(theme::mono()).line_height(1.18)))
         .padding(theme::pad(4.0, 9.0, 4.0, 9.0, 2.0))
         .style(|_| widget::container::Style {
             background: Some(Background::Color(rgb(0x0b0708))),
