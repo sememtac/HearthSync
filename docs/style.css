@@ -219,7 +219,7 @@ button.btn { cursor: pointer; }
 }
 .install::backdrop { background: rgba(0, 0, 0, 0.7); backdrop-filter: blur(2px); }
 .install h2 { margin-bottom: 26px; }
-.install-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); gap: 30px; }
+.install-cols { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 30px; }
 .install ol { margin: 0; padding-left: 22px; }
 .install li { margin: 8px 0; }
 .install li::marker { color: var(--gold); font-family: var(--serif); }

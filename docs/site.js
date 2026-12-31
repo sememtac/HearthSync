@@ -1,10 +1,12 @@
 // The visitor's own platform gets the gold download buttons (and goes first in the hero); Windows when unsure.
-const onMac = /mac|iphone|ipad/i.test(navigator.userAgentData?.platform || navigator.platform || navigator.userAgent);
-if (onMac) {
-  document.querySelectorAll(".download-mac").forEach((a) => a.classList.replace("btn-steel", "btn-gold"));
+const platform = navigator.userAgentData?.platform || navigator.platform || navigator.userAgent;
+const linux = /linux/i.test(platform) && !/android/i.test(navigator.userAgent);
+const own = /mac|iphone|ipad/i.test(platform) ? "mac" : linux ? "linux" : null;
+if (own) {
+  document.querySelectorAll(`.download-${own}`).forEach((a) => a.classList.replace("btn-steel", "btn-gold"));
   document.querySelectorAll(".download-win").forEach((a) => a.classList.replace("btn-gold", "btn-steel"));
   const actions = document.querySelector(".hero .actions");
-  actions.prepend(actions.querySelector(".download-mac"));
+  actions.prepend(actions.querySelector(`.download-${own}`));
 }
 
 // Points the download buttons straight at the latest published release's installers, and says which version
@@ -16,8 +18,10 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
     const asset = (test) => release.assets.find((a) => test(a.name))?.browser_download_url;
     const win = asset((n) => n.endsWith("-setup.exe"));
     const mac = asset((n) => n.endsWith(".dmg"));
+    const appImage = asset((n) => n.endsWith(".AppImage"));
     if (win) document.querySelectorAll(".download-win").forEach((a) => (a.href = win));
     if (mac) document.querySelectorAll(".download-mac").forEach((a) => (a.href = mac));
+    if (appImage) document.querySelectorAll(".download-linux").forEach((a) => (a.href = appImage));
     if (release.tag_name) {
       const version = document.getElementById("version");
       const day = new Date(release.published_at).toLocaleDateString(undefined, { dateStyle: "long" });
@@ -39,7 +43,7 @@ fetch("https://api.github.com/repos/sememtac/HearthSync/releases/latest")
     const releases = await r.json();
     for (const release of releases) {
       for (const a of release.assets) {
-        if (/\.(dmg|msi)$|-setup\.exe$/.test(a.name)) count += a.download_count;
+        if (/\.(dmg|msi|AppImage)$|-setup\.exe$/.test(a.name)) count += a.download_count;
       }
     }
     if (releases.length < 100) break;

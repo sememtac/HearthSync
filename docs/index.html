@@ -25,7 +25,7 @@
     "url": "https://sememtac.github.io/HearthSync/",
     "downloadUrl": "https://github.com/sememtac/HearthSync/releases/latest",
     "applicationCategory": "UtilitiesApplication",
-    "operatingSystem": "Windows 10 or later, macOS 11 or later",
+    "operatingSystem": "Windows 10 or later, macOS 11 or later, Linux",
     "offers": { "@type": "Offer", "price": "0", "priceCurrency": "USD" },
     "isAccessibleForFree": true,
     "image": "https://sememtac.github.io/HearthSync/img/icon.png",
@@ -60,11 +60,12 @@
     <div class="actions" id="download">
       <a class="btn btn-gold download-win" href="https://github.com/sememtac/HearthSync/releases/latest">Download for Windows</a>
       <a class="btn btn-steel download-mac" href="https://github.com/sememtac/HearthSync/releases/latest">Download for Mac</a>
+      <a class="btn btn-steel download-linux" href="https://github.com/sememtac/HearthSync/releases/latest">Download for Linux (beta)</a>
     </div>
     <p class="version" id="version" hidden></p>
     <p class="downloads" id="downloads" hidden></p>
     <p class="install-more"><button class="btn btn-steel btn-small" id="open-install" type="button">Install steps</button></p>
-    <p class="fineprint">For Windows 10+ and macOS 11+</p>
+    <p class="fineprint">For Windows 10+, macOS 11+ and Linux (beta)</p>
   </header>
 
   <div class="ornament"></div>
@@ -207,6 +208,11 @@
       <p>Yes. HearthSync runs on Windows and macOS.</p>
     </details>
     <details>
+      <summary>Does it work on Linux?</summary>
+      <p>Yes, in beta: with WoW run by Wine or Proton (through Lutris, Steam or Bottles), Omarchy and other Hyprland setups
+        included. iCloud Drive is not available on Linux.</p>
+    </details>
+    <details>
       <summary>Which WoW versions does it support?</summary>
       <p>Retail, Classic and any other version in your game directory. Each one syncs on its own.</p>
     </details>
@@ -244,6 +250,14 @@
           <li>Open the <b>.dmg</b> and drag HearthSync to <b>Applications</b>.</li>
           <li>Open HearthSync. macOS asks whether to open an app downloaded from the internet: click <b>Open</b>.</li>
           <li>Choose your storage and sign in, check your game directory and what to sync, then <b>Save</b>. It lives in the menu bar.</li>
+        </ol>
+      </div>
+      <div>
+        <h3>Linux (beta)</h3>
+        <ol>
+          <li>Make the <b>.AppImage</b> executable (<code>chmod +x</code>) and run it. If it does not start, install FUSE 2 (Arch and Omarchy: <code>fuse2</code>).</li>
+          <li>Choose your storage and sign in, check your game directory (inside the Wine folder's <b>drive_c</b>) and what to sync, then <b>Save</b>.</li>
+          <li>It lives in the tray. On Hyprland, a window rule for the class <b>HearthSync</b> floats its window.</li>
         </ol>
       </div>
     </div>
