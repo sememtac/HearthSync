@@ -1368,7 +1368,10 @@ impl<R: Remote> Engine<R> {
             let file = entry.file_name().to_string_lossy().into_owned();
             let Some(key) = snapshot_key(&file).filter(|k| self.syncs(k)) else { continue };
             fs::create_dir_all(&saved)?;
-            pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file))?;
+            // WoW started (`pieces::GameStarted`), say: a snapshot with nothing in it isn't kept.
+            pieces::apply(&entry.path(), &self.flavour_dir, &key, &saved.join(&file)).inspect_err(|_| {
+                let _ = fs::remove_dir(&saved);
+            })?;
         }
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
@@ -1396,7 +1399,9 @@ impl<R: Remote> Engine<R> {
             let bytes = |done, total| self.report(Step::Downloading, i + 1, todo.len(), key, done, total);
             self.fetch(key, hash, &file, &bytes)?;
             fs::create_dir_all(&saved)?;
-            pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_"))))?;
+            pieces::apply(&file, &self.flavour_dir, key, &saved.join(format!("{}.zip", key.replace(':', "_")))).inspect_err(|_| {
+                let _ = fs::remove_dir(&saved);
+            })?;
         }
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
@@ -1451,11 +1456,17 @@ impl<R: Remote> Engine<R> {
         let backups = self.new_snapshot_dir();
         let todo = self.pull_todo(remote, local, marker);
         self.check_sizes(&todo)?;
+        // WoW started mid-download: stop before the next piece, or before this one changes anything (`pieces::apply`
+        // looks again); the rest comes after it quits (the marker isn't updated, so the next idle picks up the
+        // remaining pieces).
+        let started = || {
+            // A snapshot with nothing in it isn't kept.
+            let _ = fs::remove_dir(&backups);
+            Ok(Outcome::Waiting { reason: "WoW started. Download will finish after you quit".into() })
+        };
         for (i, (key, hash)) in todo.iter().enumerate() {
-            // WoW started mid-download: stop between pieces; the rest comes after it quits (the marker isn't
-            // updated, so the next idle picks up the remaining pieces).
             if game::wow_running(&self.flavour_dir) {
-                return Ok(Outcome::Waiting { reason: "WoW started. Download will finish after you quit".into() });
+                return started();
             }
             self.report(Step::Downloading, i + 1, todo.len(), key, 0, 0);
             let file = self.scratch("incoming.zip")?;
@@ -1463,7 +1474,10 @@ impl<R: Remote> Engine<R> {
             self.fetch(key, hash, &file, &bytes)?;
             fs::create_dir_all(&backups)?;
             let backup = backups.join(format!("{}.zip", key.replace(':', "_")));
-            pieces::apply(&file, &self.flavour_dir, key, &backup)?;
+            match pieces::apply(&file, &self.flavour_dir, key, &backup) {
+                Err(e) if e.is::<pieces::GameStarted>() => return started(),
+                applied => applied?,
+            }
         }
         let applied = todo.len();
         // Nothing was here to save (a fresh computer): no empty snapshot.

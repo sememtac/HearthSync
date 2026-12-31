@@ -1,7 +1,7 @@
 //! Whether WoW runs, as Linux sees a program run by Wine: its command line shows its Windows path.
 #![cfg(target_os = "linux")]
 
-use hearthsync_core::game;
+use hearthsync_core::{game, pieces};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -44,6 +44,59 @@ fn a_program_showing_wows_windows_path_counts_as_wow_running() {
     assert!(running, "the stand-in WoW did not count as running");
     assert!(beside, "the client beside it counted as running");
     assert!(settles(&retail, false), "WoW still counted as running once it quit");
+}
+
+/// WoW started while a piece downloaded: putting it in changes nothing, keeps no copy of what's there, and leaves no
+/// half-unpacked folder; once WoW quits, it goes in.
+#[test]
+fn a_download_changes_nothing_once_wow_has_started() {
+    // Another install than the other tests' stand-ins, which would count here too.
+    let root = tempfile::tempdir().unwrap();
+    let retail = root.path().join("drive_c/Games/Second WoW/_retail_");
+    let theirs = root.path().join("theirs");
+    let files = ["WTF/Account/ME/SavedVariables/Foo.lua", "Interface/AddOns/Foo/Foo.lua"];
+    for (dir, text) in [(&retail, "mine"), (&theirs, "theirs")] {
+        for file in files {
+            std::fs::create_dir_all(dir.join(file).parent().unwrap()).unwrap();
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+    }
+    let keys = [pieces::SETTINGS.to_string(), pieces::addon_key("Foo")];
+    let piece = |key: &str| {
+        let zip = root.path().join(format!("{}.zip", key.replace(':', "_")));
+        pieces::build(&theirs, key, &zip).unwrap();
+        zip
+    };
+    let backup = root.path().join("backup.zip");
+    let mut wow = Command::new("sleep")
+        .arg0(r"C:\Games\Second WoW\_retail_\Wow.exe")
+        .arg("30")
+        .current_dir(root.path())
+        .spawn()
+        .unwrap();
+    let running = settles(&retail, true);
+    let applied: Vec<_> = keys.iter().map(|key| pieces::apply(&piece(key), &retail, key, &backup)).collect();
+    wow.kill().unwrap();
+    wow.wait().unwrap();
+    assert!(running, "the stand-in WoW did not count as running");
+    for result in applied {
+        let err = result.unwrap_err();
+        assert!(err.is::<pieces::GameStarted>(), "{err:#}");
+    }
+    for file in files {
+        assert_eq!(std::fs::read_to_string(retail.join(file)).unwrap(), "mine", "{file}");
+    }
+    assert!(!backup.exists(), "a copy was kept of what didn't change");
+    let addons: Vec<String> =
+        std::fs::read_dir(retail.join("Interface/AddOns")).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+    assert_eq!(addons, ["Foo"]);
+    assert!(settles(&retail, false));
+    for key in &keys {
+        pieces::apply(&piece(key), &retail, key, &backup).unwrap();
+    }
+    for file in files {
+        assert_eq!(std::fs::read_to_string(retail.join(file)).unwrap(), "theirs", "{file}");
+    }
 }
 
 #[test]

@@ -6,6 +6,7 @@ use crate::newfile;
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Seek, SeekFrom, Write};
@@ -249,10 +250,17 @@ fn deflated_size(path: &Path) -> Result<u64> {
 /// How long ago a file must have been written for its hash to be remembered (`HashCache::file_hash`).
 const SETTLED: Duration = Duration::from_secs(2);
 
+/// The hash cache's format. One without a number comes from a build that remembered files written just before they
+/// were hashed, which may have been written again since at the same size and time: it's dropped, so every file is
+/// hashed once more.
+const CACHE_VERSION: u32 = 1;
+
 /// Remembers each file's hash by size and modification time, so checking 500 MB of addons for changes
 /// reads only the files that changed.
 #[derive(Serialize, Deserialize, Default)]
 pub struct HashCache {
+    #[serde(default)]
+    version: u32,
     files: HashMap<String, (u64, u128, String)>,
     /// Files looked at in this scan; the others are gone and drop out on save.
     #[serde(skip)]
@@ -264,7 +272,8 @@ pub struct HashCache {
 
 impl HashCache {
     pub fn load(path: &Path) -> HashCache {
-        fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default()
+        let cache: HashCache = fs::read_to_string(path).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+        if cache.version == CACHE_VERSION { cache } else { HashCache::default() }
     }
 
     /// Writes the cache after a full scan: files not seen in it are gone and drop out; nothing is written
@@ -279,6 +288,7 @@ impl HashCache {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
+        self.version = CACHE_VERSION;
         fs::write(path, serde_json::to_vec(self)?)?;
         self.changed = false;
         Ok(())
@@ -288,10 +298,17 @@ impl HashCache {
         self.seen.insert(rel.to_string());
         let meta = fs::metadata(path).with_context(|| format!("reading {}", path.display()))?;
         let mtime = meta.modified()?.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        if let Some((size, time, hash)) = self.files.get(rel) {
-            if *size == meta.len() && *time == mtime {
-                return Ok(hash.clone());
-            }
+        // A file written just now could be written again, at the same size, within its time's resolution (a few
+        // milliseconds on Linux, two seconds on FAT): its time would not change, so it's hashed anew each time rather
+        // than remembered, nor told by what's remembered.
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        let settled = now.saturating_sub(mtime) >= SETTLED.as_nanos();
+        if settled
+            && let Some((size, time, hash)) = self.files.get(rel)
+            && *size == meta.len()
+            && *time == mtime
+        {
+            return Ok(hash.clone());
         }
         let mut hasher = Sha256::new();
         let mut f = fs::File::open(path)?;
@@ -304,11 +321,7 @@ impl HashCache {
             hasher.update(&buf[..n]);
         }
         let hash = hex::encode(hasher.finalize());
-        // A file written just now could be written again, at the same size, within its time's resolution (a few
-        // milliseconds on Linux, two seconds on FAT): its time would not change, so it's hashed anew next time
-        // rather than remembered.
-        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
-        if now.saturating_sub(mtime) >= SETTLED.as_nanos() {
+        if settled {
             self.files.insert(rel.to_string(), (meta.len(), mtime, hash.clone()));
             self.changed = true;
         } else if self.files.remove(rel).is_some() {
@@ -513,7 +526,8 @@ fn inside(rel: &str, prefix: &str) -> bool {
 
 /// Puts a downloaded piece into the flavour folder, backing up what it replaces into `backup` first. An
 /// addon piece replaces the local folder whole (a new version may have dropped files); the settings piece is
-/// overlaid and deletes nothing, so a character played on only one machine survives.
+/// overlaid and deletes nothing, so a character played on only one machine survives. Changes nothing when WoW is
+/// running by then (`GameStarted`).
 pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Result<()> {
     apply_within(piece, flavour_dir, key, backup, &LIMITS)
 }
@@ -610,24 +624,83 @@ fn resolved(path: &Path) -> Result<PathBuf> {
     }
 }
 
-/// A folder on the way to a piece's place that exists in another letter case (`interface/addons` where the piece goes
-/// in `Interface/AddOns`), with the name it should have: on its own, or beside one spelled right (an addon folder
-/// left out for that, `game::addon_folders`). Linux tells them apart, so writing would put a second folder beside
-/// one, or replace the one left alone, while the game, under Wine, sees one; Windows and most Macs find one folder.
-fn case_twin(flavour_dir: &Path, prefix: &str) -> Option<(PathBuf, String)> {
+/// Each folder's names by their lower case, as `case_twin` listed them.
+type Listings = HashMap<PathBuf, HashMap<String, Vec<String>>>;
+
+/// A name on the way to `rel` (a piece's folder, or a settings file) that exists in another letter case
+/// (`interface/addons` where the piece goes in `Interface/AddOns`), with the name it should have: on its own, or
+/// beside one spelled right (an addon folder left out for that, `game::addon_folders`). Linux tells them apart, so
+/// writing would put a second one beside it, or replace the one left alone, while the game, under Wine, sees one. A
+/// disk that ignores case (Windows, most Macs) finds the one there by either name: no twin. A folder that can't be
+/// listed in full is an error, as a twin there can't be ruled out.
+fn case_twin(flavour_dir: &Path, rel: &str, listings: &mut Listings) -> Result<Option<(PathBuf, String)>> {
     let mut path = flavour_dir.to_path_buf();
-    for part in prefix.split('/') {
-        let lower = part.to_lowercase();
-        let names = fs::read_dir(&path).map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.file_name().to_string_lossy().into_owned()));
-        if let Some(twin) = names.into_iter().flatten().find(|name| name.to_lowercase() == lower && name != part) {
-            return Some((path.join(twin), part.to_string()));
+    for part in rel.split('/') {
+        let names = match listings.entry(path.clone()) {
+            Entry::Occupied(listed) => listed.into_mut(),
+            Entry::Vacant(place) => {
+                let entries = match fs::read_dir(&path) {
+                    Ok(entries) => entries,
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+                    Err(e) => return Err(e).with_context(|| format!("listing {}", path.display())),
+                };
+                let mut names: HashMap<String, Vec<String>> = HashMap::new();
+                for entry in entries {
+                    let name = entry.with_context(|| format!("listing {}", path.display()))?.file_name().to_string_lossy().into_owned();
+                    names.entry(name.to_lowercase()).or_default().push(name);
+                }
+                place.insert(names)
+            }
+        };
+        let alike = names.get(&part.to_lowercase()).map(Vec::as_slice).unwrap_or_default();
+        let exact = path.join(part);
+        if let Some(twin) = alike.iter().find(|name| *name != part && !same_file(&path.join(name), &exact)) {
+            return Ok(Some((path.join(twin), part.to_string())));
         }
-        path = path.join(part);
-        if fs::symlink_metadata(&path).is_err() {
-            return None;
+        // Not there as spelled: nothing below it is either.
+        if !alike.iter().any(|name| name == part) {
+            return Ok(None);
         }
+        path = exact;
     }
-    None
+    Ok(None)
+}
+
+/// Whether two paths name one file, as two spellings of a name do on a disk that ignores case.
+#[cfg(unix)]
+fn same_file(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (fs::symlink_metadata(a), fs::symlink_metadata(b)) {
+        (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+        _ => false,
+    }
+}
+
+/// Windows: its disks ignore case, so two spellings of a name are one file.
+#[cfg(not(unix))]
+fn same_file(_: &Path, _: &Path) -> bool {
+    true
+}
+
+/// A download stopped before changing anything, as WoW started during it (`apply`).
+#[derive(Debug)]
+pub struct GameStarted;
+
+impl std::fmt::Display for GameStarted {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        f.write_str("WoW started while loading. Load again after you quit")
+    }
+}
+
+impl std::error::Error for GameStarted {}
+
+/// Nothing is changed while WoW runs: checked again just before the first change, as it may have started during the
+/// download or the backup.
+fn game_closed(flavour_dir: &Path) -> Result<()> {
+    if crate::game::wow_running(flavour_dir) {
+        return Err(GameStarted.into());
+    }
+    Ok(())
 }
 
 fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limits: &Limits) -> Result<()> {
@@ -635,12 +708,6 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     let dir = dir_of(flavour_dir, &prefix);
     if key != SETTINGS && is_link(&dir) {
         bail!("{} is a link: skipped", addon_name(key).unwrap_or(key));
-    }
-    if let Some((twin, name)) = case_twin(flavour_dir, &prefix) {
-        bail!(
-            "{} differs from {name} only in upper and lower case. Keep only one of them, named {name}, so the download goes to a single folder",
-            twin.display()
-        );
     }
     let mut zip = zip::ZipArchive::new(fs::File::open(piece)?)?;
     if zip.len() > limits.files {
@@ -685,10 +752,28 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 
     // From the copy kept of what's there through the swap, no other download changes the folder.
     let _held = Hold::folders(flavour_dir, &[if key == SETTINGS { &prefix } else { "Interface/AddOns" }])?;
+    // Settings go in file by file among the files there, so each file's way is checked; an addon folder is replaced
+    // whole.
+    let ways: Vec<&str> = if key == SETTINGS { entries.iter().map(|(_, rel)| rel.as_str()).collect() } else { vec![&prefix] };
+    let mut listings = Listings::new();
+    for way in ways {
+        if let Some((twin, name)) = case_twin(flavour_dir, way, &mut listings)? {
+            bail!(
+                "{} differs from {name} only in upper and lower case. Keep only one of them, named {name}, so the download goes to a single place",
+                twin.display()
+            );
+        }
+    }
     if !files(flavour_dir, key)?.is_empty() {
         build(flavour_dir, key, backup).context("backing up before applying")?;
     }
+    // WoW started meanwhile: nothing changed, so no copy of it is kept.
+    let stopped = |e: anyhow::Error| {
+        let _ = fs::remove_file(backup);
+        e
+    };
     if key == SETTINGS {
+        game_closed(flavour_dir).map_err(stopped)?;
         // Overlaid file by file, each written as a new file beside its target and renamed over it
         // (`newfile::write`). A file whose place is reached through a link (or is one) is left as it is, like the
         // links themselves.
@@ -736,6 +821,10 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     if let Err(e) = unpack_all() {
         let _ = fs::remove_dir_all(&staging);
         return Err(e.context(format!("unpacking {name}")));
+    }
+    if let Err(e) = game_closed(flavour_dir) {
+        let _ = fs::remove_dir_all(&staging);
+        return Err(stopped(e));
     }
     if dir.exists() {
         fs::rename(&dir, &old).with_context(|| format!("moving old {name} aside"))?;
@@ -847,6 +936,28 @@ mod tests {
         assert_eq!(cache.piece_hash(game.path(), SETTINGS).unwrap(), settled);
     }
 
+    #[test]
+    fn a_cache_from_before_the_two_second_rule_is_dropped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let file = tmp.path().join("Foo.lua");
+        fs::write(&file, "x = 2").unwrap();
+        let set_time = |time: std::time::SystemTime| fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        set_time(std::time::SystemTime::now() - Duration::from_secs(3600));
+        // What an older build remembered of "x = 1", hashed just before it was written again at the same size and time.
+        let path = tmp.path().join("hashes.json");
+        let remembered = |version: u32| {
+            let time = fs::metadata(&file).unwrap().modified().unwrap().duration_since(UNIX_EPOCH).unwrap().as_nanos();
+            let files = HashMap::from([("Foo.lua".to_string(), (5, time, "x = 1".to_string()))]);
+            fs::write(&path, serde_json::to_vec(&HashCache { version, files, ..HashCache::default() }).unwrap()).unwrap();
+            HashCache::load(&path).file_hash("Foo.lua", &file).unwrap()
+        };
+        assert_ne!(remembered(0), "x = 1");
+        assert_eq!(remembered(CACHE_VERSION), "x = 1", "this build's cache is trusted");
+        // Nor is what's remembered of a file written just now, whatever the cache's version.
+        set_time(std::time::SystemTime::now());
+        assert_ne!(remembered(CACHE_VERSION), "x = 1");
+    }
+
     /// A download never puts a folder beside one named alike but for case (only Linux can hold both).
     #[cfg(target_os = "linux")]
     #[test]
@@ -881,6 +992,86 @@ mod tests {
         fs::create_dir_all(game.join("Interface/AddOns")).unwrap();
         apply(&piece, &game, &addon_key("Foo"), &backup).unwrap();
         assert!(game.join("Interface/AddOns/Foo/Foo.toc").is_file());
+    }
+
+    /// Settings go in file by file among the files there: a file, or a folder on its way, named alike but for case
+    /// stops the download, and nothing is changed or made.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_settings_download_stops_where_a_file_exists_in_other_letter_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        let rel = "WTF/Account/ME/SavedVariables/Addon.lua";
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join(rel).parent().unwrap()).unwrap();
+        fs::write(source.join(rel), "theirs").unwrap();
+        let piece = tmp.path().join("piece.zip");
+        build(&source, SETTINGS, &piece).unwrap();
+        for mine in ["WTF/Account/ME/SavedVariables/addon.lua", "WTF/Account/ME/savedvariables/Addon.lua"] {
+            let game = tmp.path().join(format!("game-{}", mine.replace('/', "-")));
+            fs::create_dir_all(game.join(mine).parent().unwrap()).unwrap();
+            fs::write(game.join(mine), "mine").unwrap();
+            let err = apply(&piece, &game, SETTINGS, &tmp.path().join("backup.zip")).unwrap_err();
+            assert!(err.to_string().contains("upper and lower case"), "{mine}: {err}");
+            assert_eq!(fs::read_to_string(game.join(mine)).unwrap(), "mine");
+            assert!(!game.join(rel).exists(), "{mine}: a second file was made");
+        }
+    }
+
+    /// A folder on the way that can't be listed might hold a twin: the download stops rather than take it for empty.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_download_stops_where_a_folder_cannot_be_listed() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = tempfile::tempdir().unwrap();
+        let source = tmp.path().join("source");
+        fs::create_dir_all(source.join("Interface/AddOns/Foo")).unwrap();
+        fs::write(source.join("Interface/AddOns/Foo/Foo.toc"), "## Title: Foo").unwrap();
+        let piece = tmp.path().join("piece.zip");
+        build(&source, &addon_key("Foo"), &piece).unwrap();
+        let addons = tmp.path().join("game/Interface/AddOns");
+        fs::create_dir_all(&addons).unwrap();
+        // Written to and passed through, but not listed.
+        fs::set_permissions(&addons, fs::Permissions::from_mode(0o300)).unwrap();
+        let listed = fs::read_dir(&addons).is_ok();
+        let applied = apply(&piece, &tmp.path().join("game"), &addon_key("Foo"), &tmp.path().join("backup.zip"));
+        fs::set_permissions(&addons, fs::Permissions::from_mode(0o755)).unwrap();
+        // Run as root, everything can be listed: nothing to see.
+        if listed {
+            return;
+        }
+        let err = applied.unwrap_err();
+        assert!(format!("{err:#}").contains("listing"), "{err:#}");
+        assert!(!addons.join("Foo").exists());
+    }
+
+    /// A disk that ignores case (Windows, most Macs) finds one folder or file by either spelling: a download goes
+    /// into it as always.
+    #[test]
+    fn a_download_goes_where_its_names_are_spelled_otherwise_on_a_disk_that_ignores_case() {
+        let tmp = tempfile::tempdir().unwrap();
+        fs::write(tmp.path().join("probe"), "").unwrap();
+        if !tmp.path().join("PROBE").exists() {
+            return;
+        }
+        let source = tmp.path().join("source");
+        let sv = "WTF/Account/ME/SavedVariables/Addon.lua";
+        fs::create_dir_all(source.join("Interface/AddOns/Foo")).unwrap();
+        fs::write(source.join("Interface/AddOns/Foo/Foo.toc"), "## Title: Foo").unwrap();
+        fs::create_dir_all(source.join(sv).parent().unwrap()).unwrap();
+        fs::write(source.join(sv), "theirs").unwrap();
+        let game = tmp.path().join("game");
+        fs::create_dir_all(game.join("interface/addons/foo")).unwrap();
+        fs::write(game.join("interface/addons/foo/old.lua"), "mine").unwrap();
+        fs::create_dir_all(game.join("WTF/Account/ME/savedvariables")).unwrap();
+        fs::write(game.join("WTF/Account/ME/savedvariables/addon.lua"), "mine").unwrap();
+        for key in [addon_key("Foo"), SETTINGS.to_string()] {
+            let piece = tmp.path().join("piece.zip");
+            build(&source, &key, &piece).unwrap();
+            apply(&piece, &game, &key, &tmp.path().join(format!("backup-{}.zip", key.replace(':', "_")))).unwrap();
+        }
+        assert!(game.join("Interface/AddOns/Foo/Foo.toc").is_file());
+        assert!(!game.join("Interface/AddOns/Foo/old.lua").exists(), "the addon folder is replaced whole");
+        assert_eq!(fs::read_to_string(game.join(sv)).unwrap(), "theirs");
     }
 
     /// A downloaded piece holding two names that differ only in case (from a Mac whose disk tells them apart) is refused.

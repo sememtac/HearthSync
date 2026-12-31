@@ -57,7 +57,7 @@ fn answer(app: &AppHandle, flavour: &str, question: u64, what: Ask, button: Opti
         None => window::open(app),
         Some(b) if b == what.button() => {
             if still_waiting(app, flavour, question) {
-                send_msg(app, Msg::Approve(flavour.to_string(), Some(question)));
+                send_msg(app, Msg::Approve(flavour.to_string(), question));
             } else {
                 window::open(app);
             }

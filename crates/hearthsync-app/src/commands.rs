@@ -45,7 +45,8 @@ pub fn run(app: &AppHandle, shared: &Arc<Shared>, cmd: &str, args: &Value) -> Re
         "sync_now" => Ok(done(sync_now(app))),
         "cancel" => Ok(done(cancel(shared, &flavour()?))),
         "approve" => {
-            let question = args.get("question").and_then(Value::as_u64);
+            // The OK names the question the user saw: without one, there's nothing to give it to.
+            let question = args.get("question").and_then(Value::as_u64).ok_or_else(|| format!("{cmd}: no question"))?;
             Ok(done(send_msg(app, Msg::Approve(flavour()?, question))))
         }
         "rename_location" => rename_location(shared, &text("name")?).map(Value::String),

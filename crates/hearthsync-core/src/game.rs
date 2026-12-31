@@ -169,15 +169,18 @@ struct Program {
 /// its Windows path instead ("C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"). That path's folders, up
 /// to the flavour folder, must end the flavour folder's own path, in any case: no need to know which Wine folder
 /// holds drive C, and two installs that end alike both count, which only waits more. A program started by name
-/// alone works in its own folder. A WoW client that can't be told apart that way (its command line unreadable, or a
-/// bare name working elsewhere) counts for every flavour folder.
+/// alone works in its own folder. A WoW client that can't be told apart that way (its command line unreadable, a
+/// bare name working elsewhere, or Wine's own Linux path in place of its Windows one) counts for every flavour folder.
 fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     if program.exe.as_deref().is_some_and(|exe| exe.starts_with(flavour_dir)) {
         return true;
     }
     let Some(cmd) = program.cmd.as_deref() else { return named_like_wow(program) };
     if cmd.starts_with('/') {
-        return fs::canonicalize(cmd).unwrap_or_else(|_| PathBuf::from(cmd)).starts_with(flavour_dir);
+        // A Linux path names the program file, unless it's Wine's ("/usr/bin/wine64-preloader"): then only the
+        // program's own name tells, and not where it runs from.
+        let place = fs::canonicalize(cmd).unwrap_or_else(|_| PathBuf::from(cmd));
+        return place.starts_with(flavour_dir) || (!wow_named(cmd) && program.name.as_deref().is_some_and(wow_named));
     }
     let windows = cmd.replace('\\', "/").to_lowercase();
     let Some((folder, _)) = windows.rsplit_once('/') else {
@@ -198,10 +201,13 @@ fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
 /// Whether a program is named like a WoW client (Wow.exe, WowClassic.exe, WowT.exe...), by its command line or its
 /// own name.
 fn named_like_wow(program: &Program) -> bool {
-    [program.cmd.as_deref(), program.name.as_deref()].into_iter().flatten().any(|named| {
-        let file = named.rsplit(['\\', '/']).next().unwrap_or(named).to_lowercase();
-        file.starts_with("wow") && file.ends_with(".exe")
-    })
+    [program.cmd.as_deref(), program.name.as_deref()].into_iter().flatten().any(wow_named)
+}
+
+/// Whether a path or name ends in a WoW client's file name.
+fn wow_named(named: &str) -> bool {
+    let file = named.rsplit(['\\', '/']).next().unwrap_or(named).to_lowercase();
+    file.starts_with("wow") && file.ends_with(".exe")
 }
 
 /// The programs running now, shared by every check (every client, every few seconds): the list is refreshed at
@@ -311,6 +317,20 @@ mod tests {
         // Once its Windows path shows it belongs to another install, it no longer counts here.
         let placed = Program { name: Some("Wow.exe".into()), ..wine(r"C:\Games\Other\_retail_\Wow.exe") };
         assert!(!runs_from(&placed, retail));
+    }
+
+    #[test]
+    fn a_wow_client_showing_wines_own_path_counts_for_every_flavour() {
+        let retail = Path::new("/home/me/.wine/drive_c/Program Files (x86)/World of Warcraft/_retail_");
+        let shown = |cmd: &str, name: &str| Program { name: Some(name.into()), ..wine(cmd) };
+        assert!(runs_from(&shown("/usr/bin/wine64-preloader", "Wow.exe"), retail));
+        assert!(runs_from(&shown("/usr/bin/wine64-preloader", "WowClassic.exe"), retail));
+        assert!(!runs_from(&shown("/usr/bin/wine64-preloader", "Battle.net.exe"), retail));
+        // A Linux path to a WoW client's own file places it.
+        let classic = retail.with_file_name("_classic_");
+        let own = shown(&classic.join("WowClassic.exe").to_string_lossy(), "WowClassic.exe");
+        assert!(runs_from(&own, &classic));
+        assert!(!runs_from(&own, retail));
     }
 
     #[test]

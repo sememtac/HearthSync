@@ -14,16 +14,16 @@ use hearthsync_core::storage::{Provider, Storage};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, channel};
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 pub enum Msg {
     SyncNow,
-    /// The user OK'd the pending upload or download of a flavour: the question with this number (`FlavourStatus::question`),
-    /// or with none named (an older window) whichever is asked.
-    Approve(String, Option<u64>),
+    /// The user OK'd the pending upload or download of a flavour: the question with this number
+    /// (`FlavourStatus::question`).
+    Approve(String, u64),
     /// A job the user asked for in the window, for a flavour.
     Job(Job, String),
 }
@@ -125,6 +125,10 @@ pub trait Ui: Send + Sync + 'static {
 
 const TICK: Duration = Duration::from_secs(5);
 const PROGRESS_EVERY: Duration = Duration::from_millis(250);
+
+/// The last number given to a question (`FlavourStatus::question`), counted across every worker this run: a client
+/// turned off and on again gets a new worker, and an answer to its old worker's question never fits a new one.
+static QUESTIONS: AtomicU64 = AtomicU64::new(0);
 
 /// Reports a flavour's progress to the window and tray, at most a few times a second.
 fn progress_reporter<U: Ui>(shared: Arc<Shared>, ui: Arc<U>, name: String, label: String) -> ProgressFn {
@@ -429,10 +433,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     // The user OK'd the upload or download waiting for it.
     let mut approved = false;
     let mut sizes = Sizes::default();
-    // The question asked about it (what waits and what it changes), and its number: each new one gets the next, and an
-    // OK counts only for the one open.
-    let mut announced_pending: Option<String> = None;
-    let mut asked: u64 = 0;
+    // The question asked about it (what waits and what it changes), and its number (`QUESTIONS`): an OK counts only for
+    // the one open.
+    let mut announced_pending: Option<(Action, Vec<String>)> = None;
     let mut open: Option<u64> = None;
     let mut asking: Option<Action> = None;
     let mut seen_claim: Option<i64> = None;
@@ -463,6 +466,10 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             Err(RecvTimeoutError::Timeout) => None,
             Err(RecvTimeoutError::Disconnected) => {
                 cancel_job(&mut job, &name, &shared, &*ui);
+                // Its question goes with it.
+                if announced_pending.is_some() {
+                    ui.withdraw(&name);
+                }
                 return;
             }
         };
@@ -472,7 +479,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             force = true;
             match msg {
                 Msg::SyncNow => {}
-                Msg::Approve(_, question) => approved |= open.is_some() && question.is_none_or(|q| Some(q) == open),
+                Msg::Approve(_, question) => approved |= open == Some(question),
                 Msg::Job(kind, _) => job = Some(kind),
             }
         }
@@ -708,29 +715,23 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                         let summary = changes_summary(&changes);
                         let changes_line = if summary.is_empty() { String::new() } else { format!(" Changes: {summary}.") };
                         status.pending_changes = changes;
-                        let (key, body, text, what) = match &action {
-                            Action::Upload => (
-                                "upload".to_string(),
-                                format!("Ready to upload.{changes_line}"),
-                                "Upload waiting for your OK".to_string(),
-                                Ask::Upload,
-                            ),
+                        let (body, text, what) = match &action {
+                            Action::Upload => (format!("Ready to upload.{changes_line}"), "Upload waiting for your OK".to_string(), Ask::Upload),
                             Action::Download { from } => (
-                                format!("download:{from}"),
                                 format!("{from} has newer settings.{changes_line}"),
                                 format!("Newer settings from {from} waiting for your OK"),
                                 Ask::Download,
                             ),
                             Action::UploadSmaller { files, previous } => (
-                                "upload-smaller".to_string(),
                                 format!("This computer's settings are much smaller than the last upload ({files} files, was {previous})."),
                                 format!("Settings shrank to {files} files (were {previous}): waiting for your choice"),
                                 Ask::Choose,
                             ),
                         };
-                        // A new question when what waits or what it would change does: the next number, and no OK yet.
-                        let key = format!("{key}\n{}", status.pending_changes.join("\n"));
-                        let new = announced_pending.as_ref() != Some(&key);
+                        // A new question when what waits (all of it: from where, how many files) or what it would change
+                        // does: the next number, and no OK yet.
+                        let question = (action.clone(), status.pending_changes.clone());
+                        let new = announced_pending.as_ref() != Some(&question);
                         if new {
                             approved = false;
                             asking = Some(action.clone());
@@ -748,10 +749,10 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                             if announced_pending.is_some() {
                                 ui.withdraw(&name);
                             }
-                            asked += 1;
-                            open = Some(asked);
-                            ui.ask(&name, asked, &title, &body, what);
-                            announced_pending = Some(key);
+                            let number = QUESTIONS.fetch_add(1, Ordering::SeqCst) + 1;
+                            open = Some(number);
+                            ui.ask(&name, number, &title, &body, what);
+                            announced_pending = Some(question);
                         }
                         status.question = open;
                         text
