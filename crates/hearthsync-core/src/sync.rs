@@ -685,6 +685,17 @@ impl<R: Remote> Engine<R> {
         Ok(out)
     }
 
+    /// `local` for a sync, which reads the files only while WoW is closed: looked at just before, as a call to the
+    /// storage since the last look may have taken a while. None when it runs. (A scan that has begun finishes, as
+    /// does an upload's packing: they read the files as the game last saved them, which it writes again only when it
+    /// logs out. A backup reads them so whether WoW runs or not.)
+    fn local_closed(&self) -> Result<Option<BTreeMap<String, String>>> {
+        if game::wow_running_now(&self.flavour_dir) {
+            return Ok(None);
+        }
+        self.local().map(Some)
+    }
+
     /// How many files the settings piece holds now, counted with the folders held: another client sharing them (through
     /// links) may be putting downloaded settings there.
     fn settings_count(&self) -> Result<usize> {
@@ -1053,7 +1064,9 @@ impl<R: Remote> Engine<R> {
         if repair {
             self.restore_overwritten(&mut head, &mut marker)?;
         }
-        let local = self.local()?;
+        let Some(local) = self.local_closed()? else {
+            return Ok(Outcome::Waiting { reason: "WoW is running".into() });
+        };
         marker.note_deletions(&local, |key| self.syncs(key));
         let local_changed = local != marker.synced;
         let open_elsewhere = head.claim.as_ref().filter(|c| c.active() && c.machine.id != self.me.id);
@@ -1387,7 +1400,7 @@ impl<R: Remote> Engine<R> {
     /// Loads a sync onto this computer (the parts it syncs), then makes the result the latest sync.
     fn restore_sync(&self, version: &SyncState) -> Result<()> {
         self.may_restore()?;
-        let local = self.local()?;
+        let Some(local) = self.local_closed()? else { return Err(pieces::GameStarted.into()) };
         let todo: Vec<(&String, &String)> = version
             .pieces
             .iter()
@@ -1423,7 +1436,7 @@ impl<R: Remote> Engine<R> {
         }
         let mut marker = self.marker()?;
         let mut head = self.remote.head(&self.flavour)?;
-        let local = self.local()?;
+        let Some(local) = self.local_closed()? else { bail!("Quit WoW first") };
         let start = marker.session_start.unwrap_or_else(now);
         let wanted = self.merged(&local, &marker, &head);
         self.upload_pieces(&wanted, &local)?;

@@ -59,6 +59,9 @@ Updates install on their own: the AppImage replaces itself. Good to know:
 - Run HearthSync as an ordinary program, not inside a sandbox or container: there it cannot see when WoW runs, so
   it keeps waiting as if the game were open. The same goes for a system whose `/proc` shows only the programs one
   may trace (`hidepid=4`).
+- HearthSync tells which game version is running by the folder its client starts from. Do not start WoW through a
+  link named like another version's folder (a `_classic_` that leads to `_retail_`): HearthSync would take it for
+  that version.
 - Linux tells apart names that differ only in upper and lower case (`SavedVariables` and `savedvariables`);
   Windows, most Macs and WoW under Wine take them for one. Where two such names meet, in your files or in a
   download, HearthSync stops and names them: keep only one.
@@ -86,8 +89,8 @@ quit, it uploads what changed, and your other computers download it while their 
 game session per account at a time, so two computers can't both be playing: start on a second computer and it
 takes over, and the first computer's session is kept as a spare copy. HearthSync watches the game itself, not
 the Battle.net app, which can be signed in on several computers at once. A download checks again that WoW is
-closed just before it changes anything, and four times a second while it puts settings in: if WoW has started, it
-stops, and the rest comes after you quit.
+closed just before it changes anything, and every quarter second while it puts settings in: if WoW has started, it
+stops, and the rest comes after you quit. A file finished within a quarter second of a check can still go in.
 
 **Nothing is thrown away by accident.** Every kind of earlier state is kept, and all of them are in each
 client's **History**, where any one can be loaded back (loading one keeps the version it replaces, so that can be

@@ -867,8 +867,8 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 /// addons are looked at, so an interrupted swap never looks like an uninstalled addon; an AddOns folder that can't
 /// be listed in full fails it (it's tried again), rather than leaving an old addon hidden. Runs with the folders
 /// held (`hold_for_reading`): a swap another client is making there isn't an interrupted one. Changes nothing while
-/// WoW runs (by the programs running then, looked at only when there's something to do): leftovers wait, and an
-/// addon still moved aside fails it until WoW quits.
+/// WoW runs (by the programs running just before each change, looked at only when there's something to do):
+/// leftovers wait, and an addon still moved aside fails it until WoW quits.
 pub fn recover_interrupted(flavour_dir: &Path, held: &Hold) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
     if !held.covers(&resolved(&addons)?) {
@@ -879,8 +879,7 @@ pub fn recover_interrupted(flavour_dir: &Path, held: &Hold) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
-    let mut running = None;
-    let mut wow_running = || *running.get_or_insert_with(|| crate::game::wow_running_now(flavour_dir));
+    let wow_running = || crate::game::wow_running_now(flavour_dir);
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
