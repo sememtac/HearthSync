@@ -51,15 +51,19 @@ desktop, Omarchy and other Hyprland setups included. Reports of what works and w
 
 1. Download the `.AppImage`, make it executable (`chmod +x HearthSync_*.AppImage`), and run it.
 2. Choose your storage and sign in, check the game directory and what to sync, then **Save**. HearthSync looks
-   for WoW in the usual Wine, Lutris, Steam and Bottles folders; otherwise choose the `World of Warcraft`
-   directory inside the Wine folder's `drive_c`.
+   for WoW in the usual Wine, Lutris, Steam and Bottles places (and the prefixes named in Lutris' game settings);
+   otherwise choose the `World of Warcraft` directory inside the Wine folder's `drive_c`.
 
 Updates install on their own: the AppImage replaces itself. Good to know:
 
+- Run HearthSync as an ordinary program, not inside a sandbox or container: there it cannot see when WoW runs, so
+  it keeps waiting as if the game were open.
 - If the AppImage does not start, the system may lack FUSE 2 (on Arch and Omarchy: `sudo pacman -S fuse2`).
 - iCloud Drive is not available on Linux.
-- Where notifications show no buttons (Omarchy's mako, for one), click the notification or open HearthSync to
-  approve an upload or download.
+- Where notifications show no buttons (Omarchy's mako, for one), click the notification if the desktop allows it,
+  or open HearthSync, to approve an upload or download.
+- **Choose…** opens the desktop's file chooser through its portal (xdg-desktop-portal with a GTK, GNOME or KDE
+  backend; Hyprland's own portal has no file chooser).
 - GNOME shows tray icons only with an AppIndicator extension. Without a tray, start HearthSync again from the
   app menu to open its window.
 - Hyprland tiles new windows. To float HearthSync's window, add a window rule for the class `HearthSync`, for

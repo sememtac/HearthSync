@@ -57,8 +57,8 @@ impl worker::Ui for TrayUi {
         let _ = self.app.notification().builder().title(title).body(body).show();
     }
 
-    fn ask(&self, flavour: &str, title: &str, body: &str, what: asking::Ask) {
-        asking::ask(&self.app, flavour, title, body, what);
+    fn ask(&self, flavour: &str, question: &str, title: &str, body: &str, what: asking::Ask) {
+        asking::ask(&self.app, flavour, question, title, body, what);
     }
 
     fn withdraw(&self, flavour: &str) {

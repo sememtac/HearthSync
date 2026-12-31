@@ -44,19 +44,32 @@ pub fn default_roots() -> Vec<PathBuf> {
 }
 
 /// WoW on Linux runs under Wine or Proton, installed by Battle.net in a Wine folder (a prefix): Wine's own, one of
-/// Lutris' (a folder per game under ~/Games), Steam's for Proton (a folder per game), or one of Bottles'.
+/// Lutris' (a folder per game under ~/Games, or wherever its game settings say), Steam's for Proton (a folder per
+/// game; a non-Steam game's sits in the main library), or one of Bottles'. Only these usual places are looked in.
 #[cfg(target_os = "linux")]
 fn wine_roots(home: &Path) -> Vec<PathBuf> {
     let subfolders = |dir: PathBuf| -> Vec<PathBuf> {
         fs::read_dir(dir).map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default()
     };
+    let xdg = |var: &str, default: &str| {
+        std::env::var_os(var).map(PathBuf::from).filter(|p| p.is_absolute()).unwrap_or_else(|| home.join(default))
+    };
+    let (data, config) = (xdg("XDG_DATA_HOME", ".local/share"), xdg("XDG_CONFIG_HOME", ".config"));
     let mut prefixes = vec![home.join(".wine")];
     prefixes.extend(subfolders(home.join("Games")));
-    for steam in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
-        prefixes.extend(subfolders(home.join(steam).join("steamapps/compatdata")).into_iter().map(|game| game.join("pfx")));
+    // A Lutris game's settings name its prefix on a line `prefix: /path`.
+    for games in [data.join("lutris/games"), config.join("lutris/games")] {
+        for settings in subfolders(games) {
+            let text = fs::read_to_string(settings).unwrap_or_default();
+            let named = text.lines().filter_map(|line| line.trim().strip_prefix("prefix:"));
+            prefixes.extend(named.map(|path| PathBuf::from(path.trim().trim_matches(['"', '\'']))));
+        }
     }
-    for bottles in [".local/share/bottles/bottles", ".var/app/com.usebottles.bottles/data/bottles/bottles"] {
-        prefixes.extend(subfolders(home.join(bottles)));
+    for steam in [data.join("Steam"), home.join(".steam/steam"), home.join(".var/app/com.valvesoftware.Steam/.local/share/Steam")] {
+        prefixes.extend(subfolders(steam.join("steamapps/compatdata")).into_iter().map(|game| game.join("pfx")));
+    }
+    for bottles in [data.join("bottles/bottles"), home.join(".var/app/com.usebottles.bottles/data/bottles/bottles")] {
+        prefixes.extend(subfolders(bottles));
     }
     let mut out: Vec<PathBuf> = Vec::new();
     for root in prefixes.into_iter().map(|prefix| prefix.join("drive_c/Program Files (x86)/World of Warcraft")) {
@@ -110,21 +123,36 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
 /// Whether a WoW client from this flavour folder is running. The game only writes SavedVariables when the
 /// player logs out or exits, so nothing is read or replaced while it runs.
 pub fn wow_running(flavour_dir: &Path) -> bool {
+    // Waiting is safe, overwriting isn't: when not every program can be seen, the game may be among the unseen.
+    #[cfg(target_os = "linux")]
+    if !*SEES_EVERY_PROGRAM {
+        return true;
+    }
     let real = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    // If the process list can't be read, assume the game is running: waiting is safe, overwriting isn't.
+    // The same when the list of programs can't be read.
     let Some(mut programs) = running.programs() else { return true };
     programs.any(|program| runs_from(program, &real) || runs_from(program, flavour_dir))
 }
+
+/// Linux: whether HearthSync sees every program running. In a container with its own process namespace (a sandbox,
+/// a Flatpak) it sees only the programs inside, and WoW outside would look closed. The first namespace has a fixed
+/// number (the kernel's PROC_PID_INIT_INO); without namespaces at all, there is only one view.
+#[cfg(target_os = "linux")]
+static SEES_EVERY_PROGRAM: LazyLock<bool> = LazyLock::new(|| match fs::read_link("/proc/self/ns/pid") {
+    Ok(namespace) => namespace == Path::new("pid:[4026531836]"),
+    Err(e) => e.kind() == std::io::ErrorKind::NotFound,
+});
 
 /// What a running program shows of where it runs from.
 #[derive(Debug, Default)]
 struct Program {
     /// Its program file, canonical.
     exe: Option<PathBuf>,
-    /// Linux only: the first word of its command line, and the folder it works in.
+    /// Linux only: the first word of its command line, the folder it works in, and its name (`Wow.exe` under Wine).
     cmd: Option<String>,
     cwd: Option<PathBuf>,
+    name: Option<String>,
 }
 
 /// Whether a program runs from a flavour folder: its program file is in it, on Windows and the Mac. A Windows
@@ -132,18 +160,20 @@ struct Program {
 /// its Windows path instead ("C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"). That path's folders, up
 /// to the flavour folder, must end the flavour folder's own path, in any case: no need to know which Wine folder
 /// holds drive C, and two installs that end alike both count, which only waits more. A program started by name
-/// alone works in its own folder.
+/// alone works in its own folder. A WoW client that can't be told apart that way (its command line unreadable, or a
+/// bare name working elsewhere) counts for every flavour folder.
 fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     if program.exe.as_deref().is_some_and(|exe| exe.starts_with(flavour_dir)) {
         return true;
     }
-    let Some(cmd) = program.cmd.as_deref() else { return false };
+    let Some(cmd) = program.cmd.as_deref() else { return named_like_wow(program) };
     if cmd.starts_with('/') {
         return fs::canonicalize(cmd).unwrap_or_else(|_| PathBuf::from(cmd)).starts_with(flavour_dir);
     }
     let windows = cmd.replace('\\', "/").to_lowercase();
     let Some((folder, _)) = windows.rsplit_once('/') else {
-        return program.cwd.as_deref().is_some_and(|cwd| fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).starts_with(flavour_dir));
+        let cwd = program.cwd.as_deref().map(|cwd| fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()));
+        return cwd.is_some_and(|cwd| cwd.starts_with(flavour_dir)) || named_like_wow(program);
     };
     // Without its drive: "/program files (x86)/world of warcraft/_retail_".
     let folder = folder.split_once(':').map_or(folder, |(_, rest)| rest);
@@ -153,6 +183,15 @@ fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     folder.match_indices(&name).any(|(at, _)| {
         let (upto, below) = folder.split_at(at + name.len());
         (below.is_empty() || below.starts_with('/')) && dir.trim_end_matches('/').ends_with(upto)
+    })
+}
+
+/// Whether a program is named like a WoW client (Wow.exe, WowClassic.exe, WowT.exe...), by its command line or its
+/// own name.
+fn named_like_wow(program: &Program) -> bool {
+    [program.cmd.as_deref(), program.name.as_deref()].into_iter().flatten().any(|named| {
+        let file = named.rsplit(['\\', '/']).next().unwrap_or(named).to_lowercase();
+        file.starts_with("wow") && file.ends_with(".exe")
     })
 }
 
@@ -176,8 +215,8 @@ impl Running {
         }
         let sys = self.sys.as_mut()?;
         if self.refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            // Linux also needs each program's command line and working folder (`runs_from`), read anew every time:
-            // Wine rewrites a program's command line to its Windows one just after starting it.
+            // Linux also needs each program's command line, working folder and name (`runs_from`), read anew every
+            // time: Wine rewrites a program's command line to its Windows one just after starting it.
             let linux = cfg!(target_os = "linux");
             let mut kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
             if linux {
@@ -195,6 +234,7 @@ impl Running {
                 if linux {
                     program.cmd = process.cmd().first().map(|word| word.to_string_lossy().into_owned());
                     program.cwd = process.cwd().map(Path::to_path_buf);
+                    program.name = Some(process.name().to_string_lossy().into_owned());
                 }
             }
             self.refreshed = Some(Instant::now());
@@ -209,7 +249,7 @@ mod tests {
 
     /// A program run by Wine, as Linux shows it.
     fn wine(cmd: &str) -> Program {
-        Program { exe: Some(PathBuf::from("/usr/bin/wine64-preloader")), cmd: Some(cmd.into()), cwd: None }
+        Program { exe: Some(PathBuf::from("/usr/bin/wine64-preloader")), cmd: Some(cmd.into()), ..Program::default() }
     }
 
     #[test]
@@ -238,9 +278,26 @@ mod tests {
         let retail = root.path().join("_retail_");
         fs::create_dir_all(&retail).unwrap();
         let real = fs::canonicalize(&retail).unwrap();
-        let wow = Program { exe: None, cmd: Some("Wow.exe".into()), cwd: Some(retail) };
+        let elsewhere = Some(root.path().to_path_buf());
+        let launcher = Program { cmd: Some("Battle.net.exe".into()), cwd: Some(retail.clone()), ..Program::default() };
+        assert!(runs_from(&launcher, &real), "a program working in the flavour folder");
+        assert!(!runs_from(&Program { cwd: elsewhere.clone(), ..launcher }, &real));
+        // A WoW client working elsewhere may be any flavour's: it counts for each.
+        let wow = Program { cmd: Some("Wow.exe".into()), cwd: elsewhere, ..Program::default() };
         assert!(runs_from(&wow, &real));
-        assert!(!runs_from(&Program { cwd: Some(root.path().to_path_buf()), ..wow }, &real));
+    }
+
+    #[test]
+    fn a_wow_client_whose_command_line_cannot_be_read_counts_for_every_flavour() {
+        let retail = Path::new("/home/me/.wine/drive_c/Program Files (x86)/World of Warcraft/_retail_");
+        let unread = |name: &str| Program { exe: None, cmd: None, cwd: None, name: Some(name.into()) };
+        assert!(runs_from(&unread("Wow.exe"), retail));
+        assert!(runs_from(&unread("WowClassic.exe"), retail));
+        assert!(!runs_from(&unread("kworker/0:1"), retail));
+        assert!(!runs_from(&unread("Battle.net.exe"), retail));
+        // Once its Windows path shows it belongs to another install, it no longer counts here.
+        let placed = Program { name: Some("Wow.exe".into()), ..wine(r"C:\Games\Other\_retail_\Wow.exe") };
+        assert!(!runs_from(&placed, retail));
     }
 
     #[test]

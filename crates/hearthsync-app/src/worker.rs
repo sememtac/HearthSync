@@ -112,8 +112,9 @@ pub trait Ui: Send + Sync + 'static {
     fn reply(&self, title: &str, body: &str) {
         self.notify(title, body);
     }
-    /// A notification asking for the OK an upload or download waits for, with a button that gives it.
-    fn ask(&self, flavour: &str, title: &str, body: &str, what: Ask);
+    /// A notification asking for the OK an upload or download waits for, with a button that gives it. `question`
+    /// names what waits ("upload", "download:<computer>"): the button gives the OK only while that same thing waits.
+    fn ask(&self, flavour: &str, question: &str, title: &str, body: &str, what: Ask);
     /// Takes that notification back: the question was answered, or isn't asked any more.
     fn withdraw(&self, flavour: &str);
     fn changed(&self);
@@ -728,7 +729,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                             if announced_pending.is_some() {
                                 ui.withdraw(&name);
                             }
-                            ui.ask(&name, &title, &body, what);
+                            ui.ask(&name, &key, &title, &body, what);
                             announced_pending = Some(key);
                         }
                         text
@@ -866,7 +867,7 @@ mod tests {
         fn notify(&self, title: &str, body: &str) {
             let _ = self.notices.lock().unwrap().send((title.to_string(), body.to_string()));
         }
-        fn ask(&self, _: &str, _: &str, _: &str, _: Ask) {}
+        fn ask(&self, _: &str, _: &str, _: &str, _: &str, _: Ask) {}
         fn withdraw(&self, _: &str) {}
         fn changed(&self) {}
         fn attention(&self) {}

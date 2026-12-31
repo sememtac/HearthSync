@@ -58,5 +58,8 @@ jobs:
           cp "$RUNNER_TEMP/Wow.exe" "$retail/"
           cd "$RUNNER_TEMP" && (nohup wine 'C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe' > wow.log 2>&1 &)
           sleep 5
-          ps -eo pid,args | grep -i 'wow' | grep -v grep || true
-          cd "$GITHUB_WORKSPACE" && HEARTHSYNC_WINE_FLAVOUR="$retail" cargo test -p hearthsync-core --test game -- --ignored
+          ps -eo pid,comm,args | grep -i 'wow' | grep -v grep || true
+          # Its process, as Linux shows it (its command line is its Windows path): the test ends it.
+          pid=$(pgrep -f '_retail_.Wow.exe' | head -n 1)
+          test -n "$pid"
+          cd "$GITHUB_WORKSPACE" && HEARTHSYNC_WINE_FLAVOUR="$retail" HEARTHSYNC_WINE_PID="$pid" cargo test -p hearthsync-core --test game -- --ignored

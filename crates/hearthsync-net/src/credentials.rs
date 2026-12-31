@@ -58,7 +58,11 @@ impl Credential {
         options.write(true).create(true).truncate(true);
         #[cfg(unix)]
         std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        options.open(path)?.write_all(secret.as_bytes())?;
+        let mut file = options.open(path)?;
+        // The mode above applies to a new file only: one already there is made private before the secret goes in.
+        #[cfg(unix)]
+        file.set_permissions(std::os::unix::fs::PermissionsExt::from_mode(0o600))?;
+        file.write_all(secret.as_bytes())?;
         Ok(())
     }
 

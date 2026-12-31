@@ -55,11 +55,13 @@ fn of_two_addon_folders_named_alike_but_for_case_only_the_first_is_an_addon() {
     assert_eq!(game::addon_folders(root.path()).unwrap(), ["Details", "WeakAuras"]);
 }
 
-/// The real thing: CI (ci.yml) runs a stand-in Wow.exe under Wine and names its flavour folder.
+/// The real thing: CI (ci.yml) runs a stand-in Wow.exe under Wine, and names its flavour folder and its process.
+/// It counts as running, a client beside it doesn't, and once it is ended the game counts as closed.
 #[test]
 #[ignore = "needs Wine running a stand-in Wow.exe (ci.yml)"]
 fn a_wow_run_by_wine_counts_as_running() {
     let retail = PathBuf::from(std::env::var_os("HEARTHSYNC_WINE_FLAVOUR").expect("HEARTHSYNC_WINE_FLAVOUR"));
+    let pid = std::env::var("HEARTHSYNC_WINE_PID").expect("HEARTHSYNC_WINE_PID");
     let deadline = Instant::now() + Duration::from_secs(60);
     while !game::wow_running(&retail) {
         assert!(Instant::now() < deadline, "WoW run by Wine did not count as running");
@@ -68,4 +70,6 @@ fn a_wow_run_by_wine_counts_as_running() {
     let classic = retail.with_file_name("_classic_");
     std::fs::create_dir_all(classic.join("WTF")).unwrap();
     assert!(!game::wow_running(&classic), "the client beside it counted as running");
+    assert!(Command::new("kill").arg(&pid).status().unwrap().success(), "the stand-in WoW ({pid}) was not running");
+    assert!(settles(&retail, false), "WoW run by Wine still counted as running once it was ended");
 }
