@@ -1013,10 +1013,11 @@ impl<R: Remote> Engine<R> {
         // pass's `heal` does.
         let _ = self.complete(&written.0, &written.1);
         // The other computer's pieces kept above come down now (WoW is closed), before the cleanup: one that stops at
-        // its limits mustn't keep them from this computer, whose next upload would put the old ones back.
+        // its limits mustn't keep them from this computer, whose next upload would put the old ones back. Against the
+        // files as scanned for the upload, not a new scan.
         if taken > 0 {
             let head = self.remote.head(&self.flavour)?;
-            self.pull(&head, &self.local()?, &self.marker()?)?;
+            self.pull(&head, &written.1, &self.marker()?)?;
         }
         self.collect_garbage()?;
         Ok(outcome)
@@ -1393,7 +1394,15 @@ impl<R: Remote> Engine<R> {
         }
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
-        self.upload_unseen_session(&|_, _| true, self.local()?)?;
+        self.upload_restored()
+    }
+
+    /// Makes what a load put on this computer the latest sync. WoW started since: it goes up with the session it
+    /// starts, when WoW quits, rather than being read while it runs.
+    fn upload_restored(&self) -> Result<()> {
+        if let Some(local) = self.local_closed()? {
+            self.upload_unseen_session(&|_, _| true, local)?;
+        }
         Ok(())
     }
 
@@ -1424,8 +1433,7 @@ impl<R: Remote> Engine<R> {
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
         // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
-        self.upload_unseen_session(&|_, _| true, self.local()?)?;
-        Ok(())
+        self.upload_restored()
     }
 
     /// Drops this computer's session that's waiting to upload (the settings guard's "download instead"): it's
@@ -1509,8 +1517,9 @@ impl<R: Remote> Engine<R> {
         let _ = fs::remove_dir(&backups);
 
         // Only pieces that now match the head count as synced; local-only and merged pieces stay "changed",
-        // so the next idle uploads them and the head gains them.
-        let now_local = self.local()?;
+        // so the next idle uploads them and the head gains them. Read while WoW is closed: one started after the last
+        // piece went in leaves them to be counted when it quits.
+        let Some(now_local) = self.local_closed()? else { return started() };
         let synced = now_local.into_iter().filter(|(k, h)| remote.pieces.get(k) == Some(h)).collect();
         self.save_marker(&Marker {
             synced,

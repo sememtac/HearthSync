@@ -59,9 +59,9 @@ Updates install on their own: the AppImage replaces itself. Good to know:
 - Run HearthSync as an ordinary program, not inside a sandbox or container: there it cannot see when WoW runs, so
   it keeps waiting as if the game were open. The same goes for a system whose `/proc` shows only the programs one
   may trace (`hidepid=4`).
-- HearthSync tells which game version is running by the folder its client starts from. Do not start WoW through a
-  link named like another version's folder (a `_classic_` that leads to `_retail_`): HearthSync would take it for
-  that version.
+- Under Wine, HearthSync tells which game version is running by the folder the game starts from, as Windows names
+  it. A game started from a folder named like another version's folder (`_classic_` while it syncs `_retail_`),
+  link or not, counts as that version: avoid such folders.
 - Linux tells apart names that differ only in upper and lower case (`SavedVariables` and `savedvariables`);
   Windows, most Macs and WoW under Wine take them for one. Where two such names meet, in your files or in a
   download, HearthSync stops and names them: keep only one.
