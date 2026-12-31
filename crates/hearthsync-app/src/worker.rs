@@ -435,8 +435,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     // its number (`QUESTIONS`): an OK counts only for the one open.
     let mut announced_pending: Option<(Action, Vec<String>)> = None;
     let mut open: Option<u64> = None;
-    // The question the user OK'd.
-    let mut approved: Option<(Action, Vec<String>)> = None;
+    // The questions the user OK'd since the last pass that ended otherwise than asking or waiting: one upload can need
+    // two (the upload, and the settings guard's).
+    let mut approved: Vec<(Action, Vec<String>)> = Vec::new();
     let mut seen_claim: Option<i64> = None;
     // Whether the backup suggestion has already opened the window this run.
     let mut suggested = false;
@@ -480,7 +481,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 Msg::SyncNow => {}
                 Msg::Approve(_, question) => {
                     if open == Some(question) {
-                        approved = announced_pending.clone();
+                        approved.extend(announced_pending.clone());
                     }
                 }
                 Msg::Job(kind, _) => job = Some(kind),
@@ -518,7 +519,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
         };
         // The OK is for what its question asked about: the same action (from the same computer, of the same files) with
         // the same changes, not another or a bigger one waiting in its place.
-        let ok = |action: &Action, changes: &[String]| approved.as_ref().is_some_and(|(a, c)| a == action && c == changes);
+        let ok = |action: &Action, changes: &[String]| approved.iter().any(|(a, c)| a == action && c == changes);
         let allow = |action: &Action, changes: &[String]| match action {
             Action::Upload => ok(action, changes) || !config.ask_before_upload,
             // The settings guard: only the user's own OK, whatever the "ask before" settings.
@@ -671,9 +672,10 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 announced_error = None;
                 busy_since = None;
                 wait = None;
-                // An OK given lasts through a wait (another computer playing, say) for the question it was given for.
+                // An OK given lasts, for the question it was given for, through a wait (another computer playing, say)
+                // and through other questions asked meanwhile.
                 if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
-                    approved = None;
+                    approved.clear();
                 }
                 if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.take().is_some() {
                     open = None;
@@ -731,12 +733,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                             ),
                         };
                         // A new question when what waits (all of it: from where, how many files) or what it would change
-                        // does: the next number, and no OK yet.
+                        // does: the next number.
                         let question = (action.clone(), status.pending_changes.clone());
                         let new = announced_pending.as_ref() != Some(&question);
-                        if new {
-                            approved = None;
-                        }
                         status.pending_upload = action == Action::Upload;
                         status.pending_smaller = match &action {
                             Action::UploadSmaller { files, previous } => Some((*files, *previous)),

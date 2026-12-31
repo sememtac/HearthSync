@@ -14,7 +14,7 @@ use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::thread::ThreadId;
-use std::time::{Duration, UNIX_EPOCH};
+use std::time::{Duration, Instant, UNIX_EPOCH};
 use zip::write::SimpleFileOptions;
 
 pub const SETTINGS: &str = "settings";
@@ -700,6 +700,9 @@ impl std::fmt::Display for GameStarted {
 
 impl std::error::Error for GameStarted {}
 
+/// How often settings going in look again for a WoW started meanwhile (`apply`).
+const LOOK_EVERY: Duration = Duration::from_millis(250);
+
 /// Nothing is changed while WoW runs: checked again, by the programs running this instant, just before a change, as
 /// it may have started during the download or the backup.
 fn game_closed(flavour_dir: &Path) -> Result<()> {
@@ -758,6 +761,8 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 
     // From the copy kept of what's there through the swap, no other download changes the folder.
     let _held = Hold::folders(flavour_dir, &[if key == SETTINGS { &prefix } else { "Interface/AddOns" }])?;
+    // Nor is the game's folder read while WoW runs, which may have started during the download.
+    game_closed(flavour_dir)?;
     // Settings go in file by file among the files there, so each file's way is checked; an addon folder is replaced
     // whole.
     let ways: Vec<&str> = if key == SETTINGS { entries.iter().map(|(_, rel)| rel.as_str()).collect() } else { vec![&prefix] };
@@ -780,6 +785,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     };
     if key == SETTINGS {
         game_closed(flavour_dir).map_err(stopped)?;
+        let mut looked = Instant::now();
         // Overlaid file by file, each written as a new file beside its target and renamed over it
         // (`newfile::write`). A file whose place is reached through a link (or is one) is left as it is, like the
         // links themselves.
@@ -793,10 +799,11 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             if through_link {
                 continue;
             }
-            // WoW started while the files go in: the rest wait. By the list of programs read at most a second ago,
-            // not one read afresh for every file.
-            if crate::game::wow_running(flavour_dir) {
-                return Err(GameStarted.into());
+            // WoW started while the files go in: the rest wait (the backup keeps what the ones written replaced).
+            // Looked for again every `LOOK_EVERY`, not before every file: a look reads every program running.
+            if looked.elapsed() >= LOOK_EVERY {
+                game_closed(flavour_dir)?;
+                looked = Instant::now();
             }
             let dest = dir_of(flavour_dir, &rel);
             let folder = dest.parent().unwrap();

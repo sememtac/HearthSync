@@ -85,7 +85,9 @@ are one piece and every addon directory is another, so only what changed moves.
 quit, it uploads what changed, and your other computers download it while their game is closed. WoW allows one
 game session per account at a time, so two computers can't both be playing: start on a second computer and it
 takes over, and the first computer's session is kept as a spare copy. HearthSync watches the game itself, not
-the Battle.net app, which can be signed in on several computers at once.
+the Battle.net app, which can be signed in on several computers at once. A download checks again that WoW is
+closed just before it changes anything, and four times a second while it puts settings in: if WoW has started, it
+stops, and the rest comes after you quit.
 
 **Nothing is thrown away by accident.** Every kind of earlier state is kept, and all of them are in each
 client's **History**, where any one can be loaded back (loading one keeps the version it replaces, so that can be

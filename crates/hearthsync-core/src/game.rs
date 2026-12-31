@@ -139,14 +139,7 @@ fn running_from(flavour_dir: &Path, now: bool) -> bool {
     if !*SEES_EVERY_PROGRAM {
         return true;
     }
-    let real = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
-    let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
-    if now {
-        running.refreshed = None;
-    }
-    // The same when the list of programs can't be read.
-    let Some(mut programs) = running.programs() else { return true };
-    programs.any(|program| runs_from(program, &real) || runs_from(program, flavour_dir))
+    RUNNING.lock().unwrap_or_else(|e| e.into_inner()).has_client(flavour_dir, now)
 }
 
 /// Linux: whether HearthSync sees every program running. In a container with its own process namespace (a sandbox,
@@ -181,9 +174,12 @@ struct Program {
 /// program run by Wine or Proton, as WoW is on Linux, has Wine for its program file; its command line starts with
 /// its Windows path instead ("C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"). That path's folders, up
 /// to the flavour folder, must end the flavour folder's own path, in any case: no need to know which Wine folder
-/// holds drive C, and two installs that end alike both count, which only waits more. A program started by name
-/// alone works in its own folder. A WoW client that can't be told apart that way (its command line unreadable, a
-/// bare name working elsewhere, or Wine's own Linux path in place of its Windows one) counts for every flavour folder.
+/// holds drive C, and two installs that end alike both count, which only waits more. A drive mapped elsewhere, or a
+/// link on the way, can show the same install under other folders above its flavour folder ("D:\Games\WoW\_retail_"),
+/// so a WoW client in a folder named as the flavour folder, or at the top of a drive, counts too: only one in another
+/// flavour's folder is ruled out. A program started by name alone works in its own folder. A WoW client that can't
+/// be told apart that way (its command line unreadable, a bare name working elsewhere, or Wine's own Linux path in
+/// place of its Windows one) counts for every flavour folder.
 fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     if program.exe.as_deref().is_some_and(|exe| exe.starts_with(flavour_dir)) {
         return true;
@@ -205,10 +201,11 @@ fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     let dir = flavour_dir.to_string_lossy().replace('\\', "/").to_lowercase();
     let Some(name) = dir.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()) else { return false };
     let name = format!("/{name}");
-    folder.match_indices(&name).any(|(at, _)| {
+    let placed = folder.match_indices(&name).any(|(at, _)| {
         let (upto, below) = folder.split_at(at + name.len());
         (below.is_empty() || below.starts_with('/')) && dir.trim_end_matches('/').ends_with(upto)
-    })
+    });
+    placed || (named_like_wow(program) && (folder.is_empty() || folder.ends_with(&name)))
 }
 
 /// Whether a program is named like a WoW client (Wow.exe, WowClassic.exe, WowT.exe...), by its command line or its
@@ -236,6 +233,17 @@ static RUNNING: LazyLock<Mutex<Running>> =
     LazyLock::new(|| Mutex::new(Running { sys: None, programs: HashMap::new(), refreshed: None }));
 
 impl Running {
+    /// Whether a program from this flavour folder runs (`runs_from`): by the list read up to a second ago, or by the
+    /// programs running this instant (`now`). A list that can't be read counts as one that holds it.
+    fn has_client(&mut self, flavour_dir: &Path, now: bool) -> bool {
+        let real = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
+        if now {
+            self.refreshed = None;
+        }
+        let Some(mut programs) = self.programs() else { return true };
+        programs.any(|program| runs_from(program, &real) || runs_from(program, flavour_dir))
+    }
+
     fn programs(&mut self) -> Option<impl Iterator<Item = &Program>> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
         if self.sys.is_none() {
@@ -299,9 +307,31 @@ mod tests {
         // Battle.net, Wine's own programs, and folders that only look alike are not the game.
         assert!(!runs_from(&wine(r"C:\Program Files (x86)\Battle.net\Battle.net.exe"), retail));
         assert!(!runs_from(&wine(r"C:\windows\system32\services.exe"), retail));
-        assert!(!runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Wow.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Launcher.exe"), retail));
         assert!(!runs_from(&wine(r"C:\Program Files (x86)\World of Warcraft\_retail_old\Wow.exe"), retail));
         assert!(!runs_from(&wine("/usr/bin/wine64"), retail));
+    }
+
+    #[test]
+    fn a_wow_client_shown_under_other_folders_counts_unless_its_flavour_differs() {
+        // A drive mapped elsewhere, or a link on the way, shows the same install under other folders.
+        let retail = Path::new("/home/me/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_retail_");
+        assert!(runs_from(&wine(r"D:\Games\WoW\_retail_\Wow.exe"), retail));
+        assert!(runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Wow.exe"), retail));
+        assert!(runs_from(&wine(r"E:\Wow.exe"), retail), "a drive mapped to the flavour folder itself");
+        // Another flavour's client is told apart by its folder, wherever it shows.
+        assert!(!runs_from(&wine(r"D:\Games\WoW\_classic_\WowClassic.exe"), retail));
+        assert!(!runs_from(&wine(r"D:\Games\WoW\_retail_old\Wow.exe"), retail));
+    }
+
+    #[test]
+    fn a_look_by_the_programs_running_now_sees_one_the_last_list_missed() {
+        // This test program runs from its own folder: a client's, as far as the look can tell.
+        let dir = std::env::current_exe().unwrap().parent().unwrap().to_path_buf();
+        // A list read a moment ago that holds nothing, as if read before the program started.
+        let mut running = Running { sys: None, programs: HashMap::new(), refreshed: Some(Instant::now()) };
+        assert!(!running.has_client(&dir, false), "by the list read a moment ago");
+        assert!(running.has_client(&dir, true), "by the programs running now");
     }
 
     #[test]
@@ -327,8 +357,8 @@ mod tests {
         assert!(runs_from(&unread("WowClassic.exe"), retail));
         assert!(!runs_from(&unread("kworker/0:1"), retail));
         assert!(!runs_from(&unread("Battle.net.exe"), retail));
-        // Once its Windows path shows it belongs to another install, it no longer counts here.
-        let placed = Program { name: Some("Wow.exe".into()), ..wine(r"C:\Games\Other\_retail_\Wow.exe") };
+        // Once its Windows path shows it belongs to another flavour, it no longer counts here.
+        let placed = Program { name: Some("WowClassic.exe".into()), ..wine(r"C:\Games\Other\_classic_\WowClassic.exe") };
         assert!(!runs_from(&placed, retail));
     }
 

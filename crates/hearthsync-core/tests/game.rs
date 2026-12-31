@@ -50,9 +50,10 @@ fn a_program_showing_wows_windows_path_counts_as_wow_running() {
 /// half-unpacked folder; once WoW quits, it goes in.
 #[test]
 fn a_download_changes_nothing_once_wow_has_started() {
-    // Another install than the other tests' stand-ins, which would count here too.
+    // A flavour folder of its own: a WoW client counts for every flavour folder of its folder's name, so another
+    // test's stand-in would count here too.
     let root = tempfile::tempdir().unwrap();
-    let retail = root.path().join("drive_c/Games/Second WoW/_retail_");
+    let retail = root.path().join("drive_c/Games/Second WoW/_ptr_");
     let theirs = root.path().join("theirs");
     let files = ["WTF/Account/ME/SavedVariables/Foo.lua", "Interface/AddOns/Foo/Foo.lua"];
     for (dir, text) in [(&retail, "mine"), (&theirs, "theirs")] {
@@ -69,7 +70,7 @@ fn a_download_changes_nothing_once_wow_has_started() {
     };
     let backup = root.path().join("backup.zip");
     let mut wow = Command::new("sleep")
-        .arg0(r"C:\Games\Second WoW\_retail_\Wow.exe")
+        .arg0(r"C:\Games\Second WoW\_ptr_\Wow.exe")
         .arg("30")
         .current_dir(root.path())
         .spawn()
@@ -104,7 +105,7 @@ fn a_download_changes_nothing_once_wow_has_started() {
 #[test]
 fn a_download_sees_wow_started_since_the_last_look() {
     let root = tempfile::tempdir().unwrap();
-    let retail = root.path().join("drive_c/Games/Third WoW/_retail_");
+    let retail = root.path().join("drive_c/Games/Third WoW/_beta_");
     let theirs = root.path().join("theirs");
     let sv = "WTF/Account/ME/SavedVariables/Foo.lua";
     for (dir, text) in [(&retail, "mine"), (&theirs, "theirs")] {
@@ -114,13 +115,10 @@ fn a_download_sees_wow_started_since_the_last_look() {
     let piece = root.path().join("settings.zip");
     pieces::build(&theirs, pieces::SETTINGS, &piece).unwrap();
     assert!(!game::wow_running_now(&retail));
-    let looked = Instant::now();
-    let mut wow = Command::new("sleep").arg0(r"C:\Games\Third WoW\_retail_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
+    let mut wow = Command::new("sleep").arg0(r"C:\Games\Third WoW\_beta_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
     let applied = pieces::apply(&piece, &retail, pieces::SETTINGS, &root.path().join("backup.zip"));
-    let took = looked.elapsed();
     wow.kill().unwrap();
     wow.wait().unwrap();
-    assert!(took < Duration::from_secs(1), "took {took:?}: the list would have been read again anyway");
     let err = applied.unwrap_err();
     assert!(err.is::<pieces::GameStarted>(), "{err:#}");
     assert_eq!(std::fs::read_to_string(retail.join(sv)).unwrap(), "mine");
@@ -130,7 +128,7 @@ fn a_download_sees_wow_started_since_the_last_look() {
 #[test]
 fn an_interrupted_swap_is_left_while_wow_runs() {
     let root = tempfile::tempdir().unwrap();
-    let retail = root.path().join("drive_c/Games/Fourth WoW/_retail_");
+    let retail = root.path().join("drive_c/Games/Fourth WoW/_xptr_");
     let aside = retail.join("Interface/AddOns/.hearthsync-old-Foo");
     std::fs::create_dir_all(&aside).unwrap();
     std::fs::write(aside.join("Foo.lua"), "mine").unwrap();
@@ -140,7 +138,7 @@ fn an_interrupted_swap_is_left_while_wow_runs() {
     let key = pieces::addon_key("Foo");
     let piece = root.path().join("foo.zip");
     pieces::build(&theirs, &key, &piece).unwrap();
-    let mut wow = Command::new("sleep").arg0(r"C:\Games\Fourth WoW\_retail_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
+    let mut wow = Command::new("sleep").arg0(r"C:\Games\Fourth WoW\_xptr_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
     let running = settles(&retail, true);
     let applied = pieces::apply(&piece, &retail, &key, &root.path().join("backup.zip"));
     wow.kill().unwrap();

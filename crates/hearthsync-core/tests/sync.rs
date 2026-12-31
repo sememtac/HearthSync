@@ -281,6 +281,32 @@ fn an_ok_to_download_covers_only_the_computer_it_was_asked_about() {
 }
 
 #[test]
+fn an_upload_sends_the_files_it_asked_about_scanned_once() {
+    use hearthsync_core::sync::{Progress, Step};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let w = World::new();
+    let (_, mut mac) = synced_pair(&w);
+    let scans = Arc::new(AtomicUsize::new(0));
+    let counted = scans.clone();
+    mac.progress = Some(Arc::new(move |p: &Progress| {
+        if p.step == Step::Checking && p.piece == 1 {
+            counted.fetch_add(1, Ordering::SeqCst);
+        }
+    }));
+    // A session's upload, then one the app didn't see start: no second scan between the question and the upload.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    scans.store(0, Ordering::SeqCst);
+    assert_eq!(mac.idle_with(|_, _| true).unwrap(), Outcome::Uploaded { pieces: 1 });
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+    write(&mac.flavour_dir, SV, "x = 3");
+    scans.store(0, Ordering::SeqCst);
+    assert_eq!(mac.idle_with(|_, _| true).unwrap(), Outcome::Uploaded { pieces: 1 });
+    assert_eq!(scans.load(Ordering::SeqCst), 1);
+}
+
+#[test]
 fn a_backup_can_be_loaded_later_and_reaches_the_other_computer() {
     let w = World::new();
     let (pc, mac) = synced_pair(&w);
@@ -682,6 +708,29 @@ fn rich_pair(w: &World) -> (Engine<FolderRemote>, Engine<FolderRemote>) {
 }
 
 /// The Mac's UI reset (its WTF folder renamed away, WoW starting afresh), then played.
+/// "Ask before uploading" and the settings guard can both hold one upload: it asks one question, then the other, and
+/// goes once both are OK'd (the app keeps every OK until a pass goes ahead).
+#[test]
+fn an_upload_held_by_two_questions_goes_once_both_are_ok() {
+    let w = World::new();
+    let (_, mac) = rich_pair(&w);
+    reset_and_play(&mac);
+    let mut approved: Vec<(Action, Vec<String>)> = Vec::new();
+    let mut asked = Vec::new();
+    loop {
+        match mac.idle_with(|a, c| approved.iter().any(|(x, y)| x == a && y == c)).unwrap() {
+            Outcome::Pending { action, changes } => {
+                assert!(asked.len() < 2, "asked again after both OKs: {asked:?}");
+                asked.push(action.clone());
+                approved.push((action, changes));
+            }
+            Outcome::Uploaded { .. } => break,
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(matches!(asked[..], [Action::Upload, Action::UploadSmaller { .. }]), "{asked:?}");
+}
+
 fn reset_and_play(mac: &Engine<FolderRemote>) {
     mac.launch().unwrap();
     fs::remove_dir_all(mac.flavour_dir.join("WTF/Account")).unwrap();
