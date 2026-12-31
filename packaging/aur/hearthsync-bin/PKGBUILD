@@ -10,6 +10,10 @@ pkgdesc='Keeps World of Warcraft settings and addons in step between your comput
 arch=('x86_64')
 url='https://github.com/sememtac/HearthSync'
 license=('MIT')
+# The system libraries the AppImage leaves to the desktop, and those its own libraries are built against.
+depends=('e2fsprogs' 'expat' 'fontconfig' 'freetype2' 'fribidi' 'glib2' 'glibc' 'gmp' 'gnutls' 'harfbuzz'
+         'hicolor-icon-theme' 'libdrm' 'libgcc' 'libglvnd' 'libgpg-error' 'libstdc++' 'libx11' 'libxcb' 'mesa'
+         'wayland' 'zlib')
 provides=("$_pkgname")
 conflicts=("$_pkgname")
 options=('!strip' '!debug')
@@ -39,7 +43,7 @@ package() {
   desktop=$(find squashfs-root/usr/share/applications -name '*.desktop' | head -n 1)
   install -Dm644 "$desktop" "$pkgdir/usr/share/applications/$_pkgname.desktop"
   sed -i "s|^Exec=.*|Exec=$_pkgname|" "$pkgdir/usr/share/applications/$_pkgname.desktop"
-  cp -a squashfs-root/usr/share/icons "$pkgdir/usr/share/"
+  (cd squashfs-root/usr/share/icons && find . -type f -exec install -Dm644 {} "$pkgdir/usr/share/icons/{}" \;)
 
   install -Dm644 "LICENSE-$pkgver" "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
 }
