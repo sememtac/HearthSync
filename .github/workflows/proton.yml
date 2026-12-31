@@ -1,0 +1,75 @@
+# WoW as Omarchy installs it (Install > Gaming > Battle.net): under GE-Proton through umu-launcher, in a prefix at
+# ~/Games/battlenet. Proton runs a game inside Steam's runtime container; a stand-in Wow.exe (a program that only
+# waits), started by its Windows path, must still count as WoW running, and the flavour must be found in that prefix
+# (tests/game.rs), as under plain Wine in ci.yml. GE-Proton and the runtime are about a gigabyte to fetch, so this
+# runs weekly, when asked, and when the detection changes.
+name: Proton
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 5 * * 1"
+  pull_request:
+    paths:
+      - crates/hearthsync-core/src/game.rs
+      - crates/hearthsync-core/tests/game.rs
+      - .github/workflows/proton.yml
+
+permissions:
+  contents: read
+
+jobs:
+  proton:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 30
+    env:
+      WINEPREFIX: /home/runner/Games/battlenet
+      GAMEID: umu-battlenet
+      PROTONPATH: GE-Proton
+      # The fixes umu would apply for Battle.net change nothing here and take a while.
+      PROTONFIXES_DISABLE: "1"
+      DISPLAY: ":99"
+    steps:
+      # Third-party actions are pinned to commits, as in ci.yml.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # the stable branch; the toolchain is named below
+        with:
+          toolchain: stable
+      - uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      - run: cargo test -p hearthsync-core --test game --no-run
+      - name: umu-launcher, a stand-in Wow.exe, and a screen
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends gcc-mingw-w64-x86-64 xvfb
+          curl -fsSL -o "$RUNNER_TEMP/umu.tar" https://github.com/Open-Wine-Components/umu-launcher/releases/download/1.4.4/umu-launcher-1.4.4-zipapp.tar
+          echo "eb590691841f7fad3fc3ad8fd5db4ccb87849fe7948e62b28ece7a4ee48cc851  $RUNNER_TEMP/umu.tar" | sha256sum -c
+          mkdir -p "$RUNNER_TEMP/umu" && tar -xf "$RUNNER_TEMP/umu.tar" -C "$RUNNER_TEMP/umu"
+          dirname "$(find "$RUNNER_TEMP/umu" -name umu-run -type f | head -n 1)" >> "$GITHUB_PATH"
+          printf '#include <windows.h>\nint main(void) { Sleep(600000); return 0; }\n' > "$RUNNER_TEMP/wow.c"
+          printf 'int main(void) { return 0; }\n' > "$RUNNER_TEMP/noop.c"
+          x86_64-w64-mingw32-gcc -o "$RUNNER_TEMP/Wow.exe" "$RUNNER_TEMP/wow.c"
+          x86_64-w64-mingw32-gcc -o "$RUNNER_TEMP/noop.exe" "$RUNNER_TEMP/noop.c"
+          (Xvfb :99 -screen 0 1280x720x24 >/dev/null 2>&1 &)
+      - name: The stand-in under GE-Proton, as Omarchy runs Battle.net
+        run: |
+          # The first run fetches GE-Proton and the runtime, and makes the prefix.
+          umu-run "$RUNNER_TEMP/noop.exe"
+          retail="$WINEPREFIX/drive_c/Program Files (x86)/World of Warcraft/_retail_"
+          mkdir -p "$retail/WTF"
+          cp "$RUNNER_TEMP/Wow.exe" "$retail/"
+          cd "$RUNNER_TEMP" && (nohup umu-run 'C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe' > wow.log 2>&1 &)
+          # Its process is the one whose command line starts with its Windows path: umu-run's and Proton's own carry
+          # the path further along. Proton takes a while to start it.
+          pid=
+          for i in $(seq 1 90); do
+            for p in $(pgrep -f '_retail_.Wow.exe'); do
+              case "$(tr '\0' '\n' < /proc/$p/cmdline 2>/dev/null | head -n 1)" in *'_retail_\Wow.exe') pid=$p;; esac
+            done
+            [ -n "$pid" ] && break
+            sleep 2
+          done
+          ps -eo pid,comm,args | grep -i 'wow' | grep -v grep || true
+          if [ -z "$pid" ]; then cat "$RUNNER_TEMP/wow.log"; exit 1; fi
+          cd "$GITHUB_WORKSPACE"
+          HEARTHSYNC_WINE_FLAVOUR="$retail" HEARTHSYNC_WINE_PID="$pid" HEARTHSYNC_WINE_FOUND=1 \
+            cargo test -p hearthsync-core --test game -- --ignored

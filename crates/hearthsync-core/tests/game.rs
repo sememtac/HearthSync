@@ -182,13 +182,19 @@ fn of_two_addon_folders_named_alike_but_for_case_only_the_first_is_an_addon() {
     assert_eq!(game::addon_folders(root.path()).unwrap(), ["Details", "WeakAuras"]);
 }
 
-/// The real thing: CI (ci.yml) runs a stand-in Wow.exe under Wine, and names its flavour folder and its process.
-/// It counts as running, a client beside it doesn't, and once it is ended the game counts as closed.
+/// The real thing: CI runs a stand-in Wow.exe under Wine (ci.yml) or GE-Proton (proton.yml), and names its flavour
+/// folder and its process. It counts as running, a client beside it doesn't, and once it is ended the game counts as
+/// closed. Where its prefix is one HearthSync looks in by itself (`HEARTHSYNC_WINE_FOUND`: Omarchy's
+/// ~/Games/battlenet), the flavour is found there too.
 #[test]
-#[ignore = "needs Wine running a stand-in Wow.exe (ci.yml)"]
+#[ignore = "needs Wine running a stand-in Wow.exe (ci.yml, proton.yml)"]
 fn a_wow_run_by_wine_counts_as_running() {
     let retail = PathBuf::from(std::env::var_os("HEARTHSYNC_WINE_FLAVOUR").expect("HEARTHSYNC_WINE_FLAVOUR"));
     let pid = std::env::var("HEARTHSYNC_WINE_PID").expect("HEARTHSYNC_WINE_PID");
+    if std::env::var_os("HEARTHSYNC_WINE_FOUND").is_some() {
+        let found = game::default_roots().iter().any(|root| game::flavours(root).is_ok_and(|f| f.iter().any(|(_, dir)| *dir == retail)));
+        assert!(found, "{} was not found among {:?}", retail.display(), game::default_roots());
+    }
     let deadline = Instant::now() + Duration::from_secs(60);
     while !game::wow_running(&retail) {
         assert!(Instant::now() < deadline, "WoW run by Wine did not count as running");
