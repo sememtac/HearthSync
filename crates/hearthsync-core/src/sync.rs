@@ -1397,11 +1397,18 @@ impl<R: Remote> Engine<R> {
         self.upload_restored()
     }
 
-    /// Makes what a load put on this computer the latest sync. WoW started since: it goes up with the session it
-    /// starts, when WoW quits, rather than being read while it runs.
+    /// Makes what a load put on this computer the latest sync. WoW started since: on a computer that uploads, it goes
+    /// up with the session WoW starts, when WoW quits, rather than being read while it runs. One that only downloads
+    /// uploads no session, so that's said: loading again after WoW quits finds the files in place and only uploads.
     fn upload_restored(&self) -> Result<()> {
-        if let Some(local) = self.local_closed()? {
-            self.upload_unseen_session(&|_, _| true, local)?;
+        match self.local_closed()? {
+            Some(local) => {
+                self.upload_unseen_session(&|_, _| true, local)?;
+            }
+            None if !self.options.upload => {
+                bail!("WoW started before the loaded version reached your other computers. Load it again after you quit WoW")
+            }
+            None => {}
         }
         Ok(())
     }
