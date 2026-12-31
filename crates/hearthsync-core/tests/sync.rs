@@ -1772,6 +1772,11 @@ fn a_piece_that_doesnt_match_its_scan_isnt_published() {
     use hearthsync_core::errors::{ErrorKind, kind_of};
     let w = World::new();
     let (pc, _) = synced_pair(&w);
+    // The settings file written a while ago, so the scan remembers it (one written just now is read anew each time).
+    let sv = pc.flavour_dir.join(SV);
+    let hour_ago = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+    fs::File::options().write(true).open(&sv).unwrap().set_modified(hour_ago).unwrap();
+    pc.idle().unwrap();
     let before = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
     // The scan's memory says the settings file holds something else: as when a file changes between the scan and
     // the zip, or changes keeping its size and time. The zip wouldn't match the hash it would go out under.

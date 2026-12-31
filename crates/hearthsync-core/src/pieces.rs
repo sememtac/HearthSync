@@ -246,6 +246,9 @@ fn deflated_size(path: &Path) -> Result<u64> {
     Ok(deflate.finish()?.0)
 }
 
+/// How long ago a file must have been written for its hash to be remembered (`HashCache::file_hash`).
+const SETTLED: Duration = Duration::from_secs(2);
+
 /// Remembers each file's hash by size and modification time, so checking 500 MB of addons for changes
 /// reads only the files that changed.
 #[derive(Serialize, Deserialize, Default)]
@@ -301,8 +304,16 @@ impl HashCache {
             hasher.update(&buf[..n]);
         }
         let hash = hex::encode(hasher.finalize());
-        self.files.insert(rel.to_string(), (meta.len(), mtime, hash.clone()));
-        self.changed = true;
+        // A file written just now could be written again, at the same size, within its time's resolution (a few
+        // milliseconds on Linux, two seconds on FAT): its time would not change, so it's hashed anew next time
+        // rather than remembered.
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0);
+        if now.saturating_sub(mtime) >= SETTLED.as_nanos() {
+            self.files.insert(rel.to_string(), (meta.len(), mtime, hash.clone()));
+            self.changed = true;
+        } else if self.files.remove(rel).is_some() {
+            self.changed = true;
+        }
         Ok(hash)
     }
 
@@ -792,6 +803,30 @@ mod tests {
         assert!(err.to_string().contains("upper and lower case"), "{err}");
         fs::remove_file(addon.join("foo.lua")).unwrap();
         assert_eq!(files(game.path(), &addon_key("Foo")).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn a_file_written_just_now_is_hashed_again_even_when_its_time_stays_the_same() {
+        let game = tempfile::tempdir().unwrap();
+        let file = game.path().join("WTF/Account/ME/SavedVariables/Foo.lua");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let rewrite = |text: &str, time: std::time::SystemTime| {
+            fs::write(&file, text).unwrap();
+            fs::File::options().write(true).open(&file).unwrap().set_modified(time).unwrap();
+        };
+        let mut cache = HashCache::default();
+        // Rewritten at the same size within one tick of the file system's clock: its time doesn't change.
+        let now = std::time::SystemTime::now();
+        rewrite("x = 1", now);
+        let first = cache.piece_hash(game.path(), SETTINGS).unwrap();
+        rewrite("x = 2", now);
+        assert_ne!(cache.piece_hash(game.path(), SETTINGS).unwrap(), first);
+        // A file written a while ago is remembered by its size and time.
+        let old = now - Duration::from_secs(3600);
+        rewrite("x = 3", old);
+        let settled = cache.piece_hash(game.path(), SETTINGS).unwrap();
+        rewrite("x = 4", old);
+        assert_eq!(cache.piece_hash(game.path(), SETTINGS).unwrap(), settled);
     }
 
     /// A download never puts a folder beside one named alike but for case (only Linux can hold both).
