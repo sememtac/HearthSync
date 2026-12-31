@@ -86,20 +86,28 @@ fn is_link(path: &Path) -> bool {
 /// Links inside a piece are never followed: what they point to isn't the game's, and a link back up the tree
 /// would never end. A name another computer couldn't hold (`portable`) is left out too. A folder that can't be
 /// listed in full fails the scan (it's tried again), rather than leaving files out: an addon uploaded without them
-/// would lose them on every other computer, as a download replaces the whole folder.
+/// would lose them on every other computer, as a download replaces the whole folder. For that reason two names
+/// that differ only in case fail it too: Linux holds both, Windows and the Mac only one.
 fn walk(dir: &Path, rel: &str, out: &mut Vec<(String, PathBuf)>) -> Result<()> {
     let mut entries = fs::read_dir(dir)?.collect::<std::io::Result<Vec<_>>>()?;
     entries.sort_by_key(|e| e.file_name());
+    let mut names = HashSet::new();
     for entry in entries {
         let name = entry.file_name().to_string_lossy().into_owned();
         let path = entry.path();
         let child = format!("{rel}/{name}");
         let kind = entry.file_type()?;
-        if kind.is_symlink() || !portable(&name) {
+        if kind.is_symlink() || !portable(&name) || (!kind.is_dir() && skipped(&name)) {
             continue;
-        } else if kind.is_dir() {
+        }
+        if !names.insert(name.to_lowercase()) {
+            bail!(
+                "{child} and another name in its folder differ only in upper and lower case. Windows and Mac computers can hold only one of them: rename one"
+            );
+        }
+        if kind.is_dir() {
             walk(&path, &child, out)?;
-        } else if !skipped(&name) {
+        } else {
             out.push((child, path));
         }
     }
@@ -747,6 +755,21 @@ pub fn now() -> i64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Only Linux can hold two names that differ only in case.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn names_that_differ_only_in_case_fail_the_scan() {
+        let game = tempfile::tempdir().unwrap();
+        let addon = game.path().join("Interface/AddOns/Foo");
+        fs::create_dir_all(&addon).unwrap();
+        fs::write(addon.join("Foo.lua"), "a").unwrap();
+        fs::write(addon.join("foo.lua"), "b").unwrap();
+        let err = files(game.path(), &addon_key("Foo")).unwrap_err();
+        assert!(err.to_string().contains("upper and lower case"), "{err}");
+        fs::remove_file(addon.join("foo.lua")).unwrap();
+        assert_eq!(files(game.path(), &addon_key("Foo")).unwrap().len(), 1);
+    }
 
     #[test]
     fn a_folder_inside_a_held_one_is_held_too() {

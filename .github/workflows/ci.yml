@@ -11,12 +11,18 @@ jobs:
       fail-fast: false
       matrix:
         # An Intel Mac, as in release.yml: GitHub's Apple Silicon machines were too scarce to start the tests
-        # (cancelled after 15 minutes, "not acquired by Runner ... capacity constraints").
-        os: [windows-latest, macos-15-intel]
+        # (cancelled after 15 minutes, "not acquired by Runner ... capacity constraints"). Ubuntu 22.04 as in
+        # release.yml too: the Linux app built there runs on more distributions than one built on a newer Ubuntu.
+        os: [windows-latest, macos-15-intel, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
     steps:
       # Third-party actions are pinned to commits: a moved tag can't change what runs.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Linux: the libraries Tauri builds against (GTK and WebKitGTK, the tray's AppIndicator).
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # the stable branch; the toolchain is named below
         with:
           toolchain: stable
@@ -35,3 +41,22 @@ jobs:
             cp "target/debug/$program$ext" "crates/hearthsync-app/binaries/$program-$triple$ext"
           done
       - run: cargo test --workspace
+      # WoW on Linux runs under Wine: a stand-in Wow.exe (a program that only waits), started by Wine from elsewhere
+      # by its Windows path as Battle.net starts the game, must count as WoW running (tests/game.rs).
+      - if: runner.os == 'Linux'
+        env:
+          WINEPREFIX: ${{ runner.temp }}/wine
+          WINEDEBUG: -all
+          WINEDLLOVERRIDES: mscoree,mshtml=
+        run: |
+          sudo apt-get install -y --no-install-recommends wine wine64 gcc-mingw-w64-x86-64
+          printf '#include <windows.h>\nint main(void) { Sleep(600000); return 0; }\n' > "$RUNNER_TEMP/wow.c"
+          x86_64-w64-mingw32-gcc -o "$RUNNER_TEMP/Wow.exe" "$RUNNER_TEMP/wow.c"
+          wine wineboot --init
+          retail="$WINEPREFIX/drive_c/Program Files (x86)/World of Warcraft/_retail_"
+          mkdir -p "$retail/WTF"
+          cp "$RUNNER_TEMP/Wow.exe" "$retail/"
+          cd "$RUNNER_TEMP" && (nohup wine 'C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe' > wow.log 2>&1 &)
+          sleep 5
+          ps -eo pid,args | grep -i 'wow' | grep -v grep || true
+          cd "$GITHUB_WORKSPACE" && HEARTHSYNC_WINE_FLAVOUR="$retail" cargo test -p hearthsync-core --test game -- --ignored

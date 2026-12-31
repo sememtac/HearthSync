@@ -169,8 +169,8 @@ impl App {
     fn open(json: bool) -> Res<App> {
         let default = hearthsync_config::default_data_dir().context("no data directory on this system")?;
         let data_dir = hearthsync_config::find_data_dir(&default);
-        // Like the app: an unsigned macOS app keeps its sign-ins in files, not the Keychain.
-        if cfg!(target_os = "macos") {
+        // Like the app: on macOS and Linux the sign-ins are kept in files, not a keychain.
+        if cfg!(any(target_os = "macos", target_os = "linux")) {
             hearthsync_net::credentials::use_files_in(data_dir.clone());
         }
         let path = hearthsync_config::config_path(&data_dir);

@@ -20,6 +20,12 @@ objc2-foundation = { version = "0.3.2", default-features = false, features = ["s
 objc2-quartz-core = { version = "0.3.2", default-features = false, features = ["std", "CALayer"] }
 raw-window-handle = "0.6.2"
 
+# Linux: windows on X11 and Wayland (loaded when run, nothing to link), and the folder picker through the desktop's
+# portal (xdg-desktop-portal), which every desktop, Hyprland included, offers.
+[target.'cfg(target_os = "linux")'.dependencies]
+iced = { version = "0.14.0", default-features = false, features = ["x11", "wayland"] }
+rfd = { version = "0.18.0", default-features = false, features = ["xdg-portal", "wayland"] }
+
 [dependencies]
 base64 = "0.23.1"
 hearthsync-config = { version = "0.6.9", path = "../hearthsync-config" }

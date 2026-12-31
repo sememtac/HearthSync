@@ -8,8 +8,8 @@ use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
 /// Where World of Warcraft may be installed: folders holding `_retail_`, `_classic_` and so on. On Windows
-/// the Battle.net installer records it in the uninstall list; otherwise the default location. The user can
-/// point the app anywhere else.
+/// the Battle.net installer records it in the uninstall list; on the Mac it's the default location; on Linux,
+/// Battle.net's default inside the usual Wine folders. The user can point the app anywhere else.
 pub fn default_roots() -> Vec<PathBuf> {
     let mut out = Vec::new();
     #[cfg(windows)]
@@ -34,8 +34,40 @@ pub fn default_roots() -> Vec<PathBuf> {
         }
         out.push(PathBuf::from(r"C:\Program Files (x86)\World of Warcraft"));
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
     out.push(PathBuf::from("/Applications/World of Warcraft"));
+    #[cfg(target_os = "linux")]
+    if let Some(home) = std::env::var_os("HOME") {
+        out.extend(wine_roots(Path::new(&home)));
+    }
+    out
+}
+
+/// WoW on Linux runs under Wine or Proton, installed by Battle.net in a Wine folder (a prefix): Wine's own, one of
+/// Lutris' (a folder per game under ~/Games), Steam's for Proton (a folder per game), or one of Bottles'.
+#[cfg(target_os = "linux")]
+fn wine_roots(home: &Path) -> Vec<PathBuf> {
+    let subfolders = |dir: PathBuf| -> Vec<PathBuf> {
+        fs::read_dir(dir).map(|entries| entries.filter_map(|e| e.ok()).map(|e| e.path()).collect()).unwrap_or_default()
+    };
+    let mut prefixes = vec![home.join(".wine")];
+    prefixes.extend(subfolders(home.join("Games")));
+    for steam in [".local/share/Steam", ".steam/steam", ".var/app/com.valvesoftware.Steam/.local/share/Steam"] {
+        prefixes.extend(subfolders(home.join(steam).join("steamapps/compatdata")).into_iter().map(|game| game.join("pfx")));
+    }
+    for bottles in [".local/share/bottles/bottles", ".var/app/com.usebottles.bottles/data/bottles/bottles"] {
+        prefixes.extend(subfolders(home.join(bottles)));
+    }
+    let mut out: Vec<PathBuf> = Vec::new();
+    for root in prefixes.into_iter().map(|prefix| prefix.join("drive_c/Program Files (x86)/World of Warcraft")) {
+        // The same Steam folder is reached by two of those paths.
+        if let Ok(real) = fs::canonicalize(&root)
+            && real.is_dir()
+            && !out.contains(&real)
+        {
+            out.push(real);
+        }
+    }
     out
 }
 
@@ -68,25 +100,68 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
         .filter(|name| crate::pieces::portable(name))
         .collect();
     out.sort();
+    // Nor is the second of two folders whose names differ only in case (Linux holds both): Windows and the Mac
+    // would put them in one folder.
+    let mut seen = std::collections::HashSet::new();
+    out.retain(|name| seen.insert(name.to_lowercase()));
     Ok(out)
 }
 
 /// Whether a WoW client from this flavour folder is running. The game only writes SavedVariables when the
 /// player logs out or exits, so nothing is read or replaced while it runs.
 pub fn wow_running(flavour_dir: &Path) -> bool {
-    let dir = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
+    let real = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
     // If the process list can't be read, assume the game is running: waiting is safe, overwriting isn't.
     let Some(mut programs) = running.programs() else { return true };
-    programs.any(|exe| exe.starts_with(&dir))
+    programs.any(|program| runs_from(program, &real) || runs_from(program, flavour_dir))
+}
+
+/// What a running program shows of where it runs from.
+#[derive(Debug, Default)]
+struct Program {
+    /// Its program file, canonical.
+    exe: Option<PathBuf>,
+    /// Linux only: the first word of its command line, and the folder it works in.
+    cmd: Option<String>,
+    cwd: Option<PathBuf>,
+}
+
+/// Whether a program runs from a flavour folder: its program file is in it, on Windows and the Mac. A Windows
+/// program run by Wine or Proton, as WoW is on Linux, has Wine for its program file; its command line starts with
+/// its Windows path instead ("C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"). That path's folders, up
+/// to the flavour folder, must end the flavour folder's own path, in any case: no need to know which Wine folder
+/// holds drive C, and two installs that end alike both count, which only waits more. A program started by name
+/// alone works in its own folder.
+fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
+    if program.exe.as_deref().is_some_and(|exe| exe.starts_with(flavour_dir)) {
+        return true;
+    }
+    let Some(cmd) = program.cmd.as_deref() else { return false };
+    if cmd.starts_with('/') {
+        return fs::canonicalize(cmd).unwrap_or_else(|_| PathBuf::from(cmd)).starts_with(flavour_dir);
+    }
+    let windows = cmd.replace('\\', "/").to_lowercase();
+    let Some((folder, _)) = windows.rsplit_once('/') else {
+        return program.cwd.as_deref().is_some_and(|cwd| fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf()).starts_with(flavour_dir));
+    };
+    // Without its drive: "/program files (x86)/world of warcraft/_retail_".
+    let folder = folder.split_once(':').map_or(folder, |(_, rest)| rest);
+    let dir = flavour_dir.to_string_lossy().replace('\\', "/").to_lowercase();
+    let Some(name) = dir.trim_end_matches('/').rsplit('/').next().filter(|n| !n.is_empty()) else { return false };
+    let name = format!("/{name}");
+    folder.match_indices(&name).any(|(at, _)| {
+        let (upto, below) = folder.split_at(at + name.len());
+        (below.is_empty() || below.starts_with('/')) && dir.trim_end_matches('/').ends_with(upto)
+    })
 }
 
 /// The programs running now, shared by every check (every client, every few seconds): the list is refreshed at
-/// most once a second, and a program's path is looked up once in its life rather than on every check.
+/// most once a second, and what a program shows is looked up once in its life rather than on every check.
 struct Running {
     sys: Option<sysinfo::System>,
-    /// Each process's program (its canonical path), by process id and start time (ids get reused).
-    programs: HashMap<(sysinfo::Pid, u64), Option<PathBuf>>,
+    /// Each process's program, by process id and start time (ids get reused).
+    programs: HashMap<(sysinfo::Pid, u64), Program>,
     refreshed: Option<Instant>,
 }
 
@@ -94,26 +169,85 @@ static RUNNING: LazyLock<Mutex<Running>> =
     LazyLock::new(|| Mutex::new(Running { sys: None, programs: HashMap::new(), refreshed: None }));
 
 impl Running {
-    fn programs(&mut self) -> Option<impl Iterator<Item = &PathBuf>> {
+    fn programs(&mut self) -> Option<impl Iterator<Item = &Program>> {
         use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
         if self.sys.is_none() {
             self.sys = Some(System::new().ok()?);
         }
         let sys = self.sys.as_mut()?;
         if self.refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
-            sys.refresh_processes_specifics(
-                ProcessesToUpdate::All,
-                true,
-                ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet),
-            );
+            // Linux also needs each program's command line and working folder (`runs_from`), read anew every time:
+            // Wine rewrites a program's command line to its Windows one just after starting it.
+            let linux = cfg!(target_os = "linux");
+            let mut kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
+            if linux {
+                kind = kind.with_cmd(UpdateKind::Always).with_cwd(UpdateKind::Always);
+            }
+            sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
             let live: HashMap<(sysinfo::Pid, u64), &sysinfo::Process> =
                 sys.processes().iter().map(|(pid, p)| ((*pid, p.start_time()), p)).collect();
             self.programs.retain(|key, _| live.contains_key(key));
             for (key, process) in live {
-                self.programs.entry(key).or_insert_with(|| process.exe().and_then(|exe| fs::canonicalize(exe).ok()));
+                let program = self.programs.entry(key).or_insert_with(|| Program {
+                    exe: process.exe().and_then(|exe| fs::canonicalize(exe).ok()),
+                    ..Program::default()
+                });
+                if linux {
+                    program.cmd = process.cmd().first().map(|word| word.to_string_lossy().into_owned());
+                    program.cwd = process.cwd().map(Path::to_path_buf);
+                }
             }
             self.refreshed = Some(Instant::now());
         }
-        Some(self.programs.values().flatten())
+        Some(self.programs.values())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A program run by Wine, as Linux shows it.
+    fn wine(cmd: &str) -> Program {
+        Program { exe: Some(PathBuf::from("/usr/bin/wine64-preloader")), cmd: Some(cmd.into()), cwd: None }
+    }
+
+    #[test]
+    fn a_wow_run_by_wine_is_told_by_its_windows_path() {
+        let retail = Path::new("/home/me/Games/battlenet/drive_c/Program Files (x86)/World of Warcraft/_retail_");
+        let classic = retail.with_file_name("_classic_");
+        let wow = wine(r"C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe");
+        assert!(runs_from(&wow, retail));
+        assert!(!runs_from(&wow, &classic));
+        // In any case, from any drive (Proton's Z: is the whole Linux tree), and below the flavour folder too.
+        assert!(runs_from(&wine(r"c:\program files (x86)\world of warcraft\_RETAIL_\WOW.EXE"), retail));
+        let z = r"Z:\home\me\Games\battlenet\drive_c\Program Files (x86)\World of Warcraft\_retail_\Wow.exe";
+        assert!(runs_from(&wine(z), retail));
+        assert!(runs_from(&wine(r"D:\World of Warcraft\_retail_\Utils\WowVoiceProxy.exe"), retail));
+        // Battle.net, Wine's own programs, and folders that only look alike are not the game.
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\Battle.net\Battle.net.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\windows\system32\services.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Wow.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\World of Warcraft\_retail_old\Wow.exe"), retail));
+        assert!(!runs_from(&wine("/usr/bin/wine64"), retail));
+    }
+
+    #[test]
+    fn a_program_started_by_name_alone_is_told_by_its_working_folder() {
+        let root = tempfile::tempdir().unwrap();
+        let retail = root.path().join("_retail_");
+        fs::create_dir_all(&retail).unwrap();
+        let real = fs::canonicalize(&retail).unwrap();
+        let wow = Program { exe: None, cmd: Some("Wow.exe".into()), cwd: Some(retail) };
+        assert!(runs_from(&wow, &real));
+        assert!(!runs_from(&Program { cwd: Some(root.path().to_path_buf()), ..wow }, &real));
+    }
+
+    #[test]
+    fn a_program_file_in_the_flavour_folder_is_the_game() {
+        let retail = Path::new("/Applications/World of Warcraft/_retail_");
+        let wow = Program { exe: Some(retail.join("World of Warcraft.app/Contents/MacOS/World of Warcraft")), ..Program::default() };
+        assert!(runs_from(&wow, retail));
+        assert!(!runs_from(&wow, &retail.with_file_name("_classic_")));
     }
 }

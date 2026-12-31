@@ -1,7 +1,7 @@
 //! Keeps a provider's sign-in (its refresh token) on this computer: in the OS keychain (Windows Credential
 //! Manager), or, when the app asks for it, in files only this user can read. macOS ties a Keychain item to the
 //! exact app build that made it, so without an Apple signature every update would ask for the login keychain
-//! password.
+//! password; a Linux desktop may have no keyring service at all.
 
 use anyhow::Result;
 use std::io::Write;

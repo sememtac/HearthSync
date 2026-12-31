@@ -199,3 +199,56 @@ mod platform {
         }
     }
 }
+
+/// Linux: notify-rust over D-Bus, a thread waiting for the answer as on the Mac. Desktops differ: GNOME and KDE
+/// show the buttons, others offer them from a menu (Omarchy's mako) or click only, and a notification server
+/// without actions gets a plain notification, the OK then given in the window. A reminder, it stays until
+/// answered; taken back by closing it, which ends the waiting thread.
+#[cfg(target_os = "linux")]
+mod platform {
+    use notify_rust::{Notification, Timeout};
+    use std::collections::HashMap;
+    use std::sync::{LazyLock, Mutex};
+    use tauri::AppHandle;
+
+    /// Each client's question, by its notification's id.
+    static SHOWN: LazyLock<Mutex<HashMap<String, u32>>> = LazyLock::new(Default::default);
+
+    pub fn show(app: &AppHandle, flavour: &str, title: &str, body: &str, button: &str, reply: impl Fn(Option<String>) + Send + 'static) {
+        withdraw(app, flavour);
+        let (flavour, title, body, button) = (flavour.to_string(), title.to_string(), body.to_string(), button.to_string());
+        std::thread::spawn(move || {
+            let actions = notify_rust::get_capabilities().is_ok_and(|caps| caps.iter().any(|c| c == "actions"));
+            let mut notification = Notification::new();
+            notification.appname("HearthSync").summary(&title).body(&body);
+            if actions {
+                // "default" is a click on the notification itself.
+                notification.action("default", "Open HearthSync").action(&button, &button).action("not-now", super::NOT_NOW);
+                notification.timeout(Timeout::Never);
+            }
+            let Ok(handle) = notification.show() else { return };
+            if !actions {
+                return;
+            }
+            let id = handle.id();
+            SHOWN.lock().unwrap().insert(flavour.clone(), id);
+            handle.wait_for_action(|action| match action {
+                "default" => reply(None),
+                chosen if chosen == button => reply(Some(chosen.to_string())),
+                _ => {}
+            });
+            let mut shown = SHOWN.lock().unwrap();
+            if shown.get(&flavour) == Some(&id) {
+                shown.remove(&flavour);
+            }
+        });
+    }
+
+    pub fn withdraw(_app: &AppHandle, flavour: &str) {
+        let Some(id) = SHOWN.lock().unwrap().remove(flavour) else { return };
+        // Closed through a notification shown in its place (the same id), which the waiting thread hears closed.
+        if let Ok(handle) = Notification::new().appname("HearthSync").id(id).show() {
+            handle.close();
+        }
+    }
+}

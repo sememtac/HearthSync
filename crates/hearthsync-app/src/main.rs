@@ -93,8 +93,9 @@ fn main() {
             let data_dir = hearthsync_config::remember_data_dir(&app.path().app_data_dir()?);
             // Held while the app runs, so the command line knows not to change the settings under it.
             app.manage(hearthsync_config::try_lock(&data_dir, hearthsync_config::APP_LOCK)?);
-            // An unsigned macOS app can't keep a Keychain item across updates without a password prompt.
-            if cfg!(target_os = "macos") {
+            // An unsigned macOS app can't keep a Keychain item across updates without a password prompt, and a Linux
+            // desktop may have no keyring at all (Hyprland, as on Omarchy, often doesn't).
+            if cfg!(any(target_os = "macos", target_os = "linux")) {
                 hearthsync_net::credentials::use_files_in(data_dir.clone());
             }
             let config_path = hearthsync_config::config_path(&data_dir);
@@ -127,7 +128,7 @@ fn main() {
                     &MenuItem::with_id(app, "quit", "Quit HearthSync", true, None::<&str>)?,
                 ],
             )?;
-            TrayIconBuilder::with_id("main")
+            let tray = TrayIconBuilder::with_id("main")
                 .icon(app.default_window_icon().cloned().expect("bundle icon"))
                 .tooltip("HearthSync")
                 .menu(&menu)
@@ -158,7 +159,15 @@ fn main() {
                         }
                     }
                 })
-                .build(app)?;
+                .build(app);
+            // A Linux desktop without a tray (GNOME without its AppIndicator extension, or no AppIndicator library)
+            // still runs HearthSync: starting it again from the app menu opens the window (single instance).
+            if let Err(e) = tray {
+                if !cfg!(target_os = "linux") {
+                    return Err(e.into());
+                }
+                eprintln!("No tray icon: {e}");
+            }
             app.manage(Tray { status, paused });
 
             let provider = make_provider(&config);

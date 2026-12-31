@@ -54,6 +54,12 @@ fn main() -> iced::Result {
                 corner_preference: window::settings::platform::CornerPreference::Round,
                 ..Default::default()
             },
+            // The name window rules go by (Hyprland's `class`), matching the app's .desktop entry.
+            #[cfg(target_os = "linux")]
+            platform_specific: window::settings::PlatformSpecific {
+                application_id: "HearthSync".into(),
+                ..Default::default()
+            },
             ..Default::default()
         })
         .run()

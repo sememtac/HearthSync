@@ -30,17 +30,25 @@ pub fn pad(top: f32, right: f32, bottom: f32, left: f32, border: f32) -> Padding
 }
 
 pub const MARCELLUS: Font = Font::with_name("Marcellus");
-/// Marcellus' titling 1 reads as I ("IO min ago"): digits come from Palatino.
+/// Marcellus' titling 1 reads as I ("IO min ago"): digits come from Palatino. Linux has neither Palatino nor the
+/// Windows fonts: DejaVu and Liberation (Arial's metrics), which nearly every distribution installs, stand in.
 #[cfg(target_os = "macos")]
 pub const DIGITS: Font = Font::with_name("Palatino");
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 pub const DIGITS: Font = Font::with_name("Palatino Linotype");
+#[cfg(target_os = "linux")]
+pub const DIGITS: Font = Font::with_name("DejaVu Serif");
 #[cfg(target_os = "macos")]
 pub const MONO: Font = Font::with_name("Menlo");
-#[cfg(not(target_os = "macos"))]
+#[cfg(target_os = "windows")]
 pub const MONO: Font = Font::with_name("Consolas");
+#[cfg(target_os = "linux")]
+pub const MONO: Font = Font::with_name("DejaVu Sans Mono");
+#[cfg(not(target_os = "linux"))]
 pub const ARIAL: Font = Font::with_name("Arial");
-pub const ARIAL_BOLD: Font = Font { weight: iced::font::Weight::Bold, ..Font::with_name("Arial") };
+#[cfg(target_os = "linux")]
+pub const ARIAL: Font = Font::with_name("Liberation Sans");
+pub const ARIAL_BOLD: Font = Font { weight: iced::font::Weight::Bold, ..ARIAL };
 
 pub const GOLD: Color = rgb(0xffd100);
 pub const WHITE: Color = rgb(0xffffff);

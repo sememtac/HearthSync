@@ -29,13 +29,15 @@ tauri-plugin-notification = "2.8.1"
 tauri-plugin-single-instance = "2.5.5"
 tauri-plugin-updater = "2.14.1"
 
-# Notifications with buttons (asking.rs): Windows toasts of its own; on macOS notify-rust (the library
-# tauri-plugin-notification uses), and the notification centre to take them back.
+# Notifications with buttons (asking.rs): Windows toasts of its own; on macOS and Linux notify-rust (the library
+# tauri-plugin-notification uses), with the Mac's notification centre to take them back.
 [target.'cfg(windows)'.dependencies]
 windows = { version = "0.62", features = ["Data_Xml_Dom", "Foundation", "UI_Notifications"] }
 
-[target.'cfg(target_os = "macos")'.dependencies]
+[target.'cfg(any(target_os = "macos", target_os = "linux"))'.dependencies]
 notify-rust = "4.19.1"
+
+[target.'cfg(target_os = "macos")'.dependencies]
 objc2-foundation = { version = "0.3.2", default-features = false, features = ["std", "NSArray", "NSEnumerator", "NSString", "NSUserNotification"] }
 
 [build-dependencies]

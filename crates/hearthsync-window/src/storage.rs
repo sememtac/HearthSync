@@ -76,9 +76,10 @@ pub fn section(app: &App) -> Element<'_, Message> {
     let Some(state) = &app.state else { return space().into() };
     let chosen = app.chosen_tile();
     // iCloud Drive has no API for Windows apps; its tile is the shared directory set to the iCloud Drive directory.
+    // Linux has no iCloud Drive at all.
     let mut tiles: Vec<(String, String)> = Vec::new();
     for p in &state.providers {
-        if p.id == "folder" {
+        if p.id == "folder" && !cfg!(target_os = "linux") {
             tiles.push(("icloud".into(), "iCloud Drive".into()));
         }
         tiles.push((p.id.clone(), p.name.clone()));
