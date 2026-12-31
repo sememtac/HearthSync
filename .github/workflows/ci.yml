@@ -15,6 +15,8 @@ jobs:
         # release.yml too: the Linux app built there runs on more distributions than one built on a newer Ubuntu.
         os: [windows-latest, macos-15-intel, ubuntu-22.04]
     runs-on: ${{ matrix.os }}
+    # A run takes 5 to 15 minutes; a stalled package mirror would otherwise hold the job for GitHub's 6 hours.
+    timeout-minutes: 45
     steps:
       # Third-party actions are pinned to commits: a moved tag can't change what runs.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -41,6 +43,19 @@ jobs:
             cp "target/debug/$program$ext" "crates/hearthsync-app/binaries/$program-$triple$ext"
           done
       - run: cargo test --workspace
+      # The window on Linux, without the app (replay mode): it starts, choosing its fonts from those installed,
+      # paints, takes its own picture and closes.
+      - if: runner.os == 'Linux'
+        run: |
+          command -v Xvfb > /dev/null || sudo apt-get install -y --no-install-recommends xvfb
+          dir="$RUNNER_TEMP/window"
+          mkdir -p "$dir"
+          printf 'wait 2000\nshot start\nclose\n' > "$dir/script.txt"
+          (Xvfb :97 -screen 0 1280x800x24 > /dev/null 2>&1 &)
+          sleep 2
+          DISPLAY=:97 HEARTHSYNC_WINDOW_TEST="$dir" timeout 120 target/debug/hearthsync-window
+          ls -l "$dir"
+          test -s "$dir/start.png"
       # WoW on Linux runs under Wine: a stand-in Wow.exe (a program that only waits), started by Wine from elsewhere
       # by its Windows path as Battle.net starts the game, must count as WoW running (tests/game.rs).
       - if: runner.os == 'Linux'
