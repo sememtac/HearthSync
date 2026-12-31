@@ -3,8 +3,8 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>HearthSync: sync WoW addons and settings between PC and Mac</title>
-  <meta name="description" content="Sync your World of Warcraft addons and their settings between Windows and Mac through your own Google Drive, OneDrive, Dropbox or iCloud Drive. Free and open source.">
+  <title>HearthSync: sync WoW addons and settings between PC, Mac and Linux</title>
+  <meta name="description" content="Sync your World of Warcraft addons and their settings between Windows, Mac and Linux through your own Google Drive, OneDrive, Dropbox or iCloud Drive. Free and open source.">
   <link rel="canonical" href="https://sememtac.github.io/HearthSync/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://sememtac.github.io/HearthSync/">
@@ -21,7 +21,7 @@
     "@context": "https://schema.org",
     "@type": "SoftwareApplication",
     "name": "HearthSync",
-    "description": "Sync your World of Warcraft addons and their settings between Windows and Mac through your own Google Drive, OneDrive, Dropbox or iCloud Drive. Free and open source.",
+    "description": "Sync your World of Warcraft addons and their settings between Windows, Mac and Linux through your own Google Drive, OneDrive, Dropbox or iCloud Drive. Free and open source.",
     "url": "https://sememtac.github.io/HearthSync/",
     "downloadUrl": "https://github.com/sememtac/HearthSync/releases/latest",
     "applicationCategory": "UtilitiesApplication",
@@ -205,12 +205,13 @@
     </details>
     <details>
       <summary>Can I use it on a PC and a Mac?</summary>
-      <p>Yes. HearthSync runs on Windows and macOS.</p>
+      <p>Yes. HearthSync runs on Windows and macOS, and on Linux in beta. Your computers can be any mix of them.</p>
     </details>
     <details>
       <summary>Does it work on Linux?</summary>
-      <p>Yes, in beta: with WoW run by Wine or Proton (through Lutris, Steam or Bottles), Omarchy and other Hyprland setups
-        included. iCloud Drive is not available on Linux.</p>
+      <p>Yes, in beta: with WoW run by Wine or Proton (through Lutris, Steam or Bottles), on any desktop. On Omarchy,
+        HearthSync finds WoW installed with <b>Install &gt; Gaming &gt; Battle.net</b> by itself. iCloud Drive is not
+        available on Linux.</p>
     </details>
     <details>
       <summary>Which WoW versions does it support?</summary>
@@ -255,14 +256,14 @@
       <div>
         <h3>Linux (beta)</h3>
         <ol>
-          <li>Make the <b>.AppImage</b> executable (<code>chmod +x</code>) and run it. If it does not start, install FUSE 2 (Arch and Omarchy: <code>fuse2</code>).</li>
+          <li>Make the <b>.AppImage</b> executable (<code>chmod +x</code>) and run it. If it does not start, install FUSE 2 (Arch: <code>sudo pacman -S fuse2</code>, Omarchy: <code>omarchy pkg add fuse2</code>).</li>
           <li>Choose your storage and sign in, check your game directory (inside the Wine folder's <b>drive_c</b>) and what to sync, then <b>Save</b>.</li>
-          <li>It lives in the tray. On Hyprland, a window rule for the class <b>HearthSync</b> floats its window.</li>
+          <li>It lives in the tray (on Omarchy, in the tray's drawer: hover its arrow). On Hyprland, a window rule for the class <b>HearthSync</b> floats its window.</li>
         </ol>
       </div>
     </div>
-    <p class="install-note">HearthSync is signed on Windows, and signed and notarized by Apple on macOS. In-app updates are
-      verified and installed automatically.</p>
+    <p class="install-note">HearthSync is signed on Windows, and signed and notarized by Apple on macOS. In-app updates, on Linux
+      too, are verified and installed automatically.</p>
   </dialog>
 
   <footer class="footer">

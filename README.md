@@ -51,8 +51,9 @@ desktop, Omarchy and other Hyprland setups included. Reports of what works and w
 
 1. Download the `.AppImage`, make it executable (`chmod +x HearthSync_*.AppImage`), and run it.
 2. Choose your storage and sign in, check the game directory and what to sync, then **Save**. HearthSync looks
-   for WoW in the usual Wine, Lutris, Steam and Bottles places (and the prefixes named in Lutris' game settings);
-   otherwise choose the `World of Warcraft` directory inside the Wine folder's `drive_c`.
+   for WoW in the usual Wine, Lutris, Steam and Bottles places (and the prefixes named in Lutris' game settings),
+   Omarchy's own Battle.net install in `~/Games/battlenet` included; otherwise choose the `World of Warcraft`
+   directory inside the Wine folder's `drive_c`.
 
 Updates install on their own: the AppImage replaces itself. Good to know:
 
@@ -65,17 +66,20 @@ Updates install on their own: the AppImage replaces itself. Good to know:
 - Linux tells apart names that differ only in upper and lower case (`SavedVariables` and `savedvariables`);
   Windows, most Macs and WoW under Wine take them for one. Where two such names meet, in your files or in a
   download, HearthSync stops and names them: keep only one.
-- If the AppImage does not start, the system may lack FUSE 2 (on Arch and Omarchy: `sudo pacman -S fuse2`).
+- If the AppImage does not start, the system may lack FUSE 2 (on Arch: `sudo pacman -S fuse2`; on Omarchy:
+  `omarchy pkg add fuse2`, or start it with `--appimage-extract-and-run`).
 - iCloud Drive is not available on Linux.
-- Where notifications show no buttons (Omarchy's mako, for one), clicking the notification opens HearthSync to
+- Where notifications show no buttons, clicking the notification opens HearthSync to
   approve an upload or download there. Some desktops' notifications cannot be clicked at all: then open HearthSync
   yourself.
 - **Choose…** opens the desktop's file chooser through its portal (xdg-desktop-portal with a GTK, GNOME or KDE
   backend; Hyprland's own portal has no file chooser).
-- GNOME shows tray icons only with an AppIndicator extension. Without a tray, start HearthSync again from the
-  app menu to open its window.
+- GNOME shows tray icons only with an AppIndicator extension. On Omarchy, the icon starts in the tray's drawer:
+  hover its arrow to see it, and right-click the arrow to pin it. Without a tray, run HearthSync again to open its
+  window.
 - Hyprland tiles new windows. To float HearthSync's window, add a window rule for the class `HearthSync`, for
-  example `windowrule = float, class:^(HearthSync)$` (the syntax depends on the Hyprland version).
+  example `windowrule = float, class:^(HearthSync)$` (the syntax depends on the Hyprland version). Omarchy's
+  configuration is in Lua: add `o.window("HearthSync", { float = true })` to `~/.config/hypr/hyprland.lua`.
 - If HearthSync does not start with the session, add the AppImage to the session's autostart (on Hyprland, an
   `exec-once` line).
 
