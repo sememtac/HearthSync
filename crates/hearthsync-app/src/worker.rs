@@ -430,14 +430,13 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
     let title = format!("HearthSync: {label}");
     let mut running = false;
     let mut last_idle: Option<Instant> = None;
-    // The user OK'd the upload or download waiting for it.
-    let mut approved = false;
     let mut sizes = Sizes::default();
-    // The question asked about it (what waits and what it changes), and its number (`QUESTIONS`): an OK counts only for
-    // the one open.
+    // The question asked about the upload or download waiting for the user's OK (what waits and what it changes), and
+    // its number (`QUESTIONS`): an OK counts only for the one open.
     let mut announced_pending: Option<(Action, Vec<String>)> = None;
     let mut open: Option<u64> = None;
-    let mut asking: Option<Action> = None;
+    // The question the user OK'd.
+    let mut approved: Option<(Action, Vec<String>)> = None;
     let mut seen_claim: Option<i64> = None;
     // Whether the backup suggestion has already opened the window this run.
     let mut suggested = false;
@@ -479,7 +478,11 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             force = true;
             match msg {
                 Msg::SyncNow => {}
-                Msg::Approve(_, question) => approved |= open == Some(question),
+                Msg::Approve(_, question) => {
+                    if open == Some(question) {
+                        approved = announced_pending.clone();
+                    }
+                }
                 Msg::Job(kind, _) => job = Some(kind),
             }
         }
@@ -513,14 +516,14 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
             progress: Some(progress_reporter(shared.clone(), ui.clone(), name.clone(), label.clone())),
             gc_grace: GC_GRACE,
         };
-        // The OK is for the action its question asked about: not another one waiting in its place.
-        let approved_action = if approved { asking.clone() } else { None };
-        let ok = |action: &Action| approved_action.as_ref() == Some(action);
-        let allow = |action: &Action| match action {
-            Action::Upload => ok(action) || !config.ask_before_upload,
+        // The OK is for what its question asked about: the same action (from the same computer, of the same files) with
+        // the same changes, not another or a bigger one waiting in its place.
+        let ok = |action: &Action, changes: &[String]| approved.as_ref().is_some_and(|(a, c)| a == action && c == changes);
+        let allow = |action: &Action, changes: &[String]| match action {
+            Action::Upload => ok(action, changes) || !config.ask_before_upload,
             // The settings guard: only the user's own OK, whatever the "ask before" settings.
-            Action::UploadSmaller { .. } => ok(action),
-            Action::Download { .. } => ok(action) || !config.ask_before_download,
+            Action::UploadSmaller { .. } => ok(action, changes),
+            Action::Download { .. } => ok(action, changes) || !config.ask_before_download,
         };
 
         if let Some(kind) = job.take() {
@@ -668,10 +671,9 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                 announced_error = None;
                 busy_since = None;
                 wait = None;
-                // An OK given lasts through a wait (another computer playing, say) for the action it was given for.
+                // An OK given lasts through a wait (another computer playing, say) for the question it was given for.
                 if !matches!(outcome, Outcome::Pending { .. } | Outcome::Waiting { .. }) {
-                    approved = false;
-                    asking = None;
+                    approved = None;
                 }
                 if !matches!(outcome, Outcome::Pending { .. }) && announced_pending.take().is_some() {
                     open = None;
@@ -718,8 +720,8 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                         let (body, text, what) = match &action {
                             Action::Upload => (format!("Ready to upload.{changes_line}"), "Upload waiting for your OK".to_string(), Ask::Upload),
                             Action::Download { from } => (
-                                format!("{from} has newer settings.{changes_line}"),
-                                format!("Newer settings from {from} waiting for your OK"),
+                                format!("{} has newer settings.{changes_line}", from.name),
+                                format!("Newer settings from {} waiting for your OK", from.name),
                                 Ask::Download,
                             ),
                             Action::UploadSmaller { files, previous } => (
@@ -733,8 +735,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                         let question = (action.clone(), status.pending_changes.clone());
                         let new = announced_pending.as_ref() != Some(&question);
                         if new {
-                            approved = false;
-                            asking = Some(action.clone());
+                            approved = None;
                         }
                         status.pending_upload = action == Action::Upload;
                         status.pending_smaller = match &action {
@@ -742,7 +743,7 @@ fn client<U: Ui>(name: String, shared: Arc<Shared>, ui: Arc<U>, rx: Receiver<Msg
                             _ => None,
                         };
                         status.pending_download = match action {
-                            Action::Download { from } => Some(from),
+                            Action::Download { from } => Some(from.name),
                             _ => None,
                         };
                         if new {

@@ -631,8 +631,9 @@ type Listings = HashMap<PathBuf, HashMap<String, Vec<String>>>;
 /// (`interface/addons` where the piece goes in `Interface/AddOns`), with the name it should have: on its own, or
 /// beside one spelled right (an addon folder left out for that, `game::addon_folders`). Linux tells them apart, so
 /// writing would put a second one beside it, or replace the one left alone, while the game, under Wine, sees one. A
-/// disk that ignores case (Windows, most Macs) finds the one there by either name: no twin. A folder that can't be
-/// listed in full is an error, as a twin there can't be ruled out.
+/// disk that ignores case (Windows, most Macs) lists one name and finds it by either spelling: no twin. Two names
+/// listed are two, even as links to one file. A folder that can't be listed in full is an error, as a twin there
+/// can't be ruled out.
 fn case_twin(flavour_dir: &Path, rel: &str, listings: &mut Listings) -> Result<Option<(PathBuf, String)>> {
     let mut path = flavour_dir.to_path_buf();
     for part in rel.split('/') {
@@ -654,7 +655,11 @@ fn case_twin(flavour_dir: &Path, rel: &str, listings: &mut Listings) -> Result<O
         };
         let alike = names.get(&part.to_lowercase()).map(Vec::as_slice).unwrap_or_default();
         let exact = path.join(part);
-        if let Some(twin) = alike.iter().find(|name| *name != part && !same_file(&path.join(name), &exact)) {
+        let twin = match alike {
+            [one] => Some(one).filter(|name| *name != part && !same_file(&path.join(name), &exact)),
+            _ => alike.iter().find(|name| *name != part),
+        };
+        if let Some(twin) = twin {
             return Ok(Some((path.join(twin), part.to_string())));
         }
         // Not there as spelled: nothing below it is either.
@@ -682,7 +687,8 @@ fn same_file(_: &Path, _: &Path) -> bool {
     true
 }
 
-/// A download stopped before changing anything, as WoW started during it (`apply`).
+/// A download stopped as WoW started during it (`apply`): before changing anything, or for settings between two files
+/// (the backup holds what the ones written replaced).
 #[derive(Debug)]
 pub struct GameStarted;
 
@@ -694,10 +700,10 @@ impl std::fmt::Display for GameStarted {
 
 impl std::error::Error for GameStarted {}
 
-/// Nothing is changed while WoW runs: checked again just before the first change, as it may have started during the
-/// download or the backup.
+/// Nothing is changed while WoW runs: checked again, by the programs running this instant, just before a change, as
+/// it may have started during the download or the backup.
 fn game_closed(flavour_dir: &Path) -> Result<()> {
-    if crate::game::wow_running(flavour_dir) {
+    if crate::game::wow_running_now(flavour_dir) {
         return Err(GameStarted.into());
     }
     Ok(())
@@ -787,6 +793,11 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             if through_link {
                 continue;
             }
+            // WoW started while the files go in: the rest wait. By the list of programs read at most a second ago,
+            // not one read afresh for every file.
+            if crate::game::wow_running(flavour_dir) {
+                return Err(GameStarted.into());
+            }
             let dest = dir_of(flavour_dir, &rel);
             let folder = dest.parent().unwrap();
             fs::create_dir_all(folder)?;
@@ -805,7 +816,11 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     let name = dir.file_name().context("addon directory has no name")?.to_string_lossy().into_owned();
     let staging = parent.join(format!(".hearthsync-new-{name}"));
     let old = parent.join(format!(".hearthsync-old-{name}"));
-    recover_swap(&dir, &old)?;
+    // Finishing a swap a crash interrupted changes the addon's folder too.
+    if old.is_dir() {
+        game_closed(flavour_dir).map_err(stopped)?;
+        recover_swap(&dir, &old)?;
+    }
     let _ = fs::remove_dir_all(&staging);
     let mut unpack_all = || -> Result<()> {
         for (i, rel) in &entries {
@@ -1015,6 +1030,15 @@ mod tests {
             assert_eq!(fs::read_to_string(game.join(mine)).unwrap(), "mine");
             assert!(!game.join(rel).exists(), "{mine}: a second file was made");
         }
+        // Two names linked to one file are two names all the same.
+        let game = tmp.path().join("game-linked");
+        let mine = game.join("WTF/Account/ME/SavedVariables/addon.lua");
+        fs::create_dir_all(mine.parent().unwrap()).unwrap();
+        fs::write(&mine, "mine").unwrap();
+        fs::hard_link(&mine, game.join(rel)).unwrap();
+        let err = apply(&piece, &game, SETTINGS, &tmp.path().join("backup.zip")).unwrap_err();
+        assert!(err.to_string().contains("Keep only one of them"), "{err}");
+        assert_eq!(fs::read_to_string(game.join(rel)).unwrap(), "mine");
     }
 
     /// A folder on the way that can't be listed might hold a twin: the download stops rather than take it for empty.

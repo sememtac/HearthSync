@@ -416,11 +416,16 @@ impl Marker {
 #[derive(Debug, PartialEq, Clone)]
 pub enum Action {
     Upload,
-    Download { from: String },
+    /// The newest sync, from this computer (by its id: two can bear one name).
+    Download { from: Machine },
     /// An upload whose settings are much smaller than the last upload's (see the settings guard): it goes
     /// ahead only when the user says so, whatever the "ask before uploading" setting.
     UploadSmaller { files: usize, previous: usize },
 }
+
+/// Whether an upload or download may go ahead, asked with what it would change (the pieces' names): the same action
+/// and changes an `Outcome::Pending` puts to the user when it may not.
+type Allow<'a> = &'a dyn Fn(&Action, &[String]) -> bool;
 
 #[derive(Debug, PartialEq)]
 pub enum Outcome {
@@ -917,11 +922,11 @@ impl<R: Remote> Engine<R> {
 
     /// WoW exited here: upload the session, as the head if this machine still holds the claim.
     pub fn exit(&self) -> Result<Outcome> {
-        self.exit_with(&|_| true)
+        self.exit_with(&|_, _| true)
     }
 
     /// `exit`, asking `allow` before the settings guard lets a much smaller upload replace the head.
-    fn exit_with(&self, allow: &dyn Fn(&Action) -> bool) -> Result<Outcome> {
+    fn exit_with(&self, allow: Allow) -> Result<Outcome> {
         if game::wow_running(&self.flavour_dir) {
             bail!("WoW is still running");
         }
@@ -931,8 +936,9 @@ impl<R: Remote> Engine<R> {
         let local = self.local()?;
         let holder = head.claim.clone().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
         if holder.is_none() {
-            if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a)) {
-                return Ok(Outcome::Pending { action, changes: vec![piece_name(SETTINGS)] });
+            let settings = vec![piece_name(SETTINGS)];
+            if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a, &settings)) {
+                return Ok(Outcome::Pending { action, changes: settings });
             }
         }
         marker.note_deletions(&local, |key| self.syncs(key));
@@ -1000,23 +1006,23 @@ impl<R: Remote> Engine<R> {
     /// Run while WoW is closed: finish an interrupted upload, pull another machine's newer settings, or
     /// upload a session the app didn't see start.
     pub fn idle(&self) -> Result<Outcome> {
-        self.idle_with(|_| true)
+        self.idle_with(|_, _| true)
     }
 
-    /// Like `idle`, but every upload or download first asks `allow`; when it says no, nothing changes and
-    /// the outcome is `Pending`.
-    pub fn idle_with(&self, allow: impl Fn(&Action) -> bool) -> Result<Outcome> {
+    /// Like `idle`, but every upload or download first asks `allow`, with what it would change (the pieces' names);
+    /// when it says no, nothing changes and the outcome is `Pending` with that action and those changes.
+    pub fn idle_with(&self, allow: impl Fn(&Action, &[String]) -> bool) -> Result<Outcome> {
         self.check(&allow, true)
     }
 
     /// What `idle` would do, changing nothing: an upload or download comes back `Pending` with what it would
     /// change.
     pub fn preview(&self) -> Result<Outcome> {
-        self.check(&|_| false, false)
+        self.check(&|_, _| false, false)
     }
 
     /// `idle_with`; `repair` lets it put back an overwritten upload (`preview` doesn't).
-    fn check(&self, allow: &dyn Fn(&Action) -> bool, repair: bool) -> Result<Outcome> {
+    fn check(&self, allow: Allow<'_>, repair: bool) -> Result<Outcome> {
         if game::wow_running(&self.flavour_dir) {
             return Ok(Outcome::Waiting { reason: "WoW is running".into() });
         }
@@ -1031,11 +1037,13 @@ impl<R: Remote> Engine<R> {
                 if repair {
                     self.drop_session(&mut marker)?;
                 }
-            } else if allow(&Action::Upload) {
-                return self.exit_with(allow);
             } else {
                 let head = self.remote.head(&self.flavour)?;
-                return pending(Action::Upload, self.upload_changes(&self.local()?, &marker, &head));
+                let changes = self.upload_changes(&self.local()?, &marker, &head);
+                if allow(&Action::Upload, &changes) {
+                    return self.exit_with(allow);
+                }
+                return pending(Action::Upload, changes);
             }
         }
         let mut head = self.remote.head(&self.flavour)?;
@@ -1058,13 +1066,12 @@ impl<R: Remote> Engine<R> {
             if !self.options.upload {
                 return Ok(Outcome::Waiting { reason: "nothing uploaded yet. This computer only downloads".into() });
             }
-            if allow(&Action::Upload) {
-                return self.upload_unseen_session(allow);
-            }
-            return pending(Action::Upload, local.keys().map(|k| piece_name(k)).collect());
+            return self.upload_or_ask(allow, local.keys().map(|k| piece_name(k)).collect());
         };
         let remote_changed = marker.remote_hash.as_deref() != Some(remote.hash.as_str());
-        let download = Action::Download { from: remote.machine.name.clone() };
+        let download = Action::Download { from: remote.machine.clone() };
+        let to_download: Vec<String> =
+            if remote_changed { self.pull_todo(remote, &local, &marker).iter().map(|(k, _)| piece_name(k)).collect() } else { Vec::new() };
         match (local_changed, remote_changed) {
             // Up to date: the storage still holds what the latest sync needs, or gets it back from here.
             (false, false) => {
@@ -1075,21 +1082,16 @@ impl<R: Remote> Engine<R> {
             (true, false) if !self.options.upload => Ok(Outcome::DownloadOnly { playing: false }),
             (true, false) => match open_elsewhere {
                 Some(c) => waiting(c),
-                None if allow(&Action::Upload) => self.upload_unseen_session(allow),
-                None => pending(Action::Upload, self.upload_changes(&local, &marker, &head)),
+                None => self.upload_or_ask(allow, self.upload_changes(&local, &marker, &head)),
             },
             // This computer only uploads: newer changes from elsewhere aren't taken, and its own replace them
             // (the session's upload keeps theirs as a spare copy).
             (false, true) if !self.options.download => Ok(Outcome::UploadOnly { from: remote.machine.name.clone() }),
             (true, true) if !self.options.download => match open_elsewhere {
                 Some(c) => waiting(c),
-                None if allow(&Action::Upload) => self.upload_unseen_session(allow),
-                None => pending(Action::Upload, self.upload_changes(&local, &marker, &head)),
+                None => self.upload_or_ask(allow, self.upload_changes(&local, &marker, &head)),
             },
-            (_, true) if !allow(&download) => {
-                let changes = self.pull_todo(remote, &local, &marker).iter().map(|(k, _)| piece_name(k)).collect();
-                pending(download, changes)
-            }
+            (_, true) if !allow(&download, &to_download) => pending(download, to_download),
             // A local session the app missed collides with a claimed one elsewhere: the claimed session
             // wins; the local pieces go up as a superseded copy and into the backup before the pull. A
             // machine that has nothing yet (a fresh install) just pulls, and so does one that only downloads
@@ -1375,7 +1377,7 @@ impl<R: Remote> Engine<R> {
         }
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
-        self.upload_unseen_session(&|_| true)?;
+        self.upload_unseen_session(&|_, _| true)?;
         Ok(())
     }
 
@@ -1406,7 +1408,7 @@ impl<R: Remote> Engine<R> {
         let _ = fs::remove_dir(&saved);
         self.prune_backups(None);
         // Going back to a version is the user's own choice, so the settings guard doesn't ask again.
-        self.upload_unseen_session(&|_| true)?;
+        self.upload_unseen_session(&|_, _| true)?;
         Ok(())
     }
 
@@ -1436,11 +1438,21 @@ impl<R: Remote> Engine<R> {
         self.pull(&head, &local, &marker)
     }
 
-    fn upload_unseen_session(&self, allow: &dyn Fn(&Action) -> bool) -> Result<Outcome> {
+    /// Uploads this computer's changes when `allow` lets it, asked with them (`changes`); otherwise the outcome is
+    /// `Pending` with them.
+    fn upload_or_ask(&self, allow: Allow<'_>, changes: Vec<String>) -> Result<Outcome> {
+        if allow(&Action::Upload, &changes) {
+            return self.upload_unseen_session(allow);
+        }
+        Ok(Outcome::Pending { action: Action::Upload, changes })
+    }
+
+    fn upload_unseen_session(&self, allow: Allow<'_>) -> Result<Outcome> {
         let mut head = self.remote.head(&self.flavour)?;
         // Ask before claiming, so a held upload doesn't leave the others thinking this computer plays.
-        if let Some(action) = self.shrinking(&self.local()?, &head)?.filter(|a| !allow(a)) {
-            return Ok(Outcome::Pending { action, changes: vec![piece_name(SETTINGS)] });
+        let settings = vec![piece_name(SETTINGS)];
+        if let Some(action) = self.shrinking(&self.local()?, &head)?.filter(|a| !allow(a, &settings)) {
+            return Ok(Outcome::Pending { action, changes: settings });
         }
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });

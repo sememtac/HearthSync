@@ -124,6 +124,16 @@ pub fn addon_folders(flavour_dir: &Path) -> Result<Vec<String>> {
 /// Whether a WoW client from this flavour folder is running. The game only writes SavedVariables when the
 /// player logs out or exits, so nothing is read or replaced while it runs.
 pub fn wow_running(flavour_dir: &Path) -> bool {
+    running_from(flavour_dir, false)
+}
+
+/// `wow_running` by the programs running this instant, not the list read up to a second ago: for just before a
+/// download changes something, when the game may have started a moment earlier.
+pub fn wow_running_now(flavour_dir: &Path) -> bool {
+    running_from(flavour_dir, true)
+}
+
+fn running_from(flavour_dir: &Path, now: bool) -> bool {
     // Waiting is safe, overwriting isn't: when not every program can be seen, the game may be among the unseen.
     #[cfg(target_os = "linux")]
     if !*SEES_EVERY_PROGRAM {
@@ -131,6 +141,9 @@ pub fn wow_running(flavour_dir: &Path) -> bool {
     }
     let real = fs::canonicalize(flavour_dir).unwrap_or_else(|_| flavour_dir.to_path_buf());
     let mut running = RUNNING.lock().unwrap_or_else(|e| e.into_inner());
+    if now {
+        running.refreshed = None;
+    }
     // The same when the list of programs can't be read.
     let Some(mut programs) = running.programs() else { return true };
     programs.any(|program| runs_from(program, &real) || runs_from(program, flavour_dir))

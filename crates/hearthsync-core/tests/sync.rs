@@ -229,13 +229,55 @@ fn nothing_happens_until_the_action_is_allowed() {
     write(&mac.flavour_dir, SV, "x = 2");
     // A held action says what it would change.
     let changes = vec!["settings".to_string()];
-    assert_eq!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload, changes: changes.clone() });
-    assert_eq!(mac.idle_with(|_| true).unwrap(), Outcome::Uploaded { pieces: 1 });
+    assert_eq!(mac.idle_with(|_, _| false).unwrap(), Outcome::Pending { action: Action::Upload, changes: changes.clone() });
+    assert_eq!(mac.idle_with(|_, _| true).unwrap(), Outcome::Uploaded { pieces: 1 });
 
-    let pending = Outcome::Pending { action: Action::Download { from: "Mac".into() }, changes };
-    assert_eq!(pc.idle_with(|a| *a == Action::Upload).unwrap(), pending);
+    let pending = Outcome::Pending { action: Action::Download { from: mac.me.clone() }, changes };
+    assert_eq!(pc.idle_with(|a, _| *a == Action::Upload).unwrap(), pending);
     assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "untouched while pending");
     assert_eq!(pc.idle().unwrap(), Outcome::Pulled { from: "Mac".into(), pieces: 1 });
+}
+
+#[test]
+fn an_ok_to_upload_covers_only_the_changes_it_was_asked_about() {
+    use hearthsync_core::sync::Action;
+    let w = World::new();
+    let (_, mac) = synced_pair(&w);
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    let Outcome::Pending { action, changes } = mac.idle_with(|_, _| false).unwrap() else { panic!("not held") };
+    assert_eq!(changes, ["settings"]);
+    let ok = |a: &Action, c: &[String]| *a == action && c == changes.as_slice();
+    // Before the OK is acted on, an addon changes too: the bigger upload is asked about anew.
+    write(&mac.flavour_dir, TOC, "## Title: Changed");
+    let held = mac.idle_with(ok).unwrap();
+    assert_eq!(held, Outcome::Pending { action: Action::Upload, changes: vec!["MyAddon".into(), "settings".into()] });
+    // Back to what was asked about, it goes.
+    write(&mac.flavour_dir, TOC, "## Title: Mine");
+    assert_eq!(mac.idle_with(ok).unwrap(), Outcome::Uploaded { pieces: 1 });
+}
+
+#[test]
+fn an_ok_to_download_covers_only_the_computer_it_was_asked_about() {
+    use hearthsync_core::sync::Action;
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    // Another computer bearing the same name.
+    let mut twin = w.machine("Laptop");
+    twin.me.name = "Mac".into();
+    twin.idle().unwrap();
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, SV, "x = 2");
+    mac.exit().unwrap();
+    let Outcome::Pending { action, changes } = pc.idle_with(|_, _| false).unwrap() else { panic!("not held") };
+    assert_eq!(action, Action::Download { from: mac.me.clone() });
+    let ok = |a: &Action, c: &[String]| *a == action && c == changes.as_slice();
+    // Before the OK is acted on, the other "Mac" uploads in turn, changing the same files.
+    twin.launch().unwrap();
+    write(&twin.flavour_dir, SV, "x = 3");
+    twin.exit().unwrap();
+    assert_eq!(pc.idle_with(ok).unwrap(), Outcome::Pending { action: Action::Download { from: twin.me.clone() }, changes });
+    assert_eq!(read(&pc.flavour_dir, SV).as_deref(), Some("x = 1"), "nothing came down on the other's OK");
 }
 
 #[test]
@@ -543,7 +585,7 @@ fn turning_upload_off_drops_a_waiting_session_and_lets_the_others_go_on() {
     mac.launch().unwrap();
     write(&mac.flavour_dir, SV, "x = mac");
     // The session waits for an OK ("Ask before uploading"); then upload is turned off.
-    assert!(matches!(mac.idle_with(|_| false).unwrap(), Outcome::Pending { action: Action::Upload, .. }));
+    assert!(matches!(mac.idle_with(|_, _| false).unwrap(), Outcome::Pending { action: Action::Upload, .. }));
     let mac = download_only(&w, "Mac");
     mac.preview().unwrap();
     assert!(mac.marker().unwrap().session_start.is_some(), "a dry run changes nothing");
@@ -651,14 +693,14 @@ fn much_smaller_settings_wait_for_the_user() {
     let w = World::new();
     let (pc, mac) = rich_pair(&w);
     reset_and_play(&mac);
-    let ask = |a: &Action| !matches!(a, Action::UploadSmaller { .. });
+    let ask = |a: &Action, _: &[String]| !matches!(a, Action::UploadSmaller { .. });
     let Outcome::Pending { action, .. } = mac.idle_with(ask).unwrap() else { panic!("not held") };
     assert_eq!(action, Action::UploadSmaller { files: 1, previous: 30 });
     // Nothing replaced the PC's settings meanwhile.
     pc.idle().unwrap();
     assert!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").is_some());
     // "Upload anyway": the reset reaches the other computers.
-    assert!(matches!(mac.idle_with(|_| true).unwrap(), Outcome::Uploaded { .. }));
+    assert!(matches!(mac.idle_with(|_, _| true).unwrap(), Outcome::Uploaded { .. }));
     pc.idle().unwrap();
     assert_eq!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Fresh.lua").as_deref(), Some("x = fresh"));
 }
@@ -668,7 +710,7 @@ fn download_instead_brings_the_settings_back_and_keeps_the_session() {
     let w = World::new();
     let (pc, mac) = rich_pair(&w);
     reset_and_play(&mac);
-    let ask = |a: &Action| !matches!(a, Action::UploadSmaller { .. });
+    let ask = |a: &Action, _: &[String]| !matches!(a, Action::UploadSmaller { .. });
     assert!(matches!(mac.idle_with(ask).unwrap(), Outcome::Pending { .. }));
     assert!(matches!(mac.keep_remote().unwrap(), Outcome::Pulled { .. }));
     assert_eq!(read(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").as_deref(), Some("x = 1"));

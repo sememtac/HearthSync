@@ -99,6 +99,59 @@ fn a_download_changes_nothing_once_wow_has_started() {
     }
 }
 
+/// The look just before a change reads the programs running then, not the list read a moment before (at most a second
+/// old): a WoW started since is seen.
+#[test]
+fn a_download_sees_wow_started_since_the_last_look() {
+    let root = tempfile::tempdir().unwrap();
+    let retail = root.path().join("drive_c/Games/Third WoW/_retail_");
+    let theirs = root.path().join("theirs");
+    let sv = "WTF/Account/ME/SavedVariables/Foo.lua";
+    for (dir, text) in [(&retail, "mine"), (&theirs, "theirs")] {
+        std::fs::create_dir_all(dir.join(sv).parent().unwrap()).unwrap();
+        std::fs::write(dir.join(sv), text).unwrap();
+    }
+    let piece = root.path().join("settings.zip");
+    pieces::build(&theirs, pieces::SETTINGS, &piece).unwrap();
+    assert!(!game::wow_running_now(&retail));
+    let looked = Instant::now();
+    let mut wow = Command::new("sleep").arg0(r"C:\Games\Third WoW\_retail_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
+    let applied = pieces::apply(&piece, &retail, pieces::SETTINGS, &root.path().join("backup.zip"));
+    let took = looked.elapsed();
+    wow.kill().unwrap();
+    wow.wait().unwrap();
+    assert!(took < Duration::from_secs(1), "took {took:?}: the list would have been read again anyway");
+    let err = applied.unwrap_err();
+    assert!(err.is::<pieces::GameStarted>(), "{err:#}");
+    assert_eq!(std::fs::read_to_string(retail.join(sv)).unwrap(), "mine");
+}
+
+/// A swap a crash interrupted (the old folder moved aside, the new one not in place yet) isn't finished while WoW runs.
+#[test]
+fn an_interrupted_swap_is_left_while_wow_runs() {
+    let root = tempfile::tempdir().unwrap();
+    let retail = root.path().join("drive_c/Games/Fourth WoW/_retail_");
+    let aside = retail.join("Interface/AddOns/.hearthsync-old-Foo");
+    std::fs::create_dir_all(&aside).unwrap();
+    std::fs::write(aside.join("Foo.lua"), "mine").unwrap();
+    let theirs = root.path().join("theirs");
+    std::fs::create_dir_all(theirs.join("Interface/AddOns/Foo")).unwrap();
+    std::fs::write(theirs.join("Interface/AddOns/Foo/Foo.lua"), "theirs").unwrap();
+    let key = pieces::addon_key("Foo");
+    let piece = root.path().join("foo.zip");
+    pieces::build(&theirs, &key, &piece).unwrap();
+    let mut wow = Command::new("sleep").arg0(r"C:\Games\Fourth WoW\_retail_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
+    let running = settles(&retail, true);
+    let applied = pieces::apply(&piece, &retail, &key, &root.path().join("backup.zip"));
+    wow.kill().unwrap();
+    wow.wait().unwrap();
+    assert!(running, "the stand-in WoW did not count as running");
+    let err = applied.unwrap_err();
+    assert!(err.is::<pieces::GameStarted>(), "{err:#}");
+    assert_eq!(std::fs::read_to_string(aside.join("Foo.lua")).unwrap(), "mine");
+    assert!(!retail.join("Interface/AddOns/Foo").exists());
+}
+
 #[test]
 fn of_two_addon_folders_named_alike_but_for_case_only_the_first_is_an_addon() {
     let root = tempfile::tempdir().unwrap();

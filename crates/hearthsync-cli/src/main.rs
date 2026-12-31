@@ -401,7 +401,7 @@ fn outcome(label: &str, o: &Outcome) -> (String, Value, bool) {
         ),
         Outcome::Pending { action, changes } => {
             let what = match action {
-                Action::Download { from } => format!("a download from {from}"),
+                Action::Download { from } => format!("a download from {}", from.name),
                 _ => "an upload".to_string(),
             };
             let what = if changes.is_empty() { what } else { format!("{what} ({})", changes.join(", ")) };
@@ -419,7 +419,7 @@ fn preview(app: &App, client: Option<&str>) -> Res<Value> {
         let (text, value) = match app.engine(&*remote, &flavour)?.preview().with_context(|| format!("checking {label}"))? {
             Outcome::Pending { action, changes } => {
                 let (what, result) = match &action {
-                    Action::Download { from } => (format!("would download from {from}"), "would-download"),
+                    Action::Download { from } => (format!("would download from {}", from.name), "would-download"),
                     Action::UploadSmaller { .. } => ("would ask first (its settings shrank a lot), then upload".to_string(), "would-ask"),
                     Action::Upload => ("would upload".to_string(), "would-upload"),
                 };
@@ -505,7 +505,7 @@ fn sync(app: &App, client: Option<&str>, yes: bool) -> Res<Value> {
     for flavour in app.clients(client)? {
         let label = flavour_label(&flavour);
         let engine = app.engine(&*remote, &flavour)?;
-        let allow = |action: &Action| match action {
+        let allow = |action: &Action, _: &[String]| match action {
             Action::Upload => yes || !app.config.ask_before_upload,
             Action::Download { .. } => yes || !app.config.ask_before_download,
             // The settings guard: only an explicit --yes.
