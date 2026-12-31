@@ -1,8 +1,8 @@
 # HearthSync
 
-Keeps World of Warcraft settings and addons in step between your computers, Windows and macOS, via your own
-storage: Google Drive, OneDrive, Dropbox, iCloud Drive, or a shared directory (a network share, a NAS, or a
-directory a sync program keeps in step).
+Keeps World of Warcraft settings and addons in step between your computers, Windows, macOS and Linux (beta), via
+your own storage: Google Drive, OneDrive, Dropbox, iCloud Drive, or a shared directory (a network share, a NAS, or
+a directory a sync program keeps in step).
 
 **[Download](https://github.com/sememtac/HearthSync/releases/latest)** ·
 [Website](https://sememtac.github.io/HearthSync/) · [Privacy policy](https://sememtac.github.io/HearthSync/privacy.html) ·
@@ -23,7 +23,7 @@ directory a sync program keeps in step).
 
 ## Using it
 
-HearthSync lives in the tray (Windows) or the menu bar (macOS). The first time it opens its settings
+HearthSync lives in the tray (Windows and Linux) or the menu bar (macOS). The first time it opens its settings
 window: choose the storage and sign in, check the World of Warcraft folder and what to sync, and that's it. It runs
 when the computer starts, claims the settings when WoW starts, uploads them when WoW exits, and downloads another
 computer's newer settings while the game is closed.
@@ -43,6 +43,29 @@ workflow; the certificate and the notarization key are secrets of its release en
 2. Open HearthSync. macOS asks whether to open an app downloaded from the internet; click **Open**.
 
 Updates install on their own.
+
+### Installing on Linux (beta)
+
+HearthSync on Linux is new. It works with WoW run by Wine or Proton (through Lutris, Steam or Bottles), on any
+desktop, Omarchy and other Hyprland setups included. Reports of what works and what does not are welcome on GitHub.
+
+1. Download the `.AppImage`, make it executable (`chmod +x HearthSync_*.AppImage`), and run it.
+2. Choose your storage and sign in, check the game directory and what to sync, then **Save**. HearthSync looks
+   for WoW in the usual Wine, Lutris, Steam and Bottles folders; otherwise choose the `World of Warcraft`
+   directory inside the Wine folder's `drive_c`.
+
+Updates install on their own: the AppImage replaces itself. Good to know:
+
+- If the AppImage does not start, the system may lack FUSE 2 (on Arch and Omarchy: `sudo pacman -S fuse2`).
+- iCloud Drive is not available on Linux.
+- Where notifications show no buttons (Omarchy's mako, for one), click the notification or open HearthSync to
+  approve an upload or download.
+- GNOME shows tray icons only with an AppIndicator extension. Without a tray, start HearthSync again from the
+  app menu to open its window.
+- Hyprland tiles new windows. To float HearthSync's window, add a window rule for the class `HearthSync`, for
+  example `windowrule = float, class:^(HearthSync)$` (the syntax depends on the Hyprland version).
+- If HearthSync does not start with the session, add the AppImage to the session's autostart (on Hyprland, an
+  `exec-once` line).
 
 ## How syncing works
 
@@ -107,7 +130,8 @@ One box always stays checked.
 
 `hearthsync-cli` comes with the app, for scripts and AI agents. It's next to `HearthSync.exe` in the install
 directory on Windows, and at `/Applications/HearthSync.app/Contents/MacOS/hearthsync-cli` on macOS (not on the
-PATH; call it by its full path or add it yourself). It works on the app's own settings, sign-ins and sync
+PATH; call it by its full path or add it yourself). On Linux it is inside the AppImage, in `usr/bin` of what
+`./HearthSync_*.AppImage --appimage-extract` unpacks. It works on the app's own settings, sign-ins and sync
 records, so the two always agree; they take turns, never syncing at once.
 
     hearthsync-cli status                 # storage, sign-in, and each game client's state

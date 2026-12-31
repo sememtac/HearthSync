@@ -1,6 +1,6 @@
-# A tag like v0.1.0 builds the Windows installer and the macOS app (universal, signed and notarized) and attaches
-# them to a draft GitHub release, with latest.json and signatures for the app's updater. Installed copies update
-# once the draft is published (the updater reads releases/latest).
+# A tag like v0.1.0 builds the Windows installer, the macOS app (universal, signed and notarized) and the Linux
+# AppImage, and attaches them to a draft GitHub release, with latest.json and signatures for the app's updater.
+# Installed copies update once the draft is published (the updater reads releases/latest).
 # Windows binaries are signed through the release environment's Azure login (see the azure/login step); the Mac app
 # with the Developer ID certificate, then notarized by Apple (see the App Store Connect key step).
 # Secrets: HEARTHSYNC_CLIENT_ID / HEARTHSYNC_CLIENT_SECRET (the Google OAuth client, baked into the build),
@@ -33,11 +33,21 @@ jobs:
           - os: macos-15-intel
             args: "--target universal-apple-darwin"
             targets: "aarch64-apple-darwin,x86_64-apple-darwin"
+          # Linux: only the AppImage, the format the updater can replace. Built on the oldest Ubuntu GitHub offers,
+          # as its system libraries set the oldest distribution it runs on.
+          - os: ubuntu-22.04
+            args: "--bundles appimage"
+            targets: ""
     runs-on: ${{ matrix.os }}
     steps:
       # Third-party actions are pinned to commits, and the Tauri CLI to a version: this job holds the update-signing
       # key, so a moved tag or a new package release can't change what runs here.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      # Linux: the libraries Tauri builds against, as in ci.yml.
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libxdo-dev libssl-dev
       - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # the stable branch; the toolchain is named below
         with:
           toolchain: stable
