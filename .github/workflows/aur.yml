@@ -55,6 +55,17 @@ jobs:
           DISPLAY=:98 dbus-run-session -- timeout 20 "$appimage" --appimage-extract-and-run > /tmp/appimage.log 2>&1 || status=$?
           cat /tmp/appimage.log
           echo "exit $status"
+      # The same on a desktop's libraries: GTK, the image loaders and an icon theme installed, as Omarchy has them.
+      - name: The AppImage itself, with a desktop's GTK installed
+        run: |
+          pacman -S --noconfirm --needed gtk3 gdk-pixbuf2 librsvg adwaita-icon-theme
+          (Xvfb :97 -screen 0 1280x800x24 > /dev/null 2>&1 &)
+          sleep 2
+          appimage=$(ls /home/builder/pkg/HearthSync_*_amd64.AppImage)
+          status=0
+          DISPLAY=:97 dbus-run-session -- timeout 20 "$appimage" --appimage-extract-and-run > /tmp/appimage-desktop.log 2>&1 || status=$?
+          cat /tmp/appimage-desktop.log
+          echo "exit $status"
       - name: HearthSync starts from the package and keeps running
         run: |
           (Xvfb :99 -screen 0 1280x800x24 > /dev/null 2>&1 &)
