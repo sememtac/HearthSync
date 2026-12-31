@@ -62,6 +62,12 @@ fn newest(app: &AppHandle) -> Result<Option<Update>, tauri_plugin_updater::Error
     tauri::async_runtime::block_on(async { app.updater()?.check().await })
 }
 
+/// Whether this copy updates itself. On Linux only the AppImage does: one a package manager installed (unpacked, not
+/// run as an AppImage) is updated by it.
+fn updates_itself() -> bool {
+    !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some()
+}
+
 /// Checks once. `manual` reports "up to date" too, and installs even with automatic updates off. Whether GitHub
 /// answered (an update already waiting counts).
 pub fn check(app: &AppHandle, shared: &Shared, manual: bool) -> bool {
@@ -86,6 +92,10 @@ pub fn check(app: &AppHandle, shared: &Shared, manual: bool) -> bool {
             return false;
         }
     };
+    if !updates_itself() {
+        notify(app, manual, &format!("HearthSync {} available. Update it with your package manager.", update.version));
+        return true;
+    }
     let auto = shared.config.lock().unwrap().auto_update;
     if !auto && !manual {
         notify(app, manual, &format!("HearthSync {} available. Install via Check for updates.", update.version));
@@ -211,6 +221,10 @@ impl Installs for Real<'_> {
 /// 8), so a Mac asleep most of the day would go days without a check. Looking every `TICK`, a check that came due
 /// while it slept comes within a minute of waking.
 pub fn spawn(app: AppHandle, shared: Arc<Shared>) {
+    // A copy its package manager updates is looked at only when asked (Check for updates).
+    if !updates_itself() {
+        return;
+    }
     std::thread::spawn(move || {
         std::thread::sleep(FIRST_CHECK);
         // When the last check started, and how long until the next.
