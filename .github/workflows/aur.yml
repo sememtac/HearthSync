@@ -61,3 +61,15 @@ jobs:
           cat /tmp/hearthsync.log
           # timeout's 124: it was still running when stopped.
           test "$status" = 124
+      # The window, without the app (replay mode): it opens with the libraries the package brings in, paints, takes
+      # its own picture and closes.
+      - name: The window opens from the package
+        run: |
+          (Xvfb :97 -screen 0 1280x800x24 > /dev/null 2>&1 &)
+          sleep 2
+          dir=/tmp/window
+          mkdir -p "$dir"
+          printf 'wait 2000\nshot start\nclose\n' > "$dir/script.txt"
+          DISPLAY=:97 HEARTHSYNC_WINDOW_TEST="$dir" timeout 120 /opt/hearthsync/usr/bin/hearthsync-window
+          ls -l "$dir"
+          test -s "$dir/start.png"

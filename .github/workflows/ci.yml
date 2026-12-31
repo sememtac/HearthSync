@@ -47,7 +47,8 @@ jobs:
       # paints, takes its own picture and closes.
       - if: runner.os == 'Linux'
         run: |
-          command -v Xvfb > /dev/null || sudo apt-get install -y --no-install-recommends xvfb
+          # The X11 libraries the window loads as it starts (not linked, so not brought in with the build's).
+          sudo apt-get install -y --no-install-recommends xvfb libxkbcommon-x11-0 libxcursor1 libxi6 libxrandr2 libx11-xcb1
           dir="$RUNNER_TEMP/window"
           mkdir -p "$dir"
           printf 'wait 2000\nshot start\nclose\n' > "$dir/script.txt"
