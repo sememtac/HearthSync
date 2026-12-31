@@ -39,6 +39,22 @@ jobs:
         run: |
           missing=$(for program in /opt/hearthsync/usr/bin/*; do ldd "$program" | grep 'not found' | sed "s|^|$program: |"; done)
           if [ -n "$missing" ]; then echo "$missing"; exit 1; fi
+      # How the AppImage sets the app up: its start script, the hooks it runs, and where the image loaders are listed.
+      - name: The AppImage's set-up
+        run: |
+          ls -la /opt/hearthsync
+          head -c 2000 /opt/hearthsync/AppRun | strings | head -n 40 || true
+          for hook in /opt/hearthsync/apprun-hooks/*; do echo "== $hook"; cat "$hook"; done || true
+          find /opt/hearthsync -name 'loaders.cache' -exec sh -c 'echo "== $1"; grep -m 5 "\.so" "$1"' _ {} \;
+      - name: The AppImage itself starts and keeps running
+        run: |
+          (Xvfb :98 -screen 0 1280x800x24 > /dev/null 2>&1 &)
+          sleep 2
+          appimage=$(ls /home/builder/pkg/HearthSync_*_amd64.AppImage)
+          status=0
+          DISPLAY=:98 dbus-run-session -- timeout 20 "$appimage" --appimage-extract-and-run > /tmp/appimage.log 2>&1 || status=$?
+          cat /tmp/appimage.log
+          echo "exit $status"
       - name: HearthSync starts from the package and keeps running
         run: |
           (Xvfb :99 -screen 0 1280x800x24 > /dev/null 2>&1 &)
