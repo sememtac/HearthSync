@@ -922,7 +922,7 @@ impl<R: Remote> Engine<R> {
 
     /// WoW exited here: upload the session, as the head if this machine still holds the claim.
     pub fn exit(&self) -> Result<Outcome> {
-        if game::wow_running(&self.flavour_dir) {
+        if game::wow_running_now(&self.flavour_dir) {
             bail!("WoW is still running");
         }
         self.exit_with(&|_, _| true, self.local()?)
@@ -932,7 +932,7 @@ impl<R: Remote> Engine<R> {
     /// they change against the head read now (another computer may have uploaded since), and before the settings guard
     /// lets a much smaller upload replace the head.
     fn exit_with(&self, allow: Allow<'_>, local: BTreeMap<String, String>) -> Result<Outcome> {
-        if game::wow_running(&self.flavour_dir) {
+        if game::wow_running_now(&self.flavour_dir) {
             bail!("WoW is still running");
         }
         let mut marker = self.marker()?;
@@ -1031,7 +1031,7 @@ impl<R: Remote> Engine<R> {
 
     /// `idle_with`; `repair` lets it put back an overwritten upload (`preview` doesn't).
     fn check(&self, allow: Allow<'_>, repair: bool) -> Result<Outcome> {
-        if game::wow_running(&self.flavour_dir) {
+        if game::wow_running_now(&self.flavour_dir) {
             return Ok(Outcome::Waiting { reason: "WoW is running".into() });
         }
         if !self.options.upload && !self.options.download {
@@ -1351,7 +1351,7 @@ impl<R: Remote> Engine<R> {
 
     /// Wow must be closed, and no other computer playing, to put another version onto this computer.
     fn may_restore(&self) -> Result<()> {
-        if game::wow_running(&self.flavour_dir) {
+        if game::wow_running_now(&self.flavour_dir) {
             bail!("Quit WoW before loading another version");
         }
         let head = self.remote.head(&self.flavour)?;
@@ -1418,7 +1418,7 @@ impl<R: Remote> Engine<R> {
     /// Drops this computer's session that's waiting to upload (the settings guard's "download instead"): it's
     /// kept as a spare copy, this computer's claim is released, and the latest sync is pulled over it.
     pub fn keep_remote(&self) -> Result<Outcome> {
-        if game::wow_running(&self.flavour_dir) {
+        if game::wow_running_now(&self.flavour_dir) {
             bail!("Quit WoW first");
         }
         let mut marker = self.marker()?;

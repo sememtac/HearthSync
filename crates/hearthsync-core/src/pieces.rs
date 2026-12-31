@@ -417,15 +417,16 @@ fn build_within(flavour_dir: &Path, key: &str, out: &Path, limits: &Limits, most
     Ok(hex::encode(all.finalize()))
 }
 
-/// How much a downloaded piece may hold.
+/// How much a downloaded piece may hold, and how often settings going in look again for a WoW started meanwhile.
 struct Limits {
     files: usize,
     bytes: u64,
+    look_every: Duration,
 }
 
 /// Far above any real addon (the biggest unpack to a few hundred MB), low enough that a damaged or hostile piece
-/// can't fill the disk.
-const LIMITS: Limits = Limits { files: 200_000, bytes: 4 << 30 };
+/// can't fill the disk. Four looks a second: each reads every program running.
+const LIMITS: Limits = Limits { files: 200_000, bytes: 4 << 30, look_every: Duration::from_millis(250) };
 
 /// Checks a downloaded piece against the hash it's named by (the hash `HashCache::piece_hash` gives its files,
 /// over the files in the order they were packed) before anything is applied: a piece damaged on the way, or
@@ -529,7 +530,7 @@ fn inside(rel: &str, prefix: &str) -> bool {
 /// overlaid and deletes nothing, so a character played on only one machine survives. Changes nothing when WoW is
 /// running by then (`GameStarted`).
 pub fn apply(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path) -> Result<()> {
-    apply_within(piece, flavour_dir, key, backup, &LIMITS)
+    apply_within(piece, flavour_dir, key, backup, &LIMITS, &|| game_closed(flavour_dir))
 }
 
 /// The folders held now (`Hold`), as the file system resolves them, with the thread holding each.
@@ -700,10 +701,7 @@ impl std::fmt::Display for GameStarted {
 
 impl std::error::Error for GameStarted {}
 
-/// How often settings going in look again for a WoW started meanwhile (`apply`).
-const LOOK_EVERY: Duration = Duration::from_millis(250);
-
-/// Nothing is changed while WoW runs: checked again, by the programs running this instant, just before a change, as
+/// Nothing is read or changed while WoW runs: checked again, by the programs running this instant, just before, as
 /// it may have started during the download or the backup.
 fn game_closed(flavour_dir: &Path) -> Result<()> {
     if crate::game::wow_running_now(flavour_dir) {
@@ -712,7 +710,8 @@ fn game_closed(flavour_dir: &Path) -> Result<()> {
     Ok(())
 }
 
-fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limits: &Limits) -> Result<()> {
+/// `apply`, held to `limits`, with `closed` (`game_closed`) telling whether WoW is still closed.
+fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limits: &Limits, closed: &dyn Fn() -> Result<()>) -> Result<()> {
     let prefix = prefix(key)?;
     let dir = dir_of(flavour_dir, &prefix);
     if key != SETTINGS && is_link(&dir) {
@@ -762,7 +761,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     // From the copy kept of what's there through the swap, no other download changes the folder.
     let _held = Hold::folders(flavour_dir, &[if key == SETTINGS { &prefix } else { "Interface/AddOns" }])?;
     // Nor is the game's folder read while WoW runs, which may have started during the download.
-    game_closed(flavour_dir)?;
+    closed()?;
     // Settings go in file by file among the files there, so each file's way is checked; an addon folder is replaced
     // whole.
     let ways: Vec<&str> = if key == SETTINGS { entries.iter().map(|(_, rel)| rel.as_str()).collect() } else { vec![&prefix] };
@@ -784,7 +783,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         e
     };
     if key == SETTINGS {
-        game_closed(flavour_dir).map_err(stopped)?;
+        closed().map_err(stopped)?;
         let mut looked = Instant::now();
         // Overlaid file by file, each written as a new file beside its target and renamed over it
         // (`newfile::write`). A file whose place is reached through a link (or is one) is left as it is, like the
@@ -799,12 +798,6 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
             if through_link {
                 continue;
             }
-            // WoW started while the files go in: the rest wait (the backup keeps what the ones written replaced).
-            // Looked for again every `LOOK_EVERY`, not before every file: a look reads every program running.
-            if looked.elapsed() >= LOOK_EVERY {
-                game_closed(flavour_dir)?;
-                looked = Instant::now();
-            }
             let dest = dir_of(flavour_dir, &rel);
             let folder = dest.parent().unwrap();
             fs::create_dir_all(folder)?;
@@ -812,7 +805,17 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
                 newfile::clear_leftovers(folder, PART, crate::storage::MAX_LISTED);
             }
             let name = dest.file_name().unwrap().to_string_lossy().into_owned();
-            newfile::write(folder, &name, PART, |file| unpack(&mut zip, i, file))?;
+            newfile::write(folder, &name, PART, |file| {
+                let n = unpack(&mut zip, i, file)?;
+                // WoW started while the files went in: this one, written beside its place, isn't renamed into it, nor
+                // are the rest (the backup keeps what the ones renamed replaced). Looked for every `look_every`, not
+                // after every file (a look reads every program running), but always between writing and renaming.
+                if looked.elapsed() >= limits.look_every {
+                    closed()?;
+                    looked = Instant::now();
+                }
+                Ok(n)
+            })?;
         }
         return Ok(());
     }
@@ -825,7 +828,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
     let old = parent.join(format!(".hearthsync-old-{name}"));
     // Finishing a swap a crash interrupted changes the addon's folder too.
     if old.is_dir() {
-        game_closed(flavour_dir).map_err(stopped)?;
+        closed().map_err(stopped)?;
         recover_swap(&dir, &old)?;
     }
     let _ = fs::remove_dir_all(&staging);
@@ -844,7 +847,7 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
         let _ = fs::remove_dir_all(&staging);
         return Err(e.context(format!("unpacking {name}")));
     }
-    if let Err(e) = game_closed(flavour_dir) {
+    if let Err(e) = closed() {
         let _ = fs::remove_dir_all(&staging);
         return Err(stopped(e));
     }
@@ -863,7 +866,9 @@ fn apply_within(piece: &Path, flavour_dir: &Path, key: &str, backup: &Path, limi
 /// Undoes or finishes every addon swap a crash interrupted, and drops half-unpacked copies. Runs before the
 /// addons are looked at, so an interrupted swap never looks like an uninstalled addon; an AddOns folder that can't
 /// be listed in full fails it (it's tried again), rather than leaving an old addon hidden. Runs with the folders
-/// held (`hold_for_reading`): a swap another client is making there isn't an interrupted one.
+/// held (`hold_for_reading`): a swap another client is making there isn't an interrupted one. Changes nothing while
+/// WoW runs (by the programs running then, looked at only when there's something to do): leftovers wait, and an
+/// addon still moved aside fails it until WoW quits.
 pub fn recover_interrupted(flavour_dir: &Path, held: &Hold) -> Result<()> {
     let addons = flavour_dir.join("Interface").join("AddOns");
     if !held.covers(&resolved(&addons)?) {
@@ -874,12 +879,19 @@ pub fn recover_interrupted(flavour_dir: &Path, held: &Hold) -> Result<()> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(e.into()),
     };
+    let mut running = None;
+    let mut wow_running = || *running.get_or_insert_with(|| crate::game::wow_running_now(flavour_dir));
     for entry in entries {
         let entry = entry?;
         let name = entry.file_name().to_string_lossy().into_owned();
         if let Some(addon) = name.strip_prefix(".hearthsync-old-") {
-            recover_swap(&addons.join(addon), &entry.path())?;
-        } else if name.starts_with(".hearthsync-new-") {
+            let dir = addons.join(addon);
+            if !wow_running() {
+                recover_swap(&dir, &entry.path())?;
+            } else if !dir.is_dir() {
+                bail!("{addon} was moved aside by a download that did not finish. It is put back after you quit WoW");
+            }
+        } else if name.starts_with(".hearthsync-new-") && !wow_running() {
             let _ = fs::remove_dir_all(entry.path());
         }
     }
@@ -978,6 +990,44 @@ mod tests {
         // Nor is what's remembered of a file written just now, whatever the cache's version.
         set_time(std::time::SystemTime::now());
         assert_ne!(remembered(CACHE_VERSION), "x = 1");
+    }
+
+    /// WoW starting while a settings file is written: that file, written beside its place, isn't renamed into it, nor
+    /// are the files after it; the backup keeps what the ones before it replaced.
+    #[test]
+    fn a_settings_file_written_as_wow_started_is_not_put_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (source, game) = (tmp.path().join("source"), tmp.path().join("game"));
+        let folder = "WTF/Account/ME/SavedVariables";
+        let names = ["A.lua", "B.lua", "C.lua"];
+        for (dir, text) in [(&source, "theirs"), (&game, "mine")] {
+            fs::create_dir_all(dir.join(folder)).unwrap();
+            for name in names {
+                fs::write(dir.join(folder).join(name), text).unwrap();
+            }
+        }
+        let piece = tmp.path().join("piece.zip");
+        build(&source, SETTINGS, &piece).unwrap();
+        let backup = tmp.path().join("backup.zip");
+        let half_written = || fs::read_dir(game.join(folder)).unwrap().flatten().any(|e| e.file_name().to_string_lossy().ends_with(PART));
+        // The looks: before reading, before the first file, then after each file is written. The fourth, after the
+        // second file, finds WoW started, with that file written and not yet in place.
+        let looks = std::cell::Cell::new(0);
+        let closed = || -> Result<()> {
+            looks.set(looks.get() + 1);
+            if looks.get() < 4 {
+                return Ok(());
+            }
+            assert!(half_written(), "looked before the file was written");
+            Err(GameStarted.into())
+        };
+        let limits = Limits { look_every: Duration::ZERO, ..LIMITS };
+        let err = apply_within(&piece, &game, SETTINGS, &backup, &limits, &closed).unwrap_err();
+        assert!(err.is::<GameStarted>(), "{err:#}");
+        let texts: Vec<String> = names.iter().map(|n| fs::read_to_string(game.join(folder).join(n)).unwrap()).collect();
+        assert_eq!(texts.iter().filter(|t| *t == "theirs").count(), 1, "{texts:?}");
+        assert!(!half_written(), "a file was left beside its place");
+        assert!(backup.exists(), "the backup keeps what the first file replaced");
     }
 
     /// A download never puts a folder beside one named alike but for case (only Linux can hold both).
@@ -1239,7 +1289,7 @@ mod tests {
         let hash = build(tmp.path(), "addon:Big", &zip).unwrap();
         let bytes = fs::read(&zip).unwrap();
         let end = bytes.len() as u64;
-        let limits = Limits { files: 10, bytes: 1 << 20 };
+        let limits = Limits { files: 10, bytes: 1 << 20, ..LIMITS };
         let kind = |r: Result<()>| crate::errors::kind_of(&r.unwrap_err());
 
         // Failing inside the first file's bytes, or in the archive's index at its end: this computer's trouble.
@@ -1266,16 +1316,16 @@ mod tests {
     fn a_piece_holding_too_much_is_refused() {
         let (tmp, zip, hash) = piece(3, 10);
         let kind = |r: Result<()>| crate::errors::kind_of(&r.unwrap_err());
-        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 2, bytes: 1000 })), ErrorKind::Damaged);
-        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 10, bytes: 25 })), ErrorKind::Damaged);
-        verify_within(&zip, "addon:Big", &hash, &Limits { files: 3, bytes: 30 }).unwrap();
+        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 2, bytes: 1000, ..LIMITS })), ErrorKind::Damaged);
+        assert_eq!(kind(verify_within(&zip, "addon:Big", &hash, &Limits { files: 10, bytes: 25, ..LIMITS })), ErrorKind::Damaged);
+        verify_within(&zip, "addon:Big", &hash, &Limits { files: 3, bytes: 30, ..LIMITS }).unwrap();
 
         // Unpacking stops too, and the addon already there stays as it was.
         let backup = tmp.path().join("backup.zip");
-        let err = apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 10, bytes: 25 }).unwrap_err();
+        let err = apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 10, bytes: 25, ..LIMITS }, &|| Ok(())).unwrap_err();
         assert!(format!("{err:#}").contains("more than 25 bytes"), "{err:#}");
         assert_eq!(fs::read_dir(tmp.path().join("Interface").join("AddOns").join("Big")).unwrap().count(), 3);
-        apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 3, bytes: 30 }).unwrap();
+        apply_within(&zip, tmp.path(), "addon:Big", &backup, &Limits { files: 3, bytes: 30, ..LIMITS }, &|| Ok(())).unwrap();
     }
 
     #[test]
@@ -1373,11 +1423,11 @@ mod tests {
         fs::write(big.join("b.lua"), "5678").unwrap();
         let out = tmp.path().join("piece.zip");
         // Too many files, too much unpacked, too much packed: each as a download would refuse it.
-        for (limits, most) in [(Limits { files: 1, bytes: 100 }, 1 << 20), (Limits { files: 2, bytes: 7 }, 1 << 20), (LIMITS, 50)] {
+        for (limits, most) in [(Limits { files: 1, bytes: 100, ..LIMITS }, 1 << 20), (Limits { files: 2, bytes: 7, ..LIMITS }, 1 << 20), (LIMITS, 50)] {
             let err = build_within(&game, "addon:Big", &out, &limits, most).unwrap_err();
             assert!(format!("{err:#}").contains("Big is too large to sync"), "{err:#}");
             assert!(!out.exists() && !out.with_extension("part").exists(), "nothing left behind");
         }
-        assert!(build_within(&game, "addon:Big", &out, &Limits { files: 2, bytes: 8 }, 1 << 20).is_ok());
+        assert!(build_within(&game, "addon:Big", &out, &Limits { files: 2, bytes: 8, ..LIMITS }, 1 << 20).is_ok());
     }
 }

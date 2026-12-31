@@ -150,6 +150,29 @@ fn an_interrupted_swap_is_left_while_wow_runs() {
     assert!(!retail.join("Interface/AddOns/Foo").exists());
 }
 
+/// An addon a crash left moved aside isn't put back while WoW runs: the scan stops until WoW quits, then it's back.
+#[test]
+fn an_addon_moved_aside_is_put_back_once_wow_quits() {
+    let root = tempfile::tempdir().unwrap();
+    let retail = root.path().join("drive_c/Games/Fifth WoW/_alpha_");
+    let addons = retail.join("Interface/AddOns");
+    std::fs::create_dir_all(addons.join(".hearthsync-old-Foo")).unwrap();
+    std::fs::write(addons.join(".hearthsync-old-Foo/Foo.lua"), "mine").unwrap();
+    let recover = || pieces::hold_for_reading(&retail).and_then(|held| pieces::recover_interrupted(&retail, &held));
+    let mut wow = Command::new("sleep").arg0(r"C:\Games\Fifth WoW\_alpha_\Wow.exe").arg("30").current_dir(root.path()).spawn().unwrap();
+    let running = settles(&retail, true);
+    let recovered = recover();
+    wow.kill().unwrap();
+    wow.wait().unwrap();
+    assert!(running, "the stand-in WoW did not count as running");
+    let err = recovered.unwrap_err();
+    assert!(err.to_string().contains("after you quit WoW"), "{err:#}");
+    assert!(!addons.join("Foo").exists());
+    assert!(settles(&retail, false));
+    recover().unwrap();
+    assert_eq!(std::fs::read_to_string(addons.join("Foo/Foo.lua")).unwrap(), "mine");
+}
+
 #[test]
 fn of_two_addon_folders_named_alike_but_for_case_only_the_first_is_an_addon() {
     let root = tempfile::tempdir().unwrap();

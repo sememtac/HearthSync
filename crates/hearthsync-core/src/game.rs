@@ -175,11 +175,11 @@ struct Program {
 /// its Windows path instead ("C:\Program Files (x86)\World of Warcraft\_retail_\Wow.exe"). That path's folders, up
 /// to the flavour folder, must end the flavour folder's own path, in any case: no need to know which Wine folder
 /// holds drive C, and two installs that end alike both count, which only waits more. A drive mapped elsewhere, or a
-/// link on the way, can show the same install under other folders above its flavour folder ("D:\Games\WoW\_retail_"),
-/// so a WoW client in a folder named as the flavour folder, or at the top of a drive, counts too: only one in another
-/// flavour's folder is ruled out. A program started by name alone works in its own folder. A WoW client that can't
-/// be told apart that way (its command line unreadable, a bare name working elsewhere, or Wine's own Linux path in
-/// place of its Windows one) counts for every flavour folder.
+/// link on the way (even one in the flavour folder's place), can show the same install under other folders
+/// ("D:\Games\WoW\RetailLink"), so a WoW client the path doesn't place counts too, unless the folder holding it is
+/// another flavour's ("_classic_" for "_retail_"). A program started by name alone works in its own folder. A WoW
+/// client that can't be told apart that way (its command line unreadable, a bare name working elsewhere, or Wine's
+/// own Linux path in place of its Windows one) counts for every flavour folder.
 fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
     if program.exe.as_deref().is_some_and(|exe| exe.starts_with(flavour_dir)) {
         return true;
@@ -205,7 +205,10 @@ fn runs_from(program: &Program, flavour_dir: &Path) -> bool {
         let (upto, below) = folder.split_at(at + name.len());
         (below.is_empty() || below.starts_with('/')) && dir.trim_end_matches('/').ends_with(upto)
     });
-    placed || (named_like_wow(program) && (folder.is_empty() || folder.ends_with(&name)))
+    // Flavour folders are named "_retail_", "_classic_"... (`flavours`).
+    let holder = folder.rsplit('/').next().unwrap_or_default();
+    let other_flavour = holder.len() > 2 && holder.starts_with('_') && holder.ends_with('_') && name[1..] != *holder;
+    placed || (named_like_wow(program) && !other_flavour)
 }
 
 /// Whether a program is named like a WoW client (Wow.exe, WowClassic.exe, WowT.exe...), by its command line or its
@@ -252,11 +255,12 @@ impl Running {
         let sys = self.sys.as_mut()?;
         if self.refreshed.is_none_or(|t| t.elapsed() >= Duration::from_secs(1)) {
             // Linux also needs each program's command line, working folder and name (`runs_from`), read anew every
-            // time: Wine rewrites a program's command line to its Windows one just after starting it.
+            // time: Wine rewrites a program's command line to its Windows one just after starting it. Not each of its
+            // threads, which Linux would list too: a program's command line is the same for all of them.
             let linux = cfg!(target_os = "linux");
             let mut kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::OnlyIfNotSet);
             if linux {
-                kind = kind.with_cmd(UpdateKind::Always).with_cwd(UpdateKind::Always);
+                kind = kind.without_tasks().with_cmd(UpdateKind::Always).with_cwd(UpdateKind::Always);
             }
             sys.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
             // A list that doesn't hold HearthSync itself isn't the list of programs running: as good as unreadable.
@@ -308,7 +312,7 @@ mod tests {
         assert!(!runs_from(&wine(r"C:\Program Files (x86)\Battle.net\Battle.net.exe"), retail));
         assert!(!runs_from(&wine(r"C:\windows\system32\services.exe"), retail));
         assert!(!runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Launcher.exe"), retail));
-        assert!(!runs_from(&wine(r"C:\Program Files (x86)\World of Warcraft\_retail_old\Wow.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\World of Warcraft\_retail_old\Launcher.exe"), retail));
         assert!(!runs_from(&wine("/usr/bin/wine64"), retail));
     }
 
@@ -319,9 +323,11 @@ mod tests {
         assert!(runs_from(&wine(r"D:\Games\WoW\_retail_\Wow.exe"), retail));
         assert!(runs_from(&wine(r"C:\Program Files (x86)\Other\_retail_\Wow.exe"), retail));
         assert!(runs_from(&wine(r"E:\Wow.exe"), retail), "a drive mapped to the flavour folder itself");
+        assert!(runs_from(&wine(r"D:\Games\WoW\RetailLink\Wow.exe"), retail), "a link in the flavour folder's place");
+        assert!(runs_from(&wine(r"D:\Games\WoW\_retail_old\Wow.exe"), retail));
         // Another flavour's client is told apart by its folder, wherever it shows.
         assert!(!runs_from(&wine(r"D:\Games\WoW\_classic_\WowClassic.exe"), retail));
-        assert!(!runs_from(&wine(r"D:\Games\WoW\_retail_old\Wow.exe"), retail));
+        assert!(!runs_from(&wine(r"C:\Program Files (x86)\World of Warcraft\_classic_era_\WowClassic.exe"), retail));
     }
 
     #[test]
