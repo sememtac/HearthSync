@@ -59,6 +59,9 @@ Updates install on their own: the AppImage replaces itself. Good to know:
 - Run HearthSync as an ordinary program, not inside a sandbox or container: there it cannot see when WoW runs, so
   it keeps waiting as if the game were open. The same goes for a system whose `/proc` shows only the programs one
   may trace (`hidepid=4`).
+- Linux tells apart names that differ only in upper and lower case (`SavedVariables` and `savedvariables`);
+  Windows, most Macs and WoW under Wine take them for one. Where two such names meet, in your files or in a
+  download, HearthSync stops and names them: keep only one.
 - If the AppImage does not start, the system may lack FUSE 2 (on Arch and Omarchy: `sudo pacman -S fuse2`).
 - iCloud Drive is not available on Linux.
 - Where notifications show no buttons (Omarchy's mako, for one), clicking the notification opens HearthSync to
