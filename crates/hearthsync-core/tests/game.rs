@@ -23,8 +23,9 @@ fn settles(dir: &Path, want: bool) -> bool {
 
 #[test]
 fn a_program_showing_wows_windows_path_counts_as_wow_running() {
+    // A stand-in Wine folder, where drive C is `drive_c`.
     let root = tempfile::tempdir().unwrap();
-    let retail = root.path().join("World of Warcraft").join("_retail_");
+    let retail = root.path().join("drive_c/Program Files (x86)/World of Warcraft/_retail_");
     let classic = retail.with_file_name("_classic_");
     std::fs::create_dir_all(&retail).unwrap();
     std::fs::create_dir_all(&classic).unwrap();
