@@ -254,16 +254,32 @@ impl<'a> From<MinWidth<'a>> for Element<'a, Message> {
 }
 
 /// A 1px black ring just outside its content, taking no room (CSS's `box-shadow: 0 0 0 1px #000` around frames and
-/// buttons); everything else goes straight to the content.
+/// buttons), and when asked the chosen gold glow around that; everything else goes straight to the content.
 pub struct Ringed<'a> {
     content: Element<'a, Message>,
     radius: f32,
+    glow: bool,
 }
 
 impl<'a> Ringed<'a> {
     pub fn new(content: impl Into<Element<'a, Message>>, radius: f32) -> Self {
-        Ringed { content: content.into(), radius }
+        Ringed { content: content.into(), radius, glow: false }
     }
+
+    /// The chosen storage tile's and picked status card's glow (CSS's `0 0 8px rgba(255,209,0,.25)`).
+    pub fn glow(mut self, glow: bool) -> Self {
+        self.glow = glow;
+        self
+    }
+}
+
+/// How far the glow reaches outside the edge.
+const GLOW: f32 = 8.0;
+
+/// The glow's gold `d` px outside the edge: what the renderer gives an 8px blurred shadow of rgba(255,209,0,.25).
+fn glow_color(d: f32) -> Color {
+    let t = ((d + GLOW) / (2.0 * GLOW)).clamp(0.0, 1.0);
+    Color { a: 0.25 * (1.0 - t * t * (3.0 - 2.0 * t)), ..crate::theme::GOLD }
 }
 
 impl Widget<Message, iced::Theme, iced::Renderer> for Ringed<'_> {
@@ -298,11 +314,22 @@ impl Widget<Message, iced::Theme, iced::Renderer> for Ringed<'_> {
         viewport: &Rectangle,
     ) {
         let b = layout.bounds();
-        let ring = Rectangle { x: b.x - 1.0, y: b.y - 1.0, width: b.width + 2.0, height: b.height + 2.0 };
-        renderer.fill_quad(
-            renderer::Quad { bounds: ring, border: Border { color: BLACK, width: 1.0, radius: (self.radius + 1.0).into() }, ..Default::default() },
-            Color::TRANSPARENT,
-        );
+        let ring = |by: f32, color: Color| renderer::Quad {
+            bounds: Rectangle { x: b.x - by, y: b.y - by, width: b.width + 2.0 * by, height: b.height + 2.0 * by },
+            border: Border { color, width: 1.0, radius: (self.radius + by).into() },
+            ..Default::default()
+        };
+        renderer.fill_quad(ring(1.0, BLACK), Color::TRANSPARENT);
+        // The glow as 1px rings, not as a quad's shadow: the renderer neither clips a shadow to the scrolled page nor
+        // repaints what one leaves behind, and where the screen keeps the last frame (Wayland) glows stayed in place
+        // over the header. Under the content too, as the shadow was, for a see-through card.
+        if self.glow {
+            renderer.fill_quad(renderer::Quad { bounds: b, border: Border { radius: self.radius.into(), ..Default::default() }, ..Default::default() }, glow_color(0.0));
+            for i in 0..GLOW as usize {
+                let by = i as f32 + 1.0;
+                renderer.fill_quad(ring(by, glow_color(by - 0.5)), Color::TRANSPARENT);
+            }
+        }
         self.content.as_widget().draw(&tree.children[0], renderer, theme, style, layout, cursor, viewport);
     }
 

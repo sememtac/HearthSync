@@ -61,15 +61,11 @@ fn tile<'a>(id: &str, name: &str, chosen: bool) -> Element<'a, Message> {
                     width: if chosen { theme::px(1.0) + 1.0 } else { theme::px(1.0) },
                     radius: 6.0.into(),
                 },
-                shadow: if chosen {
-                    Shadow { color: theme::rgba(0xffd100, 0.25), offset: iced::Vector::ZERO, blur_radius: 8.0 }
-                } else {
-                    Shadow::default()
-                },
+                shadow: Shadow::default(),
                 snap: true,
             }
         });
-    tip(theme::ring(face, 6.0), hint)
+    tip(theme::ring_glowing(face, 6.0, chosen), hint)
 }
 
 pub fn section(app: &App) -> Element<'_, Message> {

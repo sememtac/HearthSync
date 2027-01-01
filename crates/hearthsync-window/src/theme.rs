@@ -226,6 +226,11 @@ pub fn ring<'a>(content: impl Into<Element<'a, Message>>, radius: f32) -> Elemen
     Ringed::new(content, radius).into()
 }
 
+/// The ring, and around it the gold glow of the chosen storage tile or picked status card when `glow`.
+pub fn ring_glowing<'a>(content: impl Into<Element<'a, Message>>, radius: f32, glow: bool) -> Element<'a, Message> {
+    Ringed::new(content, radius).glow(glow).into()
+}
+
 /// A hover hint, as the old window's `title` attributes gave.
 pub fn tip<'a>(content: impl Into<Element<'a, Message>>, hint: impl AsRef<str>) -> Element<'a, Message> {
     let hint = hint.as_ref();
@@ -393,18 +398,14 @@ pub fn section_with<'a>(title: &str, folded: bool, on_press: Message, body: impl
 
 /// A status card: a dark inset with a thin bronze edge, or when `picked` the chosen storage tile's gold edge and glow.
 pub fn card<'a>(content: impl Into<Element<'a, Message>>, picked: bool) -> Element<'a, Message> {
-    ring(
+    ring_glowing(
         container(content).padding(pad(7.0, 10.0, 9.0, 10.0, 1.0)).width(Length::Fill).style(move |_| container::Style {
             background: Some(Background::Color(rgba(0x000000, 0.42))),
             border: Border { color: if picked { GOLD } else { rgb(0x3b2c1c) }, width: px(1.0), radius: 4.0.into() },
-            shadow: if picked {
-                Shadow { color: rgba(0xffd100, 0.25), offset: iced::Vector::ZERO, blur_radius: 8.0 }
-            } else {
-                Shadow::default()
-            },
             ..Default::default()
         }),
         4.0,
+        picked,
     )
 }
 
