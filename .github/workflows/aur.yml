@@ -31,7 +31,8 @@ jobs:
           chown -R builder: /home/builder/pkg
           cd /home/builder/pkg
           sudo -u builder makepkg -s --noconfirm
-          sudo -u builder makepkg --printsrcinfo > /tmp/.SRCINFO
+          # The .SRCINFO the AUR reads must say what the PKGBUILD says.
+          sudo -u builder makepkg --printsrcinfo | diff -u .SRCINFO -
           namcap PKGBUILD ./*.pkg.tar.zst || true
           pacman -U --noconfirm ./*.pkg.tar.zst
           pacman -Ql hearthsync-bin | grep -v '/opt/hearthsync/usr/lib/' | head -n 40
