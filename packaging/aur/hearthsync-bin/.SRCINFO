@@ -1,6 +1,6 @@
 pkgbase = hearthsync-bin
 	pkgdesc = Keeps World of Warcraft settings and addons in step between your computers
-	pkgver = 0.7.1
+	pkgver = 0.7.2
 	pkgrel = 1
 	url = https://github.com/sememtac/HearthSync
 	arch = x86_64
@@ -36,12 +36,12 @@ pkgbase = hearthsync-bin
 	depends = zlib
 	provides = hearthsync
 	conflicts = hearthsync
-	noextract = HearthSync_0.7.1_amd64.AppImage
+	noextract = HearthSync_0.7.2_amd64.AppImage
 	options = !strip
 	options = !debug
-	source = HearthSync_0.7.1_amd64.AppImage::https://github.com/sememtac/HearthSync/releases/download/v0.7.1/HearthSync_0.7.1_amd64.AppImage
-	source = LICENSE-0.7.1::https://raw.githubusercontent.com/sememtac/HearthSync/v0.7.1/LICENSE
-	sha256sums = f5ad5e24cb846b5c848d52f34ff1e5c2c7082dea7b268d97a82ea7e8371fae7e
+	source = HearthSync_0.7.2_amd64.AppImage::https://github.com/sememtac/HearthSync/releases/download/v0.7.2/HearthSync_0.7.2_amd64.AppImage
+	source = LICENSE-0.7.2::https://raw.githubusercontent.com/sememtac/HearthSync/v0.7.2/LICENSE
+	sha256sums = f7be82431782284ff3c61d0f357bd4db2c3c11f40bfd54553bdae9bf9d6ed1e2
 	sha256sums = 9e7adf81e862a65726192256e18f0a8f8639ef4fbe3789e613e31abd32c256e8
 
 pkgname = hearthsync-bin
