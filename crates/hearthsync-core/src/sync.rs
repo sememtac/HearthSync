@@ -647,8 +647,7 @@ impl<R: Remote> Engine<R> {
     }
 
     fn save_marker(&self, marker: &Marker) -> Result<()> {
-        fs::create_dir_all(&self.data_dir)?;
-        Ok(fs::write(self.data_file("marker.json"), serde_json::to_vec_pretty(marker)?)?)
+        crate::newfile::replace(&self.data_file("marker.json"), &serde_json::to_vec_pretty(marker)?)
     }
 
     fn report(&self, step: Step, piece: usize, pieces: usize, key: &str, bytes: u64, total: u64) {
@@ -949,15 +948,18 @@ impl<R: Remote> Engine<R> {
         let mut marker = self.marker()?;
         let Some(start) = marker.session_start else { bail!("no session to upload") };
         let mut head = self.remote.head(&self.flavour)?;
-        let changes = self.upload_changes(&local, &marker, &head);
-        if !allow(&Action::Upload, &changes) {
-            return Ok(Outcome::Pending { action: Action::Upload, changes });
-        }
+        // Another computer started WoW since this session began: the session only goes up as a spare copy, replacing
+        // nothing, so nothing is asked.
         let holder = head.claim.clone().filter(|c| !(c.machine.id == self.me.id && c.session_start == start));
         if holder.is_none() {
+            // The settings guard first, so a look that says yes to nothing (`preview`) tells of it.
             let settings = vec![piece_name(SETTINGS)];
             if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a, &settings)) {
                 return Ok(Outcome::Pending { action, changes: settings });
+            }
+            let changes = self.upload_changes(&local, &marker, &head);
+            if !allow(&Action::Upload, &changes) {
+                return Ok(Outcome::Pending { action: Action::Upload, changes });
             }
         }
         marker.note_deletions(&local, |key| self.syncs(key));
@@ -1472,15 +1474,16 @@ impl<R: Remote> Engine<R> {
     /// Uploads the files as scanned (`local`) as a session of this computer's.
     fn upload_unseen_session(&self, allow: Allow<'_>, local: BTreeMap<String, String>) -> Result<Outcome> {
         let mut head = self.remote.head(&self.flavour)?;
-        // Ask before claiming, so a held upload doesn't leave the others thinking this computer plays: with what the
-        // files change against the head read now, then the settings guard.
-        let changes = self.upload_changes(&local, &self.marker()?, &head);
-        if !allow(&Action::Upload, &changes) {
-            return Ok(Outcome::Pending { action: Action::Upload, changes });
-        }
+        // Ask before claiming, so a held upload doesn't leave the others thinking this computer plays: the settings
+        // guard first (so a look that says yes to nothing, `preview`, tells of it), then with what the files change
+        // against the head read now.
         let settings = vec![piece_name(SETTINGS)];
         if let Some(action) = self.shrinking(&local, &head)?.filter(|a| !allow(a, &settings)) {
             return Ok(Outcome::Pending { action, changes: settings });
+        }
+        let changes = self.upload_changes(&local, &self.marker()?, &head);
+        if !allow(&Action::Upload, &changes) {
+            return Ok(Outcome::Pending { action: Action::Upload, changes });
         }
         let start = now();
         head.claim = Some(Claim { machine: self.me.clone(), session_start: start, released: false });

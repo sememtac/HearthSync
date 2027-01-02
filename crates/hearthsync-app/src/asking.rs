@@ -228,7 +228,9 @@ mod platform {
             if actions {
                 // "default" is a click on the notification itself.
                 notification.action("default", "Open HearthSync").action(&button, &button).action("not-now", super::NOT_NOW);
-                notification.timeout(Timeout::Never);
+                // An hour, not "never": some services read "never" (0) as "unspecified" and close it after their usual
+                // few seconds (Omarchy's, after 8), while they keep a long one up to their own limit (30 seconds there).
+                notification.timeout(Timeout::Milliseconds(3_600_000));
             }
             let Ok(handle) = notification.show() else { return };
             {

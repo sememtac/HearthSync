@@ -728,7 +728,7 @@ fn an_upload_held_by_two_questions_goes_once_both_are_ok() {
             other => panic!("{other:?}"),
         }
     }
-    assert!(matches!(asked[..], [Action::Upload, Action::UploadSmaller { .. }]), "{asked:?}");
+    assert!(matches!(asked[..], [Action::UploadSmaller { .. }, Action::Upload]), "{asked:?}");
 }
 
 fn reset_and_play(mac: &Engine<FolderRemote>) {
@@ -2350,3 +2350,30 @@ fn links_to_a_folder_that_is_not_there_are_refused_rather_than_read_as_empty() {
     refused(pc.local().unwrap_err());
     assert!(!drive.exists(), "a download made the missing folder");
 }
+
+/// A look that says yes to nothing (`sync --dry-run`) tells that the settings guard would ask, not just that an upload
+/// would.
+#[test]
+fn a_preview_tells_of_the_settings_guard() {
+    let w = World::new();
+    let (_, mac) = rich_pair(&w);
+    reset_and_play(&mac);
+    let Outcome::Pending { action, .. } = mac.preview().unwrap() else { panic!("nothing would be asked") };
+    assert_eq!(action, Action::UploadSmaller { files: 1, previous: 30 });
+}
+
+/// A session another computer overtook (it started WoW later) only goes up as a spare copy, replacing nothing: it's
+/// kept without asking, even with every upload to be asked about first.
+#[test]
+fn an_overtaken_session_is_kept_without_asking() {
+    let w = World::new();
+    let (pc, mac) = synced_pair(&w);
+    pc.launch().unwrap();
+    mac.launch().unwrap();
+    write(&pc.flavour_dir, SV, "x = overtaken");
+    let asks_about_uploads = |a: &Action, _: &[String]| !matches!(a, Action::Upload | Action::UploadSmaller { .. });
+    assert_eq!(pc.idle_with(asks_about_uploads).unwrap(), Outcome::Superseded { by: "Mac".into() });
+    let spares = FolderRemote(w.remote()).list_superseded("_forever_").unwrap();
+    assert!(spares.iter().any(|(_, s)| s.machine.name == "PC"), "the PC's session is kept as a spare copy");
+}
+

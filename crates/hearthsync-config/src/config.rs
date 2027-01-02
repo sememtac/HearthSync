@@ -2,7 +2,7 @@
 
 use anyhow::Result;
 use hearthsync_core::game;
-use hearthsync_core::sync::{Machine, Options};
+use hearthsync_core::sync::{Machine, Marker, Options};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::fs;
@@ -119,14 +119,21 @@ impl Config {
     }
 
     pub fn load(path: &Path) -> Option<Config> {
-        serde_json::from_str(&fs::read_to_string(path).ok()?).ok()
+        Config::read(path).ok().flatten()
     }
 
-    pub fn save(&self, path: &Path) -> Result<()> {
-        if let Some(dir) = path.parent() {
-            fs::create_dir_all(dir)?;
+    /// The settings at `path`: None when there are none yet, an error when the file is there but can't be read.
+    pub fn read(path: &Path) -> Result<Option<Config>> {
+        match fs::read(path) {
+            Ok(bytes) => Ok(Some(serde_json::from_slice(&bytes)?)),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e.into()),
         }
-        Ok(fs::write(path, serde_json::to_vec_pretty(self)?)?)
+    }
+
+    /// Written so a crash leaves the old settings or the new ones, never an empty file (`newfile::replace`).
+    pub fn save(&self, path: &Path) -> Result<()> {
+        hearthsync_core::newfile::replace(path, &serde_json::to_vec_pretty(self)?)
     }
 
     /// Flavour folders found under the game folder. Before the first Save they start on, with everything
@@ -156,3 +163,54 @@ impl Config {
             .collect()
     }
 }
+
+/// This computer's identity as its last upload recorded it (a client's record in the data folder,
+/// `<client>.marker.json`), for settings that were lost: the others then still know it by its id.
+pub fn machine_from_markers(data_dir: &Path) -> Option<Machine> {
+    fs::read_dir(data_dir).ok()?.flatten().find_map(|entry| {
+        if !entry.file_name().to_string_lossy().ends_with(".marker.json") {
+            return None;
+        }
+        let marker: Marker = serde_json::from_slice(&fs::read(entry.path()).ok()?).ok()?;
+        marker.last_upload.map(|upload| upload.machine)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use hearthsync_core::sync::SyncState;
+
+    #[test]
+    fn settings_that_cant_be_read_are_told_from_none_yet() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("config.json");
+        assert!(Config::read(&path).unwrap().is_none(), "none yet: a first start");
+        fs::write(&path, "").unwrap();
+        assert!(Config::read(&path).is_err(), "an empty file (a crash while it was written) is an error, not a first start");
+        let config = Config::new();
+        config.save(&path).unwrap();
+        assert_eq!(Config::read(&path).unwrap().unwrap().machine.id, config.machine.id);
+    }
+
+    #[test]
+    fn lost_settings_get_this_computers_id_back_from_its_last_upload() {
+        let tmp = tempfile::tempdir().unwrap();
+        assert!(machine_from_markers(tmp.path()).is_none());
+        let machine = Machine { id: "id-pc".into(), name: "PC".into() };
+        let upload = SyncState {
+            machine: machine.clone(),
+            session_start: 1,
+            created_at: 2,
+            pieces: BTreeMap::new(),
+            hash: hearthsync_core::pieces::sync_hash(&BTreeMap::new()),
+            settings_files: None,
+            parent: None,
+        };
+        let marker = Marker { last_upload: Some(upload), ..Marker::default() };
+        fs::write(tmp.path().join("_forever_.marker.json"), serde_json::to_vec(&marker).unwrap()).unwrap();
+        fs::write(tmp.path().join("_retail_.marker.json"), "").unwrap();
+        assert_eq!(machine_from_markers(tmp.path()).map(|m| (m.id, m.name)), Some(("id-pc".into(), "PC".into())));
+    }
+}
+

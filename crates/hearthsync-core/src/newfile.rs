@@ -3,6 +3,7 @@
 
 use anyhow::Result;
 use std::fs;
+use std::io::Write;
 use std::path::Path;
 use std::time::{Duration, SystemTime};
 
@@ -37,6 +38,25 @@ pub(crate) fn write(dir: &Path, name: &str, tmp: &str, fill: impl FnOnce(&mut fs
     renamed
 }
 
+/// Replaces the file at `path` with `bytes` so a crash or a power cut leaves the old file or the new one, never an
+/// empty or half-written one: written to a new file beside it (`write`), flushed to the disk, then renamed over it.
+pub fn replace(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    fs::create_dir_all(dir)?;
+    write(dir, &name, ".tmp", |file| {
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        Ok(bytes.len() as u64)
+    })?;
+    // The rename reaches the disk with its folder (where a folder can be opened to flush).
+    #[cfg(unix)]
+    if let Ok(folder) = fs::File::open(dir) {
+        let _ = folder.sync_all();
+    }
+    Ok(())
+}
+
 /// Removes the files in `dir` whose names end in `tmp` once they're a day old (plain files only, never a link):
 /// what writes cut short (a crash, a computer turned off) left. As best it can, looking at no more than `most`
 /// entries: any left over go another time.
@@ -51,3 +71,17 @@ pub(crate) fn clear_leftovers(dir: &Path, tmp: &str, most: usize) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn a_replaced_file_holds_the_new_bytes_and_nothing_is_left_beside_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("settings").join("config.json");
+        super::replace(&path, b"one").unwrap();
+        super::replace(&path, b"two").unwrap();
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "two");
+        assert_eq!(std::fs::read_dir(path.parent().unwrap()).unwrap().count(), 1, "no new file left beside it");
+    }
+}
+

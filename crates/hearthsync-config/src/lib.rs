@@ -4,7 +4,7 @@
 mod config;
 pub mod window;
 
-pub use config::{Config, FlavourConfig, flavour_label};
+pub use config::{Config, FlavourConfig, flavour_label, machine_from_markers};
 
 use anyhow::Result;
 use hearthsync_cloud::dropbox::Dropbox;
@@ -67,7 +67,7 @@ pub fn remember_data_dir(default: &Path) -> PathBuf {
     if let Some(dir) = std::env::var_os("HEARTHSYNC_DATA").map(PathBuf::from) {
         if dir != default {
             let _ = fs::create_dir_all(default);
-            let _ = fs::write(&pointer, dir.to_string_lossy().as_bytes());
+            let _ = hearthsync_core::newfile::replace(&pointer, dir.to_string_lossy().as_bytes());
         } else {
             let _ = fs::remove_file(&pointer);
         }

@@ -94,26 +94,26 @@ fn run<R: Remote>(args: Args, remote: R) -> Result<()> {
     };
     match args.command {
         Command::Status => {
-            println!("flavour {}  WoW running: {}", engine.flavour, game::wow_running(&engine.flavour_dir));
-            println!("options {:?}", engine.options);
+            outln!("flavour {}  WoW running: {}", engine.flavour, game::wow_running(&engine.flavour_dir));
+            outln!("options {:?}", engine.options);
             let local = engine.local()?;
             let marker = engine.marker()?;
             let head = engine.remote.head(&engine.flavour)?;
             let remote = head.sync.as_ref().map(|s| s.pieces.clone()).unwrap_or_default();
-            println!("{} local pieces, {} in the head", local.len(), remote.len());
+            outln!("{} local pieces, {} in the head", local.len(), remote.len());
             for (key, hash) in &local {
                 let state = match (remote.get(key), marker.synced.get(key)) {
                     (Some(r), _) if r == hash => "same",
                     (_, Some(s)) if s == hash => "remote changed",
                     _ => "changed here",
                 };
-                println!("  {key:40} {}  {state}", &hash[..10]);
+                outln!("  {key:40} {}  {state}", &hash[..10]);
             }
-            println!("claim {:?}", head.claim);
+            outln!("claim {:?}", head.claim);
         }
-        Command::Launch => println!("{:?}", engine.launch()?),
-        Command::Exit => println!("{:?}", engine.exit()?),
-        Command::Idle => println!("{:?}", engine.idle()?),
+        Command::Launch => outln!("{:?}", engine.launch()?),
+        Command::Exit => outln!("{:?}", engine.exit()?),
+        Command::Idle => outln!("{:?}", engine.idle()?),
         Command::SignIn | Command::SignOut | Command::Forget { .. } | Command::DeleteEverything { .. } => unreachable!(),
     }
     Ok(())
@@ -129,13 +129,13 @@ pub fn main(args: Args) -> Result<()> {
         match &args.command {
             Command::SignIn => {
                 provider.sign_in()?;
-                println!("signed in to {}", provider.name());
+                outln!("signed in to {}", provider.name());
                 return Ok(());
             }
             Command::SignOut => return provider.sign_out(),
             Command::Forget { flavour, .. } => {
                 provider.storage()?.delete_flavour(flavour)?;
-                println!("deleted {flavour} from {}", provider.name());
+                outln!("deleted {flavour} from {}", provider.name());
                 return Ok(());
             }
             _ => {}
@@ -150,7 +150,7 @@ pub fn main(args: Args) -> Result<()> {
         let client = Client::from_json_file(&path)?;
         if args.command == Command::SignIn {
             auth::sign_in(&client)?;
-            println!("signed in");
+            outln!("signed in");
             return Ok(());
         }
         if let Command::DeleteEverything { dry_run } = &args.command {
@@ -159,13 +159,13 @@ pub fn main(args: Args) -> Result<()> {
                 let files = remote.all_files()?;
                 let total: u64 = files.iter().map(|(_, s)| s).sum();
                 for (name, size) in files.iter().filter(|(n, _)| !n.contains("/pieces/")) {
-                    println!("{size:>10}  {name}");
+                    outln!("{size:>10}  {name}");
                 }
                 let pieces = files.iter().filter(|(n, _)| n.contains("/pieces/")).count();
-                println!("(+ {pieces} pieces) {} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
+                outln!("(+ {pieces} pieces) {} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
                 return Ok(());
             }
-            println!("deleted the HearthSync folder ({} files)", remote.delete_everything()?);
+            outln!("deleted the HearthSync folder ({} files)", remote.delete_everything()?);
             return Ok(());
         }
         if let Command::Forget { flavour, dry_run } = &args.command {
@@ -173,14 +173,14 @@ pub fn main(args: Args) -> Result<()> {
             if *dry_run {
                 let files = remote.flavour_files(flavour)?;
                 for (name, size) in &files {
-                    println!("{size:>10}  {name}");
+                    outln!("{size:>10}  {name}");
                 }
                 let total: u64 = files.iter().map(|(_, s)| s).sum();
-                println!("{} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
+                outln!("{} files, {:.1} MB would be deleted", files.len(), total as f64 / 1e6);
                 return Ok(());
             }
             let deleted = remote.forget(flavour)?;
-            println!("deleted {deleted} files of {flavour} from Google Drive");
+            outln!("deleted {deleted} files of {flavour} from Google Drive");
             return Ok(());
         }
         return run(args, DriveRemote::new(Tokens::new(client)));

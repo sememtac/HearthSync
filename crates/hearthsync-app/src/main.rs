@@ -99,8 +99,23 @@ fn main() {
                 hearthsync_net::credentials::use_files_in(data_dir.clone());
             }
             let config_path = hearthsync_config::config_path(&data_dir);
-            let first_run = !config_path.exists();
-            let mut config = Config::load(&config_path).unwrap_or_else(Config::new);
+            // Settings that can't be read (cut short by a crash, in a version that wrote them in place) are kept for a
+            // look and said, rather than started over in silence; this computer keeps its id where its last upload
+            // recorded it.
+            let (mut config, damaged) = match Config::read(&config_path) {
+                Ok(Some(config)) => (config, false),
+                Ok(None) => (Config::new(), false),
+                Err(_) => {
+                    let copy = config_path.with_file_name(format!("config.damaged-{}.json", hearthsync_core::pieces::now()));
+                    let _ = std::fs::rename(&config_path, &copy);
+                    let mut config = Config::new();
+                    if let Some(machine) = hearthsync_config::machine_from_markers(&data_dir) {
+                        config.machine = machine;
+                    }
+                    (config, true)
+                }
+            };
+            let first_run = damaged || !config_path.exists();
             if config.game_root.is_none() {
                 config.game_root = game::default_roots().into_iter().find(|r| r.is_dir());
             }
@@ -195,6 +210,14 @@ fn main() {
 
             if first_run || !config_reviewed || !signed_in {
                 window::open(app.handle());
+            }
+            if damaged {
+                let _ = app
+                    .notification()
+                    .builder()
+                    .title("HearthSync started over")
+                    .body("Its settings could not be read, possibly after a crash. Choose what to sync again in Settings. The old file was kept in its data folder.")
+                    .show();
             }
             Ok(())
         })

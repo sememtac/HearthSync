@@ -196,7 +196,7 @@ impl PackedCache {
         if let Some(dir) = path.parent() {
             fs::create_dir_all(dir)?;
         }
-        fs::write(path, serde_json::to_vec(self)?)?;
+        crate::newfile::replace(path, &serde_json::to_vec(self)?)?;
         self.changed = false;
         Ok(())
     }
@@ -289,7 +289,7 @@ impl HashCache {
             fs::create_dir_all(dir)?;
         }
         self.version = CACHE_VERSION;
-        fs::write(path, serde_json::to_vec(self)?)?;
+        crate::newfile::replace(path, &serde_json::to_vec(self)?)?;
         self.changed = false;
         Ok(())
     }

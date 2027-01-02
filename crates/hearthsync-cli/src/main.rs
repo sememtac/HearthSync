@@ -6,6 +6,18 @@
 //! yet (WoW running, another computer playing, an upload or download waiting for --yes), 3 not set up (no
 //! settings, signed out, unknown client), 4 busy (the app is syncing right now; try again shortly).
 
+/// `println!`, ending quietly when whoever reads the output stops early (`| head`) rather than panicking.
+macro_rules! outln {
+    ($($arg:tt)*) => {{
+        use std::io::Write as _;
+        if let Err(e) = writeln!(std::io::stdout(), $($arg)*) {
+            if e.kind() == std::io::ErrorKind::BrokenPipe {
+                std::process::exit(0);
+            }
+        }
+    }};
+}
+
 mod dev;
 
 use anyhow::Context;
@@ -260,7 +272,7 @@ impl App {
 
     fn say(&self, text: &str) {
         if !self.json {
-            println!("{text}");
+            outln!("{text}");
         }
     }
 }
@@ -313,14 +325,32 @@ fn client_status(app: &App, remote: Option<&dyn hearthsync_core::storage::Storag
     if let Some(backup) = &backup {
         out["backup"] = json!({ "computer": backup.machine.name, "time": backup.created_at, "bytes": backup_size });
     }
+    // What a sync would do now (`preview`, changing nothing): so a name clash, the settings guard holding an upload,
+    // or a change here waiting to go up isn't shown as synced.
     let marker = engine.marker().ok();
-    out["state"] = json!(match (&head.sync, marker) {
-        (None, _) => "nothing-uploaded",
-        (_, Some(m)) if m.session_start.is_some() => "upload-waiting",
-        (Some(s), Some(m)) if m.remote_hash.as_deref() != Some(s.hash.as_str()) => "newer-available",
-        (Some(_), Some(_)) => "synced",
-        (Some(_), None) => "unknown",
-    });
+    let state = match (&head.sync, marker, engine.preview()) {
+        (_, _, Err(e)) => {
+            out["error"] = json!(format!("{e:#}"));
+            "error"
+        }
+        (_, _, Ok(Outcome::Pending { action: Action::UploadSmaller { files, previous }, .. })) => {
+            out["heldFiles"] = json!({ "files": files, "previous": previous });
+            "upload-held-by-the-settings-guard"
+        }
+        (_, _, Ok(Outcome::Waiting { reason })) => {
+            out["waiting"] = json!(reason);
+            "waiting"
+        }
+        (None, _, Ok(Outcome::Pending { action: Action::Upload, .. })) => "nothing-uploaded",
+        (_, _, Ok(Outcome::Pending { action: Action::Upload, .. })) => "upload-waiting",
+        (_, _, Ok(Outcome::Pending { action: Action::Download { .. }, .. })) => "newer-available",
+        (None, _, _) => "nothing-uploaded",
+        (_, Some(m), _) if m.session_start.is_some() => "upload-waiting",
+        (Some(s), Some(m), _) if m.remote_hash.as_deref() != Some(s.hash.as_str()) => "newer-available",
+        (Some(_), Some(_), _) => "synced",
+        (Some(_), None, _) => "unknown",
+    };
+    out["state"] = json!(state);
     out
 }
 
@@ -351,10 +381,10 @@ fn status(app: &App, client: Option<&str>) -> Res<Value> {
     });
     if !app.json {
         let s = &out["storage"];
-        println!("HearthSync {} on {}", out["version"].as_str().unwrap_or(""), app.config.machine.name);
-        println!("Storage: {}{}", app.provider.name(), s["location"].as_str().map(|l| format!(" ({l})")).unwrap_or_default());
+        outln!("HearthSync {} on {}", out["version"].as_str().unwrap_or(""), app.config.machine.name);
+        outln!("Storage: {}{}", app.provider.name(), s["location"].as_str().map(|l| format!(" ({l})")).unwrap_or_default());
         if let Some(problem) = s["problem"].as_str() {
-            println!("  {problem}");
+            outln!("  {problem}");
         }
         for c in &clients {
             let state = if c["enabled"] == json!(false) {
@@ -366,7 +396,8 @@ fn status(app: &App, client: Option<&str>) -> Res<Value> {
             };
             let last = c["lastUpload"]["computer"].as_str().map(|n| format!(", last upload from {n}")).unwrap_or_default();
             let playing = c["playingOn"].as_str().map(|n| format!(", {n} is playing")).unwrap_or_default();
-            println!("{:12} {state}{last}{playing}", c["label"].as_str().unwrap_or(""));
+            let why = c["error"].as_str().or(c["waiting"].as_str()).map(|w| format!(": {w}")).unwrap_or_default();
+            outln!("{:12} {state}{why}{last}{playing}", c["label"].as_str().unwrap_or(""));
         }
     }
     Ok(out)
@@ -478,7 +509,7 @@ fn history(app: &App, client: &str, keep: Option<&str>, clear: bool) -> Res<Valu
             _ => "History goes back a week",
         };
         let total = history.total.map(|t| format!(", {} in the storage in all", size_text(t))).unwrap_or_default();
-        println!("{length}{total}");
+        outln!("{length}{total}");
         for v in &history.versions {
             let kind = serde_json::to_value(v.kind).ok().and_then(|k| k.as_str().map(str::to_string)).unwrap_or_default();
             let addons = format!("{} addon{}", v.addons, if v.addons == 1 { "" } else { "s" });
@@ -488,7 +519,7 @@ fn history(app: &App, client: &str, keep: Option<&str>, clear: bool) -> Res<Valu
                 (false, _) => format!("{addons}, no settings"),
             };
             let size = v.size.map(size_text).unwrap_or_default();
-            println!("{:44} {:16} {:12} {:12} {size:>8}  {holds}", v.id, kind, v.computer, ago(v.time));
+            outln!("{:44} {:16} {:12} {:12} {size:>8}  {holds}", v.id, kind, v.computer, ago(v.time));
         }
     }
     Ok(json!({ "client": flavour, "versions": history.versions, "keepDays": history.keep_days, "total": history.total }))
@@ -615,7 +646,7 @@ fn clients(app: &mut App, change: Option<ClientChange>) -> Res<Value> {
             } else {
                 ""
             };
-            println!("{:12} {}{only}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
+            outln!("{:12} {}{only}{found}", c["label"].as_str().unwrap_or(""), if c["enabled"] == json!(true) { "on" } else { "off" });
         }
     }
     Ok(json!({ "clients": list }))
@@ -650,7 +681,7 @@ fn storage(app: &mut App, change: Option<StorageChange>) -> Res<Value> {
         "choices": PROVIDERS.iter().map(|(id, name)| json!({ "provider": id, "name": name })).collect::<Vec<_>>(),
     });
     if !app.json {
-        println!("{}{}", app.provider.name(), location.map(|l| format!(" ({l})")).unwrap_or_default());
+        outln!("{}{}", app.provider.name(), location.map(|l| format!(" ({l})")).unwrap_or_default());
     }
     Ok(out)
 }
@@ -698,7 +729,7 @@ fn main() -> ExitCode {
         Ok(Value::Null) => return ExitCode::SUCCESS,
         Ok(value) => {
             if json {
-                println!("{value}");
+                outln!("{value}");
             }
             return ExitCode::SUCCESS;
         }
@@ -714,7 +745,7 @@ fn main() -> ExitCode {
         if !detail.is_null() {
             out = json!({ "error": kind, "results": detail["results"] });
         }
-        println!("{out}");
+        outln!("{out}");
     } else if detail.is_null() {
         eprintln!("hearthsync-cli: {error}");
     }

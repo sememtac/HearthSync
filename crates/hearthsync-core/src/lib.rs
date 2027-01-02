@@ -5,7 +5,7 @@ pub mod cancel;
 pub mod errors;
 pub mod folder;
 pub mod game;
-mod newfile;
+pub mod newfile;
 pub mod pieces;
 pub mod storage;
 pub mod sync;
