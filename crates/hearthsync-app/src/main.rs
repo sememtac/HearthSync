@@ -3,6 +3,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod asking;
+mod autostart;
 mod commands;
 mod icons;
 mod updater;
@@ -125,6 +126,7 @@ fn main() {
                 let _ = app.autolaunch().enable();
                 config.autostart_initialized = true;
             }
+            autostart::repair(app.handle());
             config.save(&config_path)?;
             let config_reviewed = config.reviewed;
 
