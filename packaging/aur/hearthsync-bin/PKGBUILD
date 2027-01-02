@@ -4,7 +4,7 @@
 # updates to pacman (it updates itself only as an AppImage).
 pkgname=hearthsync-bin
 _pkgname=hearthsync
-pkgver=0.7.2
+pkgver=0.7.3
 pkgrel=1
 pkgdesc='Keeps World of Warcraft settings and addons in step between your computers'
 arch=('x86_64')
@@ -23,7 +23,7 @@ options=('!strip' '!debug')
 source=("HearthSync_${pkgver}_amd64.AppImage::$url/releases/download/v$pkgver/HearthSync_${pkgver}_amd64.AppImage"
         "LICENSE-$pkgver::https://raw.githubusercontent.com/sememtac/HearthSync/v$pkgver/LICENSE")
 noextract=("HearthSync_${pkgver}_amd64.AppImage")
-sha256sums=('f7be82431782284ff3c61d0f357bd4db2c3c11f40bfd54553bdae9bf9d6ed1e2'
+sha256sums=('b96412eb1a77c3a69c5f3dbf3ffe39a9aa2b45dc85990e7056c29c4d7ad9390a'
             '9e7adf81e862a65726192256e18f0a8f8639ef4fbe3789e613e31abd32c256e8')
 
 prepare() {
