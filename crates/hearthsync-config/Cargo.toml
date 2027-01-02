@@ -1,6 +1,6 @@
 [package]
 name = "hearthsync-config"
-version = "0.7.1"
+version = "0.7.2"
 edition = "2024"
 license = "MIT"
 description = "HearthSync's settings, storage providers and data directory, shared by the app and the command line"
