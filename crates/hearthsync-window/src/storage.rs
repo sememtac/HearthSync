@@ -132,11 +132,14 @@ pub fn section(app: &App) -> Element<'_, Message> {
         match &app.folder_edit {
             None => {
                 let location = if state.can_rename { format!("/{}", state.location) } else { state.location.clone() };
-                let mut line = row![text(location, Look::new(13.0, MUTED))].spacing(8).align_y(Alignment::Center);
+                let mut buttons = row![].spacing(8);
                 if state.can_rename {
-                    line = line.push(wow_button("Change…", Size::Small, false, Some(Message::RenameStart)));
+                    buttons = buttons.push(wow_button("Change…", Size::Small, false, Some(Message::RenameStart)));
                 }
-                line = line.push(wow_button("Open", Size::Small, false, Some(Message::OpenLocation)));
+                buttons = buttons.push(wow_button("Open", Size::Small, false, Some(Message::OpenLocation)));
+                // The buttons beside the location while they fit, under it when a long one fills the line: never
+                // squeezed.
+                let line = row![text(location, Look::new(13.0, MUTED)), buttons].spacing(8).align_y(Alignment::Center).wrap().vertical_spacing(6);
                 body = body.push(space().height(6)).push(line).push(space().height(6));
             }
             Some(name) => {
@@ -191,8 +194,10 @@ pub fn game_section(app: &App) -> Element<'_, Message> {
         .as_ref()
         .map(|p| p.display().to_string())
         .unwrap_or_else(|| "Not found. Choose a directory containing _retail_, _classic_, etc.".into());
-    // An inline `code` box: as tall as the font itself, not its line height.
+    // An inline `code` box: as tall as the font itself, not its line height. It takes the room the button leaves, so a
+    // long path (Wine's, on Linux) wraps instead of squeezing the button.
     let path = container(text(root, Look::new(13.0, WHITE).font(theme::mono()).line_height(1.18)))
+        .width(Length::Fill)
         .padding(theme::pad(4.0, 9.0, 4.0, 9.0, 2.0))
         .style(|_| widget::container::Style {
             background: Some(Background::Color(rgb(0x0b0708))),
