@@ -710,12 +710,15 @@ impl<R: Remote> Engine<R> {
     }
 
     /// The sync this machine would upload: its own pieces, minus ones deleted here since the last sync, plus
-    /// the head's pieces for everything it doesn't sync or never had.
+    /// the head's pieces for everything it doesn't sync or never had. Never minus the settings: settings deletions
+    /// don't spread (a download lays them over a computer's own), so settings gone from here (WTF moved away to reset
+    /// the UI, say) leave the storage's as they are, and the ones WoW writes next meet the settings guard.
     fn merged(&self, local: &BTreeMap<String, String>, marker: &Marker, head: &Head) -> BTreeMap<String, String> {
         let mut out = local.clone();
         if let Some(sync) = &head.sync {
             for (key, hash) in &sync.pieces {
-                if !out.contains_key(key) && !(self.syncs(key) && marker.deleted.contains(key)) {
+                let deleted = key != SETTINGS && self.syncs(key) && marker.deleted.contains(key);
+                if !out.contains_key(key) && !deleted {
                     out.insert(key.clone(), hash.clone());
                 }
             }

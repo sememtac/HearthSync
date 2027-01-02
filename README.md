@@ -123,7 +123,9 @@ the other computer's newer versions, and the other session is kept as a spare co
   than half, when the last upload held at least 20), HearthSync asks first: upload anyway, or download the latest
   instead.
 - An addon removed on one computer isn't removed from the others, nor is a settings file: settings are laid over
-  each computer's own, so one deleted here comes back with the next upload from another computer.
+  each computer's own, so one deleted here comes back with the next upload from another computer. Settings moved
+  away to reset the UI (the WTF folder renamed) stay in the storage, and the ones WoW writes next meet the check
+  above.
 - A computer that crashed while playing stops holding the others after a day.
 - `Config.wtf` (graphics and sound) never syncs, nor do the backups WoW keeps beside its files (`.bak`, `.old`).
 

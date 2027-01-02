@@ -2377,3 +2377,27 @@ fn an_overtaken_session_is_kept_without_asking() {
     assert!(spares.iter().any(|(_, s)| s.machine.name == "PC"), "the PC's session is kept as a spare copy");
 }
 
+/// The UI reset by renaming WTF while WoW is closed (a common fix), HearthSync looking before WoW starts again: the
+/// storage keeps its settings, and the defaults WoW writes next wait for the settings guard.
+#[test]
+fn settings_moved_away_while_wow_is_closed_stay_in_the_storage() {
+    let w = World::new();
+    let (pc, mac) = rich_pair(&w);
+    fs::rename(mac.flavour_dir.join("WTF"), mac.flavour_dir.join("WTF.old")).unwrap();
+    let outcome = mac.idle().unwrap();
+    let latest = FolderRemote(w.remote()).head("_forever_").unwrap().sync.unwrap();
+    assert!(latest.pieces.contains_key("settings"), "the storage lost its settings ({outcome:?})");
+    // WoW starts afresh and writes its defaults: held by the settings guard.
+    mac.launch().unwrap();
+    write(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/Fresh.lua", "x = fresh");
+    let asks_about_shrinking = |a: &Action, _: &[String]| !matches!(a, Action::UploadSmaller { .. });
+    let held = mac.idle_with(asks_about_shrinking).unwrap();
+    assert!(matches!(held, Outcome::Pending { action: Action::UploadSmaller { .. }, .. }), "{held:?}");
+    // Nothing replaced the PC's settings.
+    pc.idle().unwrap();
+    assert_eq!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").as_deref(), Some("x = 1"));
+    assert_eq!(read(&pc.flavour_dir, "WTF/Account/ME/SavedVariables/Fresh.lua"), None);
+    // "Download instead" brings them back.
+    assert!(matches!(mac.keep_remote().unwrap(), Outcome::Pulled { .. }));
+    assert_eq!(read(&mac.flavour_dir, "WTF/Account/ME/SavedVariables/Addon7.lua").as_deref(), Some("x = 1"));
+}
